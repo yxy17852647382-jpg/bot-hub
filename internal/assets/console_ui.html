@@ -2712,6 +2712,20 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="ui-confirm-modal" style="z-index:1200" onclick="if(event.target===this)resolveUiConfirm(false)">
+  <div class="modal-panel" role="dialog" aria-modal="true" style="width:min(420px,92vw)">
+    <div style="padding:18px 20px 10px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+      <div id="ui-confirm-title" style="font-size:15.5px;font-weight:700;color:var(--ink)">确认操作</div>
+      <button type="button" class="btn-icon" aria-label="关闭" onclick="resolveUiConfirm(false)" style="border:none;background:transparent;color:var(--ink-3);cursor:pointer;font-size:18px;line-height:1;padding:2px 4px">×</button>
+    </div>
+    <div id="ui-confirm-msg" style="padding:2px 20px 18px;font-size:13.5px;line-height:1.65;color:var(--ink-2);white-space:pre-line"></div>
+    <div style="padding:12px 20px;background:var(--canvas-bg);border-top:1px solid var(--border-soft);display:flex;justify-content:flex-end;gap:8px">
+      <button type="button" class="btn" id="ui-confirm-cancel" onclick="resolveUiConfirm(false)">取消</button>
+      <button type="button" class="btn btn-primary" id="ui-confirm-ok" onclick="resolveUiConfirm(true)">确定</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const CSRF = "__FOB_CSRF_TOKEN__";
 let currentTab = "messages";
@@ -2811,11 +2825,67 @@ async function rerollCurrentBotAvatar() {
   }
 }
 
+let uiConfirmResolver = null;
+
+function uiConfirm({ title = "确认操作", message = "", confirmText = "确定", cancelText = "取消", danger = false } = {}) {
+  const modal = document.getElementById("ui-confirm-modal");
+  const titleEl = document.getElementById("ui-confirm-title");
+  const msgEl = document.getElementById("ui-confirm-msg");
+  const okBtn = document.getElementById("ui-confirm-ok");
+  const cancelBtn = document.getElementById("ui-confirm-cancel");
+  if (!modal || !titleEl || !msgEl || !okBtn || !cancelBtn) return Promise.resolve(false);
+  if (uiConfirmResolver) {
+    const prev = uiConfirmResolver;
+    uiConfirmResolver = null;
+    prev(false);
+  }
+  titleEl.textContent = title;
+  msgEl.textContent = message;
+  okBtn.textContent = confirmText;
+  cancelBtn.textContent = cancelText;
+  okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
+  modal.classList.add("open");
+  setTimeout(() => okBtn.focus(), 30);
+  return new Promise(resolve => { uiConfirmResolver = resolve; });
+}
+
+function resolveUiConfirm(result) {
+  const modal = document.getElementById("ui-confirm-modal");
+  if (modal) modal.classList.remove("open");
+  if (uiConfirmResolver) {
+    const fn = uiConfirmResolver;
+    uiConfirmResolver = null;
+    fn(!!result);
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  const modal = document.getElementById("ui-confirm-modal");
+  if (e.key === "Escape" && modal && modal.classList.contains("open")) {
+    e.preventDefault();
+    resolveUiConfirm(false);
+  }
+});
+
+function findBotById(botId) {
+  if (!botId || !configCache || !Array.isArray(configCache.bots)) return null;
+  return configCache.bots.find(b => b.bot_id === botId) || null;
+}
+
+function resolveBotDisplayName(botName, botId) {
+  const found = findBotById(botId);
+  if (found && String(found.name || "").trim()) return String(found.name).trim();
+  const bn = String(botName || "").trim();
+  if (bn && bn !== botId) return bn;
+  return bn || String(botId || "").trim();
+}
+
 function renderBotBadge(botName, botId) {
-  const label = String(botName || botId || "").trim();
+  const found = findBotById(botId);
+  const label = resolveBotDisplayName(botName, botId);
   if (!label) return "";
-  const tip = botId ? `所属机器人：${label} (${botId})` : `所属机器人：${label}`;
-  return `<span class="bot-pill" title="${esc(tip)}">${renderBotAvatarSVG(botId || label, 15)}<span>${esc(label)}</span></span>`;
+  const tip = `所属机器人：${label}`;
+  return `<span class="bot-pill" title="${esc(tip)}">${renderBotAvatarSVG(botId || label, 15, found ? found.avatar : "")}<span>${esc(label)}</span></span>`;
 }
 
 async function ensureBotsLoaded() {
@@ -4717,7 +4787,14 @@ async function createNewBot() {
 async function deleteSelectedBot() {
   const b = getCurrentBotObj();
   if (!b) return;
-  if (!confirm(`确认删除机器人「${b.name || b.bot_id}」吗？\n删除后将立即断开该机器人的飞书长连接（不会删除你的本地代码仓库）。`)) return;
+  const botLabel = b.name || b.bot_id;
+  const ok = await uiConfirm({
+    title: "删除机器人",
+    message: `确认删除机器人「${botLabel}」吗？\n删除后将立即断开该机器人的${platformLabel(b.platform)}长连接。`,
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const res = await api("/api/bots/delete", { method: "POST", body: JSON.stringify({ bot_id: b.bot_id }) });
     if (configCache && Array.isArray(res.bots)) configCache.bots = res.bots;
@@ -4726,7 +4803,7 @@ async function deleteSelectedBot() {
     renderBotSwitcher();
     applyModelDropdownsFromConfig();
     loadStatus();
-    toast(`已删除机器人「${b.name || b.bot_id}」`);
+    toast(`已删除机器人「${botLabel}」`);
   } catch (e) {
     toast("删除失败：" + e.message);
   }
@@ -5204,7 +5281,12 @@ async function checkSystemUpdate(checkRemote = false) {
 }
 
 async function applySystemUpdate() {
-  if (!confirm("确认下载并升级到最新版本吗？\n\n升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖你的本地配置与数据库；完成后将自动重启服务。")) return;
+  const ok = await uiConfirm({
+    title: "升级到最新版本",
+    message: "升级仅原子替换程序二进制并保留备份，不会覆盖本地配置与数据库，完成后将自动重启服务。",
+    confirmText: "立即升级",
+  });
+  if (!ok) return;
   const btn = document.getElementById("btn-apply-update");
   const box = document.getElementById("sys-update-status");
   if (btn) { btn.disabled = true; btn.textContent = "升级中…"; }
@@ -5968,7 +6050,7 @@ async function syncCronBotGroups() {
     refreshCronGroupPickerForSelectedBot();
     const addedN = (res.added || []).length;
     const totalN = Number(res.total || (res.groups || []).length);
-    toast(`已为「${bot.name || bot.bot_id}」同步飞书群：共 ${totalN} 个${addedN > 0 ? `（新增 ${addedN} 个）` : ""}`);
+    toast(`已为「${bot.name || bot.bot_id}」同步${platformLabel(bot.platform)}群：共 ${totalN} 个${addedN > 0 ? `，新增 ${addedN} 个` : ""}`);
   } catch (e) {
     toast("同步飞书群失败：" + e.message);
   } finally {
@@ -6143,7 +6225,7 @@ function renderCronJobsList(jobs) {
       <div class="item-main">
         <div class="item-head">
           <span style="font-size:14.5px;font-weight:600;color:var(--ink)">${esc(j.name)}</span>
-          ${renderBotBadge(j.bot_name || j.bot_id, j.bot_id)}
+          ${renderBotBadge(j.bot_name, j.bot_id)}
           ${accessBadge}
           ${overrideBadge}
           ${cronStatusBadge(isRunning ? "running" : j.last_status)}
@@ -6194,7 +6276,7 @@ function renderCronRunsList(runs) {
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <code style="font-size:11.5px;color:var(--ink-3)">${esc(r.run_id)}</code>
           <span style="font-size:13px;font-weight:600;color:var(--ink)">${esc(r.job_name || r.job_id)}</span>
-          ${renderBotBadge(r.bot_id, r.bot_id)}
+          ${renderBotBadge(r.bot_name, r.bot_id)}
           ${cronStatusBadge(r.status)}
           <span class="badge badge-gray">${esc(triggerKindLabel(r.trigger_kind))}</span>
           <span style="font-size:12px;color:var(--ink-3)">${esc(fmtAgentShort(r.engine))}${r.model ? " · " + esc(r.model) : ""}</span>
@@ -6528,7 +6610,7 @@ async function saveCronJob() {
   const payload = {
     job_id: (document.getElementById("cron-ed-id").value || "").trim(),
     name: (document.getElementById("cron-ed-name").value || "").trim(),
-    bot_id: document.getElementById("cron-ed-bot").value || "xiaoche",
+    bot_id: document.getElementById("cron-ed-bot").value || (configCache && Array.isArray(configCache.bots) && configCache.bots[0] && configCache.bots[0].bot_id) || "main",
     access: document.getElementById("cron-ed-access").value || "read",
     cron_expr: (document.getElementById("cron-ed-expr").value || "").trim(),
     timezone: (document.getElementById("cron-ed-tz").value || "Asia/Shanghai").trim(),
@@ -6586,7 +6668,13 @@ async function cancelCronJob(jobId) {
 }
 
 async function deleteCronJob(jobId, name) {
-  if (!confirm(`确定删除定时任务「${name}」及其执行历史吗？`)) return;
+  const ok = await uiConfirm({
+    title: "删除定时任务",
+    message: `确认删除定时任务「${name}」及其执行历史吗？删除后无法恢复。`,
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api("/api/crons/delete", { method: "POST", body: JSON.stringify({ job_id: jobId }) });
     if (cronRunsFilterJobId === jobId) cronRunsFilterJobId = "";
@@ -7255,7 +7343,13 @@ async function startPersonalOAuthLogin() {
 }
 
 async function logoutPersonalOAuth() {
-  if (!confirm("确认退出个人飞书账号授权并关闭个人消息托管吗？")) return;
+  const ok = await uiConfirm({
+    title: "退出个人飞书授权",
+    message: "确认退出个人飞书账号授权并关闭飞书个人消息托管吗？",
+    confirmText: "确认退出",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api("/api/personal/oauth/logout", { method: "POST", body: "{}" });
     toast("已退出个人飞书授权");
@@ -7336,7 +7430,13 @@ async function startDingTalkPersonalLogin() {
 }
 
 async function logoutDingTalkPersonal() {
-  if (!confirm("确认退出个人钉钉账号授权吗？")) return;
+  const ok = await uiConfirm({
+    title: "退出个人钉钉授权",
+    message: "确认退出个人钉钉账号授权并关闭钉钉个人消息托管吗？",
+    confirmText: "确认退出",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api("/api/personal/dingtalk/logout", { method: "POST", body: "{}" });
     toast("已退出个人钉钉授权");
@@ -7896,7 +7996,7 @@ function renderMonitorOverview(ov) {
             ${platformBadgeHTML(c.platform)}
           </div>
           <span class="mon-mini-val">${c.total} <span style="font-size:11.5px;font-weight:500;color:var(--ink-3)">条</span></span>
-          <span class="mon-mini-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.bot_name || c.bot_id)} · 回复 ${c.active} · 均耗时 ${fmtCronDuration(c.avg_duration_ms)}</span>
+          <span class="mon-mini-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(resolveBotDisplayName(c.bot_name, c.bot_id))} · 回复 ${c.active} · 均耗时 ${fmtCronDuration(c.avg_duration_ms)}</span>
         </div>`).join("")}</div>`;
     }
   }
