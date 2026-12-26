@@ -453,14 +453,14 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/system/version" && r.Method == http.MethodGet:
 		ver := s.version
 		if ver == "" {
-			ver = "v0.1.0"
+			ver = "v0.2.0"
 		}
 		info := service.CheckUpdate(r.Context(), s.cfg, ver, r.URL.Query().Get("check") == "1")
 		writeJSON(w, http.StatusOK, info)
 	case path == "/api/system/update" && r.Method == http.MethodPost:
 		ver := s.version
 		if ver == "" {
-			ver = "v0.1.0"
+			ver = "v0.2.0"
 		}
 		info, err := service.ApplyUpdate(r.Context(), s.cfg, ver)
 		if err != nil {
@@ -609,11 +609,13 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 		"config_path":          s.cfg.ConfigPath,
 		"update_repo":          s.cfg.Service.UpdateRepo,
 		"default_workspace":    s.cfg.Service.DefaultWorkspace,
-		"privacy_deny_paths":   s.cfg.Policy.PrivacyDenyPaths,
-		"binaries":             s.cfg.Binaries,
+		"privacy_deny_paths":         s.cfg.Policy.PrivacyDenyPaths,
+		"default_privacy_deny_paths": config.DefaultPrivacyDenyPaths(),
+		"binaries":                   s.cfg.Binaries,
 		"network": map[string]string{
-			"proxy_url": s.cfg.Proxy.HTTPSProxy,
-			"no_proxy":  s.cfg.Proxy.NoProxy,
+			"proxy_url":        s.cfg.Proxy.HTTPSProxy,
+			"no_proxy":         s.cfg.Proxy.NoProxy,
+			"default_no_proxy": config.DefaultNoProxy,
 		},
 		"bots":                 safeBots,
 		"groups":               pb.Groups,

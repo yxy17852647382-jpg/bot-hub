@@ -378,7 +378,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				})
 				return
 			}
-			r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, existing.Access, existing.Title, existing)
+			r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, existing.Access, existing.Title, existing, "接续已有工作事项话题")
 			return
 		}
 	}
@@ -386,9 +386,40 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	dec := r.classifier.Classify(ctx, bot, cleanText, isMentioned, isP2P, groupRule.Role)
 	switch dec.Route {
 	case "ignore":
+		if !isP2P && (groupRule.Role == "work_follow" || groupRule.Role == "casual_follow" || groupRule.Role == "casual_active") {
+			_ = r.store.SaveMessage(store.MessageRecord{
+				BotID:            bot.BotID,
+				ChatID:           msg.ChatID,
+				ChatName:         chatName,
+				ChatType:         msg.ChatType,
+				SenderOpenID:     msg.SenderOpenID,
+				SenderName:       senderName,
+				IsOwner:          isOwner,
+				TriggerMessageID: msg.MessageID,
+				TriggerText:      cleanText,
+				Route:            "ignored",
+				Status:           "silent",
+				Note:             formatExecutionNote("ignore", "", dec.Reason, ""),
+			})
+		}
 		return
 	case "stop":
 		r.replyHelper(ctx, client, msg, "已收到停止指令。", !isP2P)
+		_ = r.store.SaveMessage(store.MessageRecord{
+			BotID:            bot.BotID,
+			ChatID:           msg.ChatID,
+			ChatName:         chatName,
+			ChatType:         msg.ChatType,
+			SenderOpenID:     msg.SenderOpenID,
+			SenderName:       senderName,
+			IsOwner:          isOwner,
+			TriggerMessageID: msg.MessageID,
+			TriggerText:      cleanText,
+			Route:            "stop",
+			Status:           "replied",
+			ReplyText:        "已收到停止指令。",
+			Note:             formatExecutionNote("stop", "", dec.Reason, ""),
+		})
 		return
 	case "todo":
 		noteBody := cleanText
@@ -424,6 +455,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			Route:            "todo",
 			Status:           "replied",
 			ReplyText:        reply,
+			Note:             formatExecutionNote("todo", "", dec.Reason, fmt.Sprintf("已创建待办 %s", t.TodoID)),
 		})
 		return
 
@@ -439,9 +471,11 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		}
 		reply, err := r.classifier.GenerateCasualReply(ctx, bot, senderName, inText, mem)
 		status := "replied"
+		execExtra := ""
 		if err != nil {
 			status = "error"
 			reply = "抱歉，刚才走神了一下，请稍后再试试。"
+			execExtra = fmt.Sprintf("异常：%v", err)
 		}
 		inThread := !isP2P && groupRule.ReplyPlacement == "thread"
 		r.replyHelper(ctx, client, msg, reply, inThread)
@@ -449,7 +483,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if bot.MemesEnabled != nil {
 			botMemesOn = *bot.MemesEnabled
 		}
-		if botMemesOn && groupRule.MemeEnabled && client != nil {
+		if status == "replied" && botMemesOn && (isP2P || groupRule.MemeEnabled) && client != nil {
 			memeCfg := *r.cfg
 			if strings.TrimSpace(bot.MemeStrategy) != "" {
 				memeCfg.Memes.Strategy = bot.MemeStrategy
@@ -464,10 +498,17 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			}
 			memeDir := filepath.Join(r.cfg.Service.BotHubRoot, "memes")
 			if meme := feishu.PickMemeSmart(ctx, &memeCfg, memeDir, filepath.Join(r.cfg.RuntimeDir(), "meme-cache"), cleanText); meme != nil {
-				_, _ = client.UploadAndSendImage(ctx, meme.Path, msg.MessageID, msg.ChatID, inThread)
+				if _, upErr := client.UploadAndSendImage(ctx, meme.Path, msg.MessageID, msg.ChatID, inThread); upErr == nil {
+					if execExtra != "" {
+						execExtra += " · 已附发表情包"
+					} else {
+						execExtra = "已附发表情包"
+					}
+				}
 			}
 		}
 		r.store.AppendChatMemory(bot.BotID, msg.ChatID, "assistant", bot.Name, reply)
+		casualModelLabel := formatModelLabel(bot.CasualAgent, bot.CasualModel, bot.CasualEffort, bot.CasualFast)
 		_ = r.store.SaveMessage(store.MessageRecord{
 			BotID:            bot.BotID,
 			ChatID:           msg.ChatID,
@@ -481,7 +522,8 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			Route:            "casual",
 			Status:           status,
 			ReplyText:        reply,
-			ModelLabel:       bot.CasualAgent + "/" + bot.CasualModel,
+			Note:             formatExecutionNote("casual", casualModelLabel, dec.Reason, execExtra),
+			ModelLabel:       casualModelLabel,
 			DurationMs:       time.Since(t0).Milliseconds(),
 		})
 		return
@@ -489,21 +531,21 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	case "work_write":
 		if !bot.EnableWrite {
 			r.replyHelper(ctx, client, msg, "当前未开启写入修改能力，我先按只读方式帮你排查。", !isP2P)
-			r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, "read", dec.Title, nil)
+			r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, "read", dec.Title, nil, "未开启写入修改，自动降级为只读排查")
 			return
 		}
 		if !isOwner {
 			r.requestWriteApproval(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, dec.Title)
 			return
 		}
-		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, "write", dec.Title, nil)
+		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, "write", dec.Title, nil, dec.Reason)
 		return
 
 	default: // work_read
 		if !bot.EnableRead {
 			return
 		}
-		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, "read", dec.Title, nil)
+		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, attachments, senderName, chatName, isOwner, "read", dec.Title, nil, dec.Reason)
 	}
 }
 
@@ -707,7 +749,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 			SenderOpenID: appr.RequesterOpenID,
 			Text:         cleanText,
 		}
-		go r.executeWorkTurn(context.Background(), bot, client, msg, cleanText, quotedText, nil, appr.RequesterName, appr.ChatName, true, "write", title, nil)
+		go r.executeWorkTurn(context.Background(), bot, client, msg, cleanText, quotedText, nil, appr.RequesterName, appr.ChatName, true, "write", title, nil, fmt.Sprintf("主人已批准写入审批单 %s，进入隔离工作区执行", appr.ActionID))
 	}
 	return updated, true, nil
 }
@@ -816,6 +858,96 @@ func (r *Router) replyHelper(ctx context.Context, client im.Client, msg feishu.I
 	}
 	mid, _ := client.SendText(ctx, "chat_id", msg.ChatID, text)
 	return mid
+}
+
+func formatExecutionNote(route, modelLabel, reason, extra string) string {
+	laneName := map[string]string{
+		"work_read":  "读取排查",
+		"work_write": "写入修改",
+		"casual":     "日常闲聊",
+		"todo":       "记录待办",
+		"stop":       "停止指令",
+		"ignore":     "保持静默",
+	}[route]
+	if laneName == "" {
+		laneName = "读取排查"
+	}
+
+	reasonMap := map[string]string{
+		"empty":                    "消息为空",
+		"explicit_stop":            "识别到停止指令",
+		"todo_command":             "识别到待办指令",
+		"not_mentioned":            "群聊未 @ 机器人",
+		"write_keyword":            "命中写入修改关键词",
+		"read_keyword":             "命中读取排查关键词",
+		"casual_group":             "当前群已开启闲聊策略",
+		"fallback_read":            "默认路由兜底",
+		"fallback_casual":          "默认路由兜底",
+		"unmatched":                "不符合当前群触发条件",
+		"default_casual":           "常规日常对话",
+		"default_read":             "常规技术请求",
+		"llm_fallback":             "智能分流超时回退",
+		"llm_parse_fallback":       "智能分流解析回退",
+		"single_capability_read":   "仅开启读取排查能力",
+		"single_capability_write":  "仅开启写入修改能力",
+		"single_capability_casual": "仅开启日常闲聊能力",
+	}
+	r := strings.TrimSpace(reason)
+	if mapped, ok := reasonMap[r]; ok {
+		r = mapped
+	} else if r != "" && isMachineCode(r) {
+		r = ""
+	}
+
+	parts := []string{laneName}
+	if m := strings.TrimSpace(modelLabel); m != "" {
+		parts = append(parts, m)
+	}
+	if r != "" {
+		parts = append(parts, r)
+	}
+	if ex := strings.TrimSpace(extra); ex != "" {
+		parts = append(parts, ex)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatModelLabel(engine, model, effort string, fast bool) string {
+	eng := strings.ToLower(strings.TrimSpace(engine))
+	vendor := engine
+	switch eng {
+	case config.EngineCodex:
+		vendor = "Codex"
+	case config.EngineClaude:
+		vendor = "Claude"
+	case config.EngineAntigravity:
+		vendor = "Antigravity"
+	}
+	parts := make([]string, 0, 4)
+	if vendor != "" {
+		parts = append(parts, vendor)
+	}
+	if m := strings.TrimSpace(model); m != "" {
+		parts = append(parts, m)
+	}
+	if eng != config.EngineAntigravity {
+		if ef := strings.TrimSpace(effort); ef != "" {
+			parts = append(parts, ef)
+		}
+		if fast {
+			parts = append(parts, "Fast")
+		}
+	}
+	return strings.Join(parts, " / ")
+}
+
+func isMachineCode(s string) bool {
+	for _, ch := range s {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Router) formatRecentMemory(botID, chatID string, limit int) string {

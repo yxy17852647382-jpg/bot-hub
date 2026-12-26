@@ -67,7 +67,7 @@ bot-hub doctor --json
 which dws || curl -fsSL https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/main/scripts/install.sh | sh
 ```
 
-也可在启动服务后进入 Web 控制台「系统 → 环境依赖」一键安装 `dws`，再到「个人托管 → 钉钉」扫码授权。
+也可在启动服务后进入 Web 控制台「个人托管 → 钉钉」一键安装 `dws` 并扫码授权。
 
 ## Step 4: 注册并启动后台守护服务
 

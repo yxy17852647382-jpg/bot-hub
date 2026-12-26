@@ -302,6 +302,22 @@ func DetectBinary(name string, extraCandidates ...string) string {
 	return ""
 }
 
+const DefaultNoProxy = "127.0.0.1,localhost,::1,.feishu.cn,.larksuite.com,.larkoffice.com,.dingtalk.com"
+
+func DefaultPrivacyDenyPaths() []string {
+	return []string{
+		"~/.ssh",
+		"~/.aws",
+		"~/.gnupg",
+		"~/Library/Keychains",
+		"~/Desktop",
+		"~/Documents",
+		"~/Downloads",
+		"~/.bot-hub/config.toml",
+		"~/.bot-hub/state",
+	}
+}
+
 func DefaultConfig() *Config {
 	root := DefaultBotHubRoot()
 	wsDefault := filepath.Join(HomeDir(), "workspace")
@@ -362,7 +378,7 @@ func DefaultConfig() *Config {
 			LarkCLI:     larkBin,
 		},
 		Proxy: ProxyConfig{
-			NoProxy: "127.0.0.1,localhost,::1,.feishu.cn,.larksuite.com,.larkoffice.com",
+			NoProxy: DefaultNoProxy,
 		},
 		Policy: PolicyConfig{
 			Enabled:            true,
@@ -376,15 +392,7 @@ func DefaultConfig() *Config {
 			TypingAckEnabled:   true,
 			TypingAckEmoji:     "Typing",
 			DefaultGroupRole:   "work_follow",
-			PrivacyDenyPaths: []string{
-				"~/.ssh",
-				"~/.aws",
-				"~/.gnupg",
-				"~/Library/Keychains",
-				"~/Desktop",
-				"~/Documents",
-				"~/Downloads",
-			},
+			PrivacyDenyPaths:   DefaultPrivacyDenyPaths(),
 			WorkTimeoutSeconds: 900,
 			ReadConcurrency:    4,
 			WriteConcurrency:   1,
@@ -474,6 +482,9 @@ func (c *Config) Normalize() {
 	}
 	if c.Console.Port <= 0 {
 		c.Console.Port = 8766
+	}
+	if strings.TrimSpace(c.Proxy.NoProxy) == "" {
+		c.Proxy.NoProxy = DefaultNoProxy
 	}
 	if c.Feishu.Brand == "" {
 		c.Feishu.Brand = "feishu"

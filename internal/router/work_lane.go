@@ -28,6 +28,7 @@ func (r *Router) executeWorkTurn(
 	access string,
 	title string,
 	existing *store.WorkItem,
+	routeNote string,
 ) {
 	t0 := time.Now()
 	if access != "write" {
@@ -190,6 +191,17 @@ func (r *Router) executeWorkTurn(
 		RawContext:    rc,
 	})
 
+	routeKey := "work_read"
+	if access == "write" {
+		routeKey = "work_write"
+	}
+	workModelLabel := formatModelLabel(eng, mdl, eff, fast)
+	execExtra := ""
+	if !res.OK && strings.TrimSpace(res.ErrorText) != "" {
+		execExtra = "异常：" + strings.TrimSpace(res.ErrorText)
+	}
+	execNote := formatExecutionNote(routeKey, workModelLabel, routeNote, execExtra)
+
 	_ = r.store.SaveMessage(store.MessageRecord{
 		BotID:            bot.BotID,
 		ChatID:           msg.ChatID,
@@ -203,7 +215,8 @@ func (r *Router) executeWorkTurn(
 		Route:            "work",
 		Status:           msgStatus,
 		ReplyText:        replyText,
-		ModelLabel:       eng + "/" + mdl,
+		Note:             execNote,
+		ModelLabel:       workModelLabel,
 		WorkID:           item.WorkID,
 		Backend:          item.Backend,
 		SessionID:        sessID,

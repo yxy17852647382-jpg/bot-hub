@@ -52,7 +52,7 @@ func BuildPrivacyDenyProfile(denyPaths []string) string {
 		}
 		seen[p] = struct{}{}
 		esc := strings.ReplaceAll(strings.ReplaceAll(p, `\`, `\\`), `"`, `\"`)
-		entries = append(entries, fmt.Sprintf(`  (subpath "%s")`, esc))
+		entries = append(entries, fmt.Sprintf(`  (literal "%s")`, esc), fmt.Sprintf(`  (subpath "%s")`, esc))
 	}
 	var sb strings.Builder
 	sb.WriteString("(version 1)\n(allow default)\n")

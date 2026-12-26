@@ -323,7 +323,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.1.0"
+		ver = "v0.2.0"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)

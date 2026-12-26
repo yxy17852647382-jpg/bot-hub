@@ -599,8 +599,24 @@ func (s *UserOAuthStore) SendMessageAsUser(ctx context.Context, token, brand, ch
 	if receiveID == "" {
 		return "", fmt.Errorf("缺少目标会话 ID")
 	}
-	contentJSON, _ := json.Marshal(map[string]string{"text": text})
 	u := openBase + "/open-apis/im/v1/messages?receive_id_type=" + receiveType
+	if ShouldRenderMarkdown(text) {
+		if postJSON, ok := BuildMarkdownPostJSON(text); ok {
+			if res, err := s.doUserJSON(ctx, http.MethodPost, u, token, map[string]any{
+				"receive_id": receiveID,
+				"msg_type":   "post",
+				"content":    postJSON,
+			}); err == nil {
+				if data, ok := res["data"].(map[string]any); ok {
+					if mid, ok := data["message_id"].(string); ok {
+						return mid, nil
+					}
+				}
+				return "", nil
+			}
+		}
+	}
+	contentJSON, _ := json.Marshal(map[string]string{"text": text})
 	res, err := s.doUserJSON(ctx, http.MethodPost, u, token, map[string]any{
 		"receive_id": receiveID,
 		"msg_type":   "text",

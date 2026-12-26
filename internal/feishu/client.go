@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -284,40 +285,32 @@ func extractMessageText(msgType, raw string, mentions []Mention) string {
 	return strings.TrimSpace(text)
 }
 
-func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text string) (string, error) {
-	if c.api == nil {
-		return "", fmt.Errorf("feishu api client not initialized")
-	}
-	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+func (c *BotClient) sendCreateRaw(ctx context.Context, receiveIDType, receiveID, msgType, content string) (string, int, string, error) {
 	req := larkim.NewCreateMessageReqBuilder().
 		ReceiveIdType(receiveIDType).
 		Body(larkim.NewCreateMessageReqBodyBuilder().
 			ReceiveId(receiveID).
-			MsgType(larkim.MsgTypeText).
-			Content(string(contentBytes)).
+			MsgType(msgType).
+			Content(content).
 			Build()).
 		Build()
 	resp, err := c.api.Im.Message.Create(ctx, req)
 	if err != nil {
-		return "", err
+		return "", 0, "", err
 	}
 	if !resp.Success() {
-		return "", fmt.Errorf("feishu send text failed (%d): %s", resp.Code, resp.Msg)
+		return "", resp.Code, resp.Msg, nil
 	}
 	if resp.Data != nil {
-		return strPtr(resp.Data.MessageId), nil
+		return strPtr(resp.Data.MessageId), 0, "", nil
 	}
-	return "", nil
+	return "", 0, "", nil
 }
 
-func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, replyInThread bool) (string, error) {
-	if c.api == nil {
-		return "", fmt.Errorf("feishu api client not initialized")
-	}
-	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+func (c *BotClient) sendReplyRaw(ctx context.Context, messageID, msgType, content string, replyInThread bool) (string, int, string, error) {
 	body := larkim.NewReplyMessageReqBodyBuilder().
-		MsgType(larkim.MsgTypeText).
-		Content(string(contentBytes)).
+		MsgType(msgType).
+		Content(content).
 		ReplyInThread(replyInThread).
 		Build()
 	req := larkim.NewReplyMessageReqBuilder().
@@ -326,15 +319,83 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, reply
 		Build()
 	resp, err := c.api.Im.Message.Reply(ctx, req)
 	if err != nil {
-		return "", err
+		return "", 0, "", err
 	}
 	if !resp.Success() {
-		return "", fmt.Errorf("feishu reply text failed (%d): %s", resp.Code, resp.Msg)
+		return "", resp.Code, resp.Msg, nil
 	}
 	if resp.Data != nil {
-		return strPtr(resp.Data.MessageId), nil
+		return strPtr(resp.Data.MessageId), 0, "", nil
 	}
-	return "", nil
+	return "", 0, "", nil
+}
+
+func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text string) (string, error) {
+	if c.api == nil {
+		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	// 1. Bare Card 2.0 / VChart JSON passthrough (cc-connect style)
+	if cardJSON, ok := NormalizeCardJSON(text); ok && len(cardJSON) <= maxFeishuRichBytes {
+		if mid, code, msg, err := c.sendCreateRaw(ctx, receiveIDType, receiveID, larkim.MsgTypeInteractive, cardJSON); err == nil && code == 0 {
+			return mid, nil
+		} else {
+			log.Printf("[feishu:%s] card 2.0 passthrough send failed (code=%d msg=%s err=%v), falling back", c.BotID, code, msg, err)
+		}
+	}
+	// 2. Markdown replies -> Feishu Card JSON 2.0 with native table & markdown elements (cc-connect style)
+	if ShouldRenderMarkdown(text) {
+		if cb, err := json.Marshal(BuildRichMarkdownCard(text)); err == nil && len(cb) <= maxFeishuRichBytes {
+			if mid, code, msg, err := c.sendCreateRaw(ctx, receiveIDType, receiveID, larkim.MsgTypeInteractive, string(cb)); err == nil && code == 0 {
+				return mid, nil
+			} else {
+				log.Printf("[feishu:%s] card 2.0 send failed (code=%d msg=%s err=%v), falling back to text", c.BotID, code, msg, err)
+			}
+		}
+	}
+	// 3. Plain text (casual messages, <at> mentions, or final fallback)
+	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+	mid, code, msg, err := c.sendCreateRaw(ctx, receiveIDType, receiveID, larkim.MsgTypeText, string(contentBytes))
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("feishu send text failed (%d): %s", code, msg)
+	}
+	return mid, nil
+}
+
+func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, replyInThread bool) (string, error) {
+	if c.api == nil {
+		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	// 1. Bare Card 2.0 / VChart JSON passthrough (cc-connect style)
+	if cardJSON, ok := NormalizeCardJSON(text); ok && len(cardJSON) <= maxFeishuRichBytes {
+		if mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeInteractive, cardJSON, replyInThread); err == nil && code == 0 {
+			return mid, nil
+		} else {
+			log.Printf("[feishu:%s] card 2.0 passthrough reply failed (code=%d msg=%s err=%v), falling back", c.BotID, code, msg, err)
+		}
+	}
+	// 2. Markdown replies -> Feishu Card JSON 2.0 with native table & markdown elements (cc-connect style)
+	if ShouldRenderMarkdown(text) {
+		if cb, err := json.Marshal(BuildRichMarkdownCard(text)); err == nil && len(cb) <= maxFeishuRichBytes {
+			if mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeInteractive, string(cb), replyInThread); err == nil && code == 0 {
+				return mid, nil
+			} else {
+				log.Printf("[feishu:%s] card 2.0 reply failed (code=%d msg=%s err=%v), falling back to text", c.BotID, code, msg, err)
+			}
+		}
+	}
+	// 3. Plain text (casual messages, <at> mentions, or final fallback)
+	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+	mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeText, string(contentBytes), replyInThread)
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("feishu reply text failed (%d): %s", code, msg)
+	}
+	return mid, nil
 }
 
 func stripInternalCardMeta(card map[string]any) map[string]any {
