@@ -66,7 +66,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Print(`bot-hub — Zero-dependency Go Feishu Multi-Bot & Native Agent CLI Bridge
+	fmt.Print(`bot-hub — Zero-dependency Go Multi-Platform IM (Feishu / DingTalk) & Native Agent CLI Bridge
 
 Usage:
   bot-hub init [--config <path>] [--json]                    Initialize ~/.bot-hub and generate config.toml
@@ -83,7 +83,7 @@ Usage:
   bot-hub dingtalk bind [--app <id:secret>] [--client-id <id> --client-secret <sec>] [--owner-user-id <uid>] [--json]
                                                              Bind an existing DingTalk bot manually
   bot-hub doctor [--config <path>] [--json]                  Check CLIs (codex/claude/agy), Feishu/DingTalk & daemon status
-  bot-hub serve [--config <path>]                            Run Feishu WS bridge, scheduler, custody & Web Console
+  bot-hub serve [--config <path>]                            Run Feishu / DingTalk bridge, scheduler, custody & Web Console
   bot-hub service <install|start|stop|restart|uninstall|status> [--config <path>]
                                                              Manage macOS LaunchAgent (com.agent.bridge.bot-hub)
   bot-hub update [--check] [--repo owner/repo] [--json]      Check or upgrade binary (preserves local config & DB)

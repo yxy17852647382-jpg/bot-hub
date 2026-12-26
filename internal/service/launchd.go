@@ -246,13 +246,21 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 		larkBin = config.DetectBinary("lark-cli")
 	}
 	feishuReady := pb.AppID != "" && pb.AppSecret != ""
+	if !feishuReady {
+		for _, b := range cfg.Bots {
+			if b.AppID != "" && b.AppSecret != "" {
+				feishuReady = true
+				break
+			}
+		}
+	}
 
 	var next []string
 	if avail == 0 {
 		next = append(next, "至少安装一个 Agent CLI：codex、claude 或 agy")
 	}
 	if !feishuReady {
-		next = append(next, "运行 `bot-hub feishu setup` 扫码一键创建飞书机器人（或 `bot-hub feishu bind` 手动填写凭证）")
+		next = append(next, "运行 `bot-hub feishu setup` 或 `bot-hub dingtalk setup` 扫码创建机器人（也可使用 `bind` 手动绑定凭证）")
 	}
 	loaded := IsLoaded()
 	if feishuReady && !loaded {
