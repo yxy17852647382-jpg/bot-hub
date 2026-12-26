@@ -1,0 +1,558 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkcontact "github.com/larksuite/oapi-sdk-go/v3/service/contact/v3"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
+)
+
+type IncomingMessage struct {
+	BotID         string
+	MessageID     string
+	RootID        string
+	ParentID      string
+	ChatID        string
+	ChatType      string // "p2p" | "group"
+	MessageType   string // "text" | "post" | "image" | ...
+	ContentRaw    string
+	Text          string
+	SenderOpenID  string
+	SenderType    string // "user" | "app"
+	Mentions      []Mention
+	CreateTimeMs  int64
+}
+
+type Mention struct {
+	Key    string
+	OpenID string
+	Name   string
+}
+
+type CardAction struct {
+	BotID          string
+	OperatorOpenID string
+	MessageID      string
+	ActionValue    map[string]any
+}
+
+type ChatSummary struct {
+	ChatID      string `json:"chat_id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ChatMode    string `json:"chat_mode"`
+}
+
+type BotClient struct {
+	BotID     string
+	AppID     string
+	AppSecret string
+	Brand     string
+
+	api *lark.Client
+	ws  *larkws.Client
+
+	connected atomic.Bool
+	nameCache sync.Map // open_id -> display name
+	chatCache sync.Map // chat_id -> chat name
+
+	onMessage    func(context.Context, IncomingMessage)
+	onCardAction func(context.Context, CardAction) (string, map[string]any)
+}
+
+func NewBotClient(botID, appID, appSecret, brand string) *BotClient {
+	opts := []lark.ClientOptionFunc{}
+	if strings.EqualFold(brand, "lark") {
+		opts = append(opts, lark.WithOpenBaseUrl(lark.LarkBaseUrl))
+	}
+	var api *lark.Client
+	if appID != "" && appSecret != "" {
+		api = lark.NewClient(appID, appSecret, opts...)
+	}
+	return &BotClient{
+		BotID:     botID,
+		AppID:     appID,
+		AppSecret: appSecret,
+		Brand:     brand,
+		api:       api,
+	}
+}
+
+func (c *BotClient) IsConnected() bool {
+	return c.connected.Load()
+}
+
+func (c *BotClient) SetHandlers(
+	onMsg func(context.Context, IncomingMessage),
+	onCard func(context.Context, CardAction) (string, map[string]any),
+) {
+	c.onMessage = onMsg
+	c.onCardAction = onCard
+}
+
+// StartWS starts the Feishu WebSocket long-connection receiver (messages + interactive card callbacks).
+func (c *BotClient) StartWS(ctx context.Context) error {
+	if c.AppID == "" || c.AppSecret == "" {
+		return fmt.Errorf("feishu app_id/app_secret not configured for bot %s", c.BotID)
+	}
+	disp := dispatcher.NewEventDispatcher("", "").
+		OnP2MessageReceiveV1(func(evCtx context.Context, ev *larkim.P2MessageReceiveV1) error {
+			if ev == nil || ev.Event == nil || ev.Event.Message == nil {
+				return nil
+			}
+			msg := parseIncoming(c.BotID, ev.Event)
+			if c.onMessage != nil {
+				go c.onMessage(context.Background(), msg)
+			}
+			return nil
+		}).
+		OnP2CardActionTrigger(func(evCtx context.Context, ev *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+			if ev == nil || ev.Event == nil || c.onCardAction == nil {
+				return &callback.CardActionTriggerResponse{}, nil
+			}
+			act := CardAction{
+				BotID:       c.BotID,
+				ActionValue: map[string]any{},
+			}
+			if ev.Event.Operator != nil {
+				act.OperatorOpenID = ev.Event.Operator.OpenID
+			}
+			if ev.Event.Context != nil {
+				act.MessageID = ev.Event.Context.OpenMessageID
+			}
+			if ev.Event.Action != nil && ev.Event.Action.Value != nil {
+				act.ActionValue = ev.Event.Action.Value
+			}
+			toastText, updatedCard := c.onCardAction(evCtx, act)
+			resp := &callback.CardActionTriggerResponse{}
+			if toastText != "" {
+				resp.Toast = &callback.Toast{
+					Type:    "info",
+					Content: toastText,
+				}
+			}
+			if updatedCard != nil {
+				resp.Card = &callback.Card{
+					Type: "raw",
+					Data: updatedCard,
+				}
+			}
+			return resp, nil
+		})
+
+	wsOpts := []larkws.ClientOption{
+		larkws.WithEventHandler(disp),
+		larkws.WithLogLevel(larkcore.LogLevelWarn),
+	}
+	if strings.EqualFold(c.Brand, "lark") {
+		wsOpts = append(wsOpts, larkws.WithDomain(lark.LarkBaseUrl))
+	}
+	c.ws = larkws.NewClient(c.AppID, c.AppSecret, wsOpts...)
+	c.connected.Store(true)
+	defer c.connected.Store(false)
+	return c.ws.Start(ctx)
+}
+
+func parseIncoming(botID string, ev *larkim.P2MessageReceiveV1Data) IncomingMessage {
+	m := ev.Message
+	out := IncomingMessage{
+		BotID:       botID,
+		MessageID:   strPtr(m.MessageId),
+		RootID:      strPtr(m.RootId),
+		ParentID:    strPtr(m.ParentId),
+		ChatID:      strPtr(m.ChatId),
+		ChatType:    strPtr(m.ChatType),
+		MessageType: strPtr(m.MessageType),
+		ContentRaw:  strPtr(m.Content),
+	}
+	if ev.Sender != nil {
+		out.SenderType = strPtr(ev.Sender.SenderType)
+		if ev.Sender.SenderId != nil {
+			out.SenderOpenID = strPtr(ev.Sender.SenderId.OpenId)
+		}
+	}
+	for _, mt := range m.Mentions {
+		if mt == nil {
+			continue
+		}
+		openID := ""
+		if mt.Id != nil {
+			openID = strPtr(mt.Id.OpenId)
+		}
+		out.Mentions = append(out.Mentions, Mention{
+			Key:    strPtr(mt.Key),
+			OpenID: openID,
+			Name:   strPtr(mt.Name),
+		})
+	}
+	out.Text = extractMessageText(out.MessageType, out.ContentRaw, out.Mentions)
+	return out
+}
+
+func strPtr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func extractMessageText(msgType, raw string, mentions []Mention) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return raw
+	}
+	text := ""
+	switch msgType {
+	case "text":
+		text, _ = obj["text"].(string)
+	case "post":
+		var parts []string
+		if title, ok := obj["title"].(string); ok && title != "" {
+			parts = append(parts, title)
+		}
+		if content, ok := obj["content"].([]any); ok {
+			for _, row := range content {
+				if arr, ok := row.([]any); ok {
+					var line []string
+					for _, elem := range arr {
+						if em, ok := elem.(map[string]any); ok {
+							if t, ok := em["text"].(string); ok {
+								line = append(line, t)
+							}
+						}
+					}
+					if len(line) > 0 {
+						parts = append(parts, strings.Join(line, ""))
+					}
+				}
+			}
+		}
+		text = strings.Join(parts, "\n")
+	case "image":
+		text = "[图片]"
+	case "file":
+		if fn, ok := obj["file_name"].(string); ok && fn != "" {
+			text = "[文件: " + fn + "]"
+		} else {
+			text = "[文件]"
+		}
+	default:
+		if t, ok := obj["text"].(string); ok {
+			text = t
+		}
+	}
+	for _, m := range mentions {
+		if m.Key != "" && m.Name != "" {
+			text = strings.ReplaceAll(text, m.Key, "@"+m.Name)
+		}
+	}
+	return strings.TrimSpace(text)
+}
+
+func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text string) (string, error) {
+	if c.api == nil {
+		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+	req := larkim.NewCreateMessageReqBuilder().
+		ReceiveIdType(receiveIDType).
+		Body(larkim.NewCreateMessageReqBodyBuilder().
+			ReceiveId(receiveID).
+			MsgType(larkim.MsgTypeText).
+			Content(string(contentBytes)).
+			Build()).
+		Build()
+	resp, err := c.api.Im.Message.Create(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if !resp.Success() {
+		return "", fmt.Errorf("feishu send text failed (%d): %s", resp.Code, resp.Msg)
+	}
+	if resp.Data != nil {
+		return strPtr(resp.Data.MessageId), nil
+	}
+	return "", nil
+}
+
+func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, replyInThread bool) (string, error) {
+	if c.api == nil {
+		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+	body := larkim.NewReplyMessageReqBodyBuilder().
+		MsgType(larkim.MsgTypeText).
+		Content(string(contentBytes)).
+		ReplyInThread(replyInThread).
+		Build()
+	req := larkim.NewReplyMessageReqBuilder().
+		MessageId(messageID).
+		Body(body).
+		Build()
+	resp, err := c.api.Im.Message.Reply(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if !resp.Success() {
+		return "", fmt.Errorf("feishu reply text failed (%d): %s", resp.Code, resp.Msg)
+	}
+	if resp.Data != nil {
+		return strPtr(resp.Data.MessageId), nil
+	}
+	return "", nil
+}
+
+func (c *BotClient) SendCard(ctx context.Context, receiveIDType, receiveID string, card map[string]any) (string, error) {
+	if c.api == nil {
+		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	cb, _ := json.Marshal(card)
+	req := larkim.NewCreateMessageReqBuilder().
+		ReceiveIdType(receiveIDType).
+		Body(larkim.NewCreateMessageReqBodyBuilder().
+			ReceiveId(receiveID).
+			MsgType(larkim.MsgTypeInteractive).
+			Content(string(cb)).
+			Build()).
+		Build()
+	resp, err := c.api.Im.Message.Create(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if !resp.Success() {
+		return "", fmt.Errorf("feishu send card failed (%d): %s", resp.Code, resp.Msg)
+	}
+	if resp.Data != nil {
+		return strPtr(resp.Data.MessageId), nil
+	}
+	return "", nil
+}
+
+func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[string]any) error {
+	if c.api == nil || messageID == "" {
+		return nil
+	}
+	cb, _ := json.Marshal(card)
+	req := larkim.NewPatchMessageReqBuilder().
+		MessageId(messageID).
+		Body(larkim.NewPatchMessageReqBodyBuilder().
+			Content(string(cb)).
+			Build()).
+		Build()
+	resp, err := c.api.Im.Message.Patch(ctx, req)
+	if err != nil {
+		return err
+	}
+	if !resp.Success() {
+		return fmt.Errorf("feishu patch card failed (%d): %s", resp.Code, resp.Msg)
+	}
+	return nil
+}
+
+func (c *BotClient) AddReaction(ctx context.Context, messageID, emojiType string) (string, error) {
+	if c.api == nil || messageID == "" {
+		return "", nil
+	}
+	if emojiType == "" {
+		emojiType = "Typing"
+	}
+	req := larkim.NewCreateMessageReactionReqBuilder().
+		MessageId(messageID).
+		Body(larkim.NewCreateMessageReactionReqBodyBuilder().
+			ReactionType(larkim.NewEmojiBuilder().EmojiType(emojiType).Build()).
+			Build()).
+		Build()
+	resp, err := c.api.Im.MessageReaction.Create(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if !resp.Success() {
+		return "", fmt.Errorf("feishu add reaction failed (%d): %s", resp.Code, resp.Msg)
+	}
+	if resp.Data != nil {
+		return strPtr(resp.Data.ReactionId), nil
+	}
+	return "", nil
+}
+
+func (c *BotClient) DeleteReaction(ctx context.Context, messageID, reactionID string) error {
+	if c.api == nil || messageID == "" || reactionID == "" {
+		return nil
+	}
+	req := larkim.NewDeleteMessageReactionReqBuilder().
+		MessageId(messageID).
+		ReactionId(reactionID).
+		Build()
+	resp, err := c.api.Im.MessageReaction.Delete(ctx, req)
+	if err != nil {
+		return err
+	}
+	if !resp.Success() {
+		return fmt.Errorf("feishu delete reaction failed (%d): %s", resp.Code, resp.Msg)
+	}
+	return nil
+}
+
+func (c *BotClient) ListChats(ctx context.Context) ([]ChatSummary, error) {
+	if c.api == nil {
+		return nil, fmt.Errorf("feishu api client not initialized")
+	}
+	var out []ChatSummary
+	pageToken := ""
+	for i := 0; i < 10; i++ {
+		b := larkim.NewListChatReqBuilder().PageSize(100)
+		if pageToken != "" {
+			b.PageToken(pageToken)
+		}
+		resp, err := c.api.Im.Chat.List(ctx, b.Build())
+		if err != nil {
+			return out, err
+		}
+		if !resp.Success() {
+			return out, fmt.Errorf("list chats failed (%d): %s", resp.Code, resp.Msg)
+		}
+		if resp.Data != nil {
+			for _, it := range resp.Data.Items {
+				if it == nil {
+					continue
+				}
+				cs := ChatSummary{
+					ChatID:      strPtr(it.ChatId),
+					Name:        strPtr(it.Name),
+					Description: strPtr(it.Description),
+				}
+				if cs.ChatID != "" && cs.Name != "" {
+					c.chatCache.Store(cs.ChatID, cs.Name)
+				}
+				out = append(out, cs)
+			}
+			if resp.Data.HasMore == nil || !*resp.Data.HasMore || strPtr(resp.Data.PageToken) == "" {
+				break
+			}
+			pageToken = strPtr(resp.Data.PageToken)
+		} else {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (c *BotClient) ResolveChatName(ctx context.Context, chatID string) string {
+	if chatID == "" {
+		return ""
+	}
+	if v, ok := c.chatCache.Load(chatID); ok {
+		return v.(string)
+	}
+	if c.api == nil {
+		return chatID
+	}
+	req := larkim.NewGetChatReqBuilder().ChatId(chatID).Build()
+	if resp, err := c.api.Im.Chat.Get(ctx, req); err == nil && resp.Success() && resp.Data != nil {
+		if name := strPtr(resp.Data.Name); name != "" {
+			c.chatCache.Store(chatID, name)
+			return name
+		}
+	}
+	return chatID
+}
+
+func (c *BotClient) ResolveUserName(ctx context.Context, openID string) string {
+	if openID == "" {
+		return ""
+	}
+	if v, ok := c.nameCache.Load(openID); ok {
+		return v.(string)
+	}
+	if c.api == nil {
+		return openID
+	}
+	req := larkcontact.NewGetUserReqBuilder().UserId(openID).UserIdType("open_id").Build()
+	if resp, err := c.api.Contact.User.Get(ctx, req); err == nil && resp.Success() && resp.Data != nil && resp.Data.User != nil {
+		if name := strPtr(resp.Data.User.Name); name != "" {
+			c.nameCache.Store(openID, name)
+			return name
+		}
+	}
+	return openID
+}
+
+// TypingReactionAck implements cc-connect-style non-blocking Typing emoji ACK with race-safe removal.
+// @author xiuyu.yi
+type TypingReactionAck struct {
+	client     *BotClient
+	messageID  string
+	emojiType  string
+	mu         sync.Mutex
+	reactionID string
+	released   bool
+}
+
+func StartTypingAck(client *BotClient, messageID, emojiType string) *TypingReactionAck {
+	ack := &TypingReactionAck{
+		client:    client,
+		messageID: messageID,
+		emojiType: emojiType,
+	}
+	if client == nil || messageID == "" {
+		ack.released = true
+		return ack
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rid, err := client.AddReaction(ctx, messageID, emojiType)
+		if err != nil || rid == "" {
+			return
+		}
+		ack.mu.Lock()
+		if ack.released {
+			ack.mu.Unlock()
+			delCtx, delCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer delCancel()
+			_ = client.DeleteReaction(delCtx, messageID, rid)
+			return
+		}
+		ack.reactionID = rid
+		ack.mu.Unlock()
+	}()
+	return ack
+}
+
+func (a *TypingReactionAck) Release() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.released {
+		a.mu.Unlock()
+		return
+	}
+	a.released = true
+	rid := a.reactionID
+	a.reactionID = ""
+	a.mu.Unlock()
+
+	if rid != "" && a.client != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = a.client.DeleteReaction(ctx, a.messageID, rid)
+		}()
+	}
+}

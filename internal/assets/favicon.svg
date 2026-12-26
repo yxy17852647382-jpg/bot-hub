@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="bh-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2421"/>
+      <stop offset="100%" stop-color="#0F1412"/>
+    </linearGradient>
+    <linearGradient id="bh-accent" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bh-bg)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.5"/>
+  <!-- Hub connection rails -->
+  <path d="M20 21L32 32M44 21L32 32M32 32V46" stroke="url(#bh-accent)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Satellite engine/bot nodes -->
+  <circle cx="20" cy="21" r="4.5" fill="#F5F3EE"/>
+  <circle cx="44" cy="21" r="4.5" fill="#F5F3EE"/>
+  <circle cx="32" cy="46" r="4.5" fill="#F5F3EE"/>
+  <!-- Central active hub core -->
+  <circle cx="32" cy="32" r="7" fill="url(#bh-accent)"/>
+  <circle cx="32" cy="32" r="2.8" fill="#0F1412"/>
+</svg>

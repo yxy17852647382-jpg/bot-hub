@@ -1,0 +1,1111 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+)
+
+type Event struct {
+	Type string `json:"type"`
+	Data any    `json:"data"`
+}
+
+type Store struct {
+	DBPath   string
+	StateDir string
+	db       *sql.DB
+	mu       sync.RWMutex
+
+	subMu       sync.RWMutex
+	subscribers map[chan Event]struct{}
+}
+
+func Open(dbPath string) (*Store, error) {
+	dir := filepath.Dir(dbPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("mkdir state dir: %w", err)
+	}
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)", dbPath)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
+	}
+	db.SetMaxOpenConns(1) // SQLite WAL serialized writer, eliminates SQLITE_BUSY under goroutines
+	s := &Store{
+		DBPath:      dbPath,
+		StateDir:    dir,
+		db:          db,
+		subscribers: make(map[chan Event]struct{}),
+	}
+	if err := s.initSchema(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
+}
+
+func (s *Store) Subscribe() chan Event {
+	ch := make(chan Event, 64)
+	s.subMu.Lock()
+	s.subscribers[ch] = struct{}{}
+	s.subMu.Unlock()
+	return ch
+}
+
+func (s *Store) Unsubscribe(ch chan Event) {
+	s.subMu.Lock()
+	delete(s.subscribers, ch)
+	s.subMu.Unlock()
+	close(ch)
+}
+
+func (s *Store) Publish(eventType string, data any) {
+	ev := Event{Type: eventType, Data: data}
+	s.subMu.RLock()
+	for ch := range s.subscribers {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+	s.subMu.RUnlock()
+}
+
+func (s *Store) initSchema() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS messages (
+			record_id TEXT PRIMARY KEY,
+			created_at REAL NOT NULL,
+			chat_id TEXT NOT NULL,
+			chat_name TEXT NOT NULL DEFAULT '',
+			chat_type TEXT NOT NULL DEFAULT 'group',
+			sender_open_id TEXT NOT NULL DEFAULT '',
+			sender_name TEXT NOT NULL DEFAULT '',
+			is_owner INTEGER NOT NULL DEFAULT 0,
+			trigger_message_id TEXT NOT NULL DEFAULT '',
+			trigger_text TEXT NOT NULL DEFAULT '',
+			route TEXT NOT NULL,
+			status TEXT NOT NULL,
+			reply_text TEXT NOT NULL DEFAULT '',
+			reaction TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			model_label TEXT NOT NULL DEFAULT '',
+			work_id TEXT NOT NULL DEFAULT '',
+			backend TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			approval_id TEXT NOT NULL DEFAULT '',
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			bot_id TEXT NOT NULL DEFAULT 'main'
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_bot_chat ON messages(bot_id, chat_id);`,
+		`CREATE TABLE IF NOT EXISTS work_items (
+			work_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			workspace TEXT NOT NULL DEFAULT 'work',
+			project_path TEXT NOT NULL DEFAULT '',
+			backend TEXT NOT NULL DEFAULT 'direct_ro',
+			access TEXT NOT NULL DEFAULT 'read',
+			session_id TEXT NOT NULL DEFAULT '',
+			engine TEXT NOT NULL DEFAULT 'codex',
+			worktree_key TEXT NOT NULL DEFAULT '',
+			taken_over INTEGER NOT NULL DEFAULT 0,
+			source_chat_id TEXT NOT NULL DEFAULT '',
+			source_chat_name TEXT NOT NULL DEFAULT '',
+			source_thread_key TEXT NOT NULL DEFAULT '',
+			requester_open_id TEXT NOT NULL DEFAULT '',
+			sent_message_id TEXT NOT NULL DEFAULT '',
+			visibility_scope TEXT NOT NULL DEFAULT 'work_internal',
+			summary TEXT NOT NULL DEFAULT '',
+			raw_context_json TEXT NOT NULL DEFAULT '{}',
+			status TEXT NOT NULL DEFAULT 'running',
+			created_at REAL NOT NULL,
+			updated_at REAL NOT NULL,
+			bot_id TEXT NOT NULL DEFAULT 'main'
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_work_items_updated ON work_items(updated_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_work_items_thread ON work_items(bot_id, source_chat_id, source_thread_key);`,
+		`CREATE TABLE IF NOT EXISTS approvals (
+			action_id TEXT PRIMARY KEY,
+			status TEXT NOT NULL,
+			action_type TEXT NOT NULL DEFAULT 'work_write',
+			requester_open_id TEXT NOT NULL,
+			requester_name TEXT NOT NULL DEFAULT '',
+			chat_id TEXT NOT NULL,
+			chat_name TEXT NOT NULL DEFAULT '',
+			trigger_message_id TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL,
+			access TEXT NOT NULL DEFAULT 'write',
+			risk_reason TEXT NOT NULL DEFAULT '',
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			card_message_id TEXT NOT NULL DEFAULT '',
+			decided_by TEXT NOT NULL DEFAULT '',
+			decided_at REAL,
+			expires_at REAL NOT NULL,
+			result_text TEXT NOT NULL DEFAULT '',
+			work_id TEXT NOT NULL DEFAULT '',
+			backend TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			created_at REAL NOT NULL,
+			bot_id TEXT NOT NULL DEFAULT 'main'
+		);`,
+		`CREATE TABLE IF NOT EXISTS todos (
+			todo_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			priority TEXT NOT NULL DEFAULT 'normal',
+			status TEXT NOT NULL DEFAULT 'open',
+			workspace TEXT NOT NULL DEFAULT 'work',
+			source_chat_id TEXT NOT NULL DEFAULT '',
+			source_chat_name TEXT NOT NULL DEFAULT '',
+			source_chat_type TEXT NOT NULL DEFAULT 'manual',
+			trigger_message_id TEXT NOT NULL DEFAULT '',
+			quoted_message_id TEXT NOT NULL DEFAULT '',
+			context_json TEXT NOT NULL DEFAULT '{}',
+			linked_session_id TEXT NOT NULL DEFAULT '',
+			launch_error TEXT NOT NULL DEFAULT '',
+			created_at REAL NOT NULL,
+			updated_at REAL NOT NULL,
+			completed_at REAL,
+			bot_id TEXT NOT NULL DEFAULT 'main'
+		);`,
+		`CREATE TABLE IF NOT EXISTS group_rules (
+			chat_id TEXT PRIMARY KEY,
+			rule_json TEXT NOT NULL,
+			updated_at REAL NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS chat_memory (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			chat_id TEXT NOT NULL,
+			role TEXT NOT NULL,
+			sender_name TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL,
+			created_at REAL NOT NULL,
+			bot_id TEXT NOT NULL DEFAULT 'main'
+		);`,
+		`CREATE TABLE IF NOT EXISTS chat_work_events (
+			event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+			chat_id TEXT NOT NULL,
+			work_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			safe_line TEXT NOT NULL,
+			created_at REAL NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS processed_batches (
+			batch_id TEXT PRIMARY KEY,
+			chat_id TEXT NOT NULL,
+			created_at REAL NOT NULL,
+			bot_id TEXT NOT NULL DEFAULT 'main'
+		);`,
+		`CREATE TABLE IF NOT EXISTS runtime_settings (
+			key TEXT PRIMARY KEY,
+			value_json TEXT NOT NULL,
+			updated_at REAL NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS scheduled_jobs (
+			job_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			bot_id TEXT NOT NULL DEFAULT 'main',
+			cron_expr TEXT NOT NULL,
+			timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+			prompt TEXT NOT NULL,
+			access TEXT NOT NULL DEFAULT 'read',
+			agent_override TEXT NOT NULL DEFAULT '',
+			model_override TEXT NOT NULL DEFAULT '',
+			effort_override TEXT NOT NULL DEFAULT '',
+			fast_override INTEGER NOT NULL DEFAULT -1,
+			delivery_mode TEXT NOT NULL DEFAULT 'targets',
+			delivery_targets_json TEXT NOT NULL DEFAULT '[]',
+			notify_on_failure INTEGER NOT NULL DEFAULT 1,
+			timeout_seconds INTEGER NOT NULL DEFAULT 1800,
+			last_scheduled_at REAL,
+			last_run_at REAL,
+			last_status TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			last_run_id TEXT NOT NULL DEFAULT '',
+			next_run_at REAL,
+			created_at REAL NOT NULL,
+			updated_at REAL NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+			run_id TEXT PRIMARY KEY,
+			job_id TEXT NOT NULL,
+			job_name TEXT NOT NULL DEFAULT '',
+			bot_id TEXT NOT NULL DEFAULT 'main',
+			trigger_kind TEXT NOT NULL DEFAULT 'schedule',
+			scheduled_for REAL,
+			status TEXT NOT NULL DEFAULT 'running',
+			engine TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			access TEXT NOT NULL DEFAULT 'read',
+			session_id TEXT NOT NULL DEFAULT '',
+			output_text TEXT NOT NULL DEFAULT '',
+			error_text TEXT NOT NULL DEFAULT '',
+			delivery_summary TEXT NOT NULL DEFAULT '',
+			delivered_json TEXT NOT NULL DEFAULT '[]',
+			started_at REAL NOT NULL,
+			finished_at REAL,
+			duration_ms INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS personal_custody_config (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			enabled INTEGER NOT NULL DEFAULT 0,
+			poll_interval_seconds INTEGER NOT NULL DEFAULT 30,
+			default_bot_id TEXT NOT NULL DEFAULT 'main',
+			dm_enabled INTEGER NOT NULL DEFAULT 1,
+			group_at_enabled INTEGER NOT NULL DEFAULT 1,
+			ignore_at_all INTEGER NOT NULL DEFAULT 1,
+			exclude_muted INTEGER NOT NULL DEFAULT 1,
+			default_dm_mode TEXT NOT NULL DEFAULT 'ignore',
+			default_group_mode TEXT NOT NULL DEFAULT 'ignore',
+			dm_allow_casual INTEGER NOT NULL DEFAULT 0,
+			group_allow_casual INTEGER NOT NULL DEFAULT 0,
+			enabled_at REAL NOT NULL DEFAULT 0,
+			last_dm_cursor_ts REAL NOT NULL DEFAULT 0,
+			last_group_cursor_ts REAL NOT NULL DEFAULT 0,
+			last_poll_at REAL NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			updated_at REAL NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS personal_custody_rules (
+			chat_id TEXT PRIMARY KEY,
+			chat_type TEXT NOT NULL DEFAULT 'p2p',
+			name TEXT NOT NULL DEFAULT '',
+			target_open_id TEXT NOT NULL DEFAULT '',
+			chat_app_link TEXT NOT NULL DEFAULT '',
+			mode TEXT NOT NULL DEFAULT 'draft',
+			bot_id TEXT NOT NULL DEFAULT '',
+			allow_casual INTEGER NOT NULL DEFAULT 0,
+			updated_at REAL NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS personal_drafts (
+			draft_id TEXT PRIMARY KEY,
+			chat_id TEXT NOT NULL,
+			chat_type TEXT NOT NULL DEFAULT 'p2p',
+			chat_name TEXT NOT NULL DEFAULT '',
+			sender_open_id TEXT NOT NULL DEFAULT '',
+			sender_name TEXT NOT NULL DEFAULT '',
+			topic_title TEXT NOT NULL DEFAULT '',
+			trigger_message_id TEXT NOT NULL DEFAULT '',
+			reply_target_message_id TEXT NOT NULL DEFAULT '',
+			trigger_text TEXT NOT NULL DEFAULT '',
+			context_preview TEXT NOT NULL DEFAULT '',
+			bot_id TEXT NOT NULL DEFAULT 'main',
+			bot_name TEXT NOT NULL DEFAULT 'BotHub',
+			route_kind TEXT NOT NULL DEFAULT '',
+			analysis_summary TEXT NOT NULL DEFAULT '',
+			draft_text TEXT NOT NULL DEFAULT '',
+			sent_text TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			mode TEXT NOT NULL DEFAULT 'draft',
+			chat_app_link TEXT NOT NULL DEFAULT '',
+			card_message_id TEXT NOT NULL DEFAULT '',
+			todo_id TEXT NOT NULL DEFAULT '',
+			work_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			session_engine TEXT NOT NULL DEFAULT '',
+			superseded_by TEXT NOT NULL DEFAULT '',
+			error_text TEXT NOT NULL DEFAULT '',
+			created_at REAL NOT NULL,
+			updated_at REAL NOT NULL,
+			decided_at REAL
+		);`,
+		`CREATE TABLE IF NOT EXISTS personal_seen_messages (
+			message_id TEXT PRIMARY KEY,
+			chat_id TEXT NOT NULL DEFAULT '',
+			chat_type TEXT NOT NULL DEFAULT 'p2p',
+			created_at REAL NOT NULL
+		);`,
+	}
+	for _, q := range stmts {
+		if _, err := s.db.Exec(q); err != nil {
+			return fmt.Errorf("init schema: %w", err)
+		}
+	}
+	return nil
+}
+
+func nowFloat() float64 {
+	return float64(time.Now().UnixNano()) / 1e9
+}
+
+func newShortID(prefix string) string {
+	u := strings.ToUpper(strings.ReplaceAll(uuid.New().String(), "-", ""))
+	return prefix + "-" + u[:8]
+}
+
+// --- Message Records ---
+
+type MessageRecord struct {
+	RecordID         string  `json:"record_id"`
+	CreatedAt        float64 `json:"created_at"`
+	ChatID           string  `json:"chat_id"`
+	ChatName         string  `json:"chat_name"`
+	ChatType         string  `json:"chat_type"`
+	SenderOpenID     string  `json:"sender_open_id"`
+	SenderName       string  `json:"sender_name"`
+	IsOwner          bool    `json:"is_owner"`
+	TriggerMessageID string  `json:"trigger_message_id"`
+	TriggerText      string  `json:"trigger_text"`
+	Route            string  `json:"route"`
+	Status           string  `json:"status"`
+	ReplyText        string  `json:"reply_text"`
+	Reaction         string  `json:"reaction"`
+	Note             string  `json:"note"`
+	ModelLabel       string  `json:"model_label"`
+	WorkID           string  `json:"work_id"`
+	Backend          string  `json:"backend"`
+	SessionID        string  `json:"session_id"`
+	ApprovalID       string  `json:"approval_id"`
+	DurationMs       int64   `json:"duration_ms"`
+	BotID            string  `json:"bot_id"`
+}
+
+func (s *Store) SaveMessage(m MessageRecord) error {
+	if m.RecordID == "" {
+		m.RecordID = newShortID("M")
+	}
+	if m.CreatedAt == 0 {
+		m.CreatedAt = nowFloat()
+	}
+	if m.BotID == "" {
+		m.BotID = "main"
+	}
+	isOwn := 0
+	if m.IsOwner {
+		isOwn = 1
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO messages (
+		record_id, created_at, chat_id, chat_name, chat_type,
+		sender_open_id, sender_name, is_owner, trigger_message_id, trigger_text,
+		route, status, reply_text, reaction, note, model_label,
+		work_id, backend, session_id, approval_id, duration_ms, bot_id
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.RecordID, m.CreatedAt, m.ChatID, m.ChatName, m.ChatType,
+		m.SenderOpenID, m.SenderName, isOwn, m.TriggerMessageID, m.TriggerText,
+		m.Route, m.Status, m.ReplyText, m.Reaction, m.Note, m.ModelLabel,
+		m.WorkID, m.Backend, m.SessionID, m.ApprovalID, m.DurationMs, m.BotID,
+	)
+	if err == nil {
+		s.Publish("message_saved", m)
+	}
+	return err
+}
+
+func (s *Store) ListMessages(botID string, limit int) ([]MessageRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if botID != "" {
+		rows, err = s.db.Query(`SELECT record_id, created_at, chat_id, chat_name, chat_type,
+			sender_open_id, sender_name, is_owner, trigger_message_id, trigger_text,
+			route, status, reply_text, reaction, note, model_label,
+			work_id, backend, session_id, approval_id, duration_ms, bot_id
+			FROM messages WHERE bot_id = ? ORDER BY created_at DESC LIMIT ?`, botID, limit)
+	} else {
+		rows, err = s.db.Query(`SELECT record_id, created_at, chat_id, chat_name, chat_type,
+			sender_open_id, sender_name, is_owner, trigger_message_id, trigger_text,
+			route, status, reply_text, reaction, note, model_label,
+			work_id, backend, session_id, approval_id, duration_ms, bot_id
+			FROM messages ORDER BY created_at DESC LIMIT ?`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MessageRecord, 0, limit)
+	for rows.Next() {
+		var m MessageRecord
+		var isOwn int
+		if err := rows.Scan(
+			&m.RecordID, &m.CreatedAt, &m.ChatID, &m.ChatName, &m.ChatType,
+			&m.SenderOpenID, &m.SenderName, &isOwn, &m.TriggerMessageID, &m.TriggerText,
+			&m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel,
+			&m.WorkID, &m.Backend, &m.SessionID, &m.ApprovalID, &m.DurationMs, &m.BotID,
+		); err != nil {
+			return nil, err
+		}
+		m.IsOwner = isOwn != 0
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func (s *Store) CountMessages(botID string) int {
+	var cnt int
+	if botID != "" {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE bot_id = ?`, botID).Scan(&cnt)
+	} else {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&cnt)
+	}
+	return cnt
+}
+
+// --- Deduplication & Chat Memory ---
+
+func (s *Store) MarkBatchProcessed(botID, batchID, chatID string) bool {
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO processed_batches (batch_id, chat_id, created_at, bot_id) VALUES (?,?,?,?)`,
+		batchID, chatID, nowFloat(), botID)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}
+
+type ChatMemoryEntry struct {
+	ID         int64   `json:"id"`
+	ChatID     string  `json:"chat_id"`
+	Role       string  `json:"role"`
+	SenderName string  `json:"sender_name"`
+	Content    string  `json:"content"`
+	CreatedAt  float64 `json:"created_at"`
+	BotID      string  `json:"bot_id"`
+}
+
+func (s *Store) AppendChatMemory(botID, chatID, role, senderName, content string) {
+	if strings.TrimSpace(content) == "" {
+		return
+	}
+	_, _ = s.db.Exec(`INSERT INTO chat_memory (chat_id, role, sender_name, content, created_at, bot_id) VALUES (?,?,?,?,?,?)`,
+		chatID, role, senderName, content, nowFloat(), botID)
+	// Keep last 40 per chat
+	_, _ = s.db.Exec(`DELETE FROM chat_memory WHERE id NOT IN (
+		SELECT id FROM chat_memory WHERE bot_id = ? AND chat_id = ? ORDER BY id DESC LIMIT 40
+	) AND bot_id = ? AND chat_id = ?`, botID, chatID, botID, chatID)
+}
+
+func (s *Store) RecentChatMemory(botID, chatID string, limit int) []ChatMemoryEntry {
+	if limit <= 0 {
+		limit = 12
+	}
+	rows, err := s.db.Query(`SELECT id, chat_id, role, sender_name, content, created_at, bot_id
+		FROM chat_memory WHERE bot_id = ? AND chat_id = ? ORDER BY id DESC LIMIT ?`, botID, chatID, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var rev []ChatMemoryEntry
+	for rows.Next() {
+		var e ChatMemoryEntry
+		if rows.Scan(&e.ID, &e.ChatID, &e.Role, &e.SenderName, &e.Content, &e.CreatedAt, &e.BotID) == nil {
+			rev = append(rev, e)
+		}
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
+}
+
+// --- Work Items ---
+
+type WorkItem struct {
+	WorkID          string         `json:"work_id"`
+	Title           string         `json:"title"`
+	Workspace       string         `json:"workspace"`
+	ProjectPath     string         `json:"project_path"`
+	Backend         string         `json:"backend"`
+	Access          string         `json:"access"`
+	SessionID       string         `json:"session_id"`
+	Engine          string         `json:"engine"`
+	WorktreeKey     string         `json:"worktree_key"`
+	TakenOver       bool           `json:"taken_over"`
+	SourceChatID    string         `json:"source_chat_id"`
+	SourceChatName  string         `json:"source_chat_name"`
+	SourceThreadKey string         `json:"source_thread_key"`
+	RequesterOpenID string         `json:"requester_open_id"`
+	SentMessageID   string         `json:"sent_message_id"`
+	VisibilityScope string         `json:"visibility_scope"`
+	Summary         string         `json:"summary"`
+	RawContext      map[string]any `json:"raw_context"`
+	Status          string         `json:"status"`
+	CreatedAt       float64        `json:"created_at"`
+	UpdatedAt       float64        `json:"updated_at"`
+	BotID           string         `json:"bot_id"`
+}
+
+func (s *Store) CreateWorkItem(w WorkItem) (WorkItem, error) {
+	if w.WorkID == "" {
+		w.WorkID = newShortID("W")
+	}
+	if w.WorktreeKey == "" {
+		w.WorktreeKey = w.WorkID
+	}
+	if w.BotID == "" {
+		w.BotID = "main"
+	}
+	if w.Workspace == "" {
+		w.Workspace = "work"
+	}
+	if w.Backend == "" {
+		if w.Access == "write" {
+			w.Backend = "direct_rw"
+		} else {
+			w.Backend = "direct_ro"
+		}
+	}
+	if w.Status == "" {
+		w.Status = "running"
+	}
+	now := nowFloat()
+	if w.CreatedAt == 0 {
+		w.CreatedAt = now
+	}
+	w.UpdatedAt = now
+	if w.RawContext == nil {
+		w.RawContext = map[string]any{}
+	}
+	rcBytes, _ := json.Marshal(w.RawContext)
+	taken := 0
+	if w.TakenOver {
+		taken = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO work_items (
+		work_id, title, workspace, project_path, backend, access, session_id,
+		engine, worktree_key, taken_over, source_chat_id, source_chat_name,
+		source_thread_key, requester_open_id, sent_message_id, visibility_scope,
+		summary, raw_context_json, status, created_at, updated_at, bot_id
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		w.WorkID, w.Title, w.Workspace, w.ProjectPath, w.Backend, w.Access, w.SessionID,
+		w.Engine, w.WorktreeKey, taken, w.SourceChatID, w.SourceChatName,
+		w.SourceThreadKey, w.RequesterOpenID, w.SentMessageID, w.VisibilityScope,
+		w.Summary, string(rcBytes), w.Status, w.CreatedAt, w.UpdatedAt, w.BotID,
+	)
+	if err == nil {
+		s.Publish("work_item_created", w)
+	}
+	return w, err
+}
+
+func scanWorkItem(scanner interface{ Scan(...any) error }) (WorkItem, error) {
+	var w WorkItem
+	var taken int
+	var rcJSON string
+	err := scanner.Scan(
+		&w.WorkID, &w.Title, &w.Workspace, &w.ProjectPath, &w.Backend, &w.Access, &w.SessionID,
+		&w.Engine, &w.WorktreeKey, &taken, &w.SourceChatID, &w.SourceChatName,
+		&w.SourceThreadKey, &w.RequesterOpenID, &w.SentMessageID, &w.VisibilityScope,
+		&w.Summary, &rcJSON, &w.Status, &w.CreatedAt, &w.UpdatedAt, &w.BotID,
+	)
+	if err != nil {
+		return w, err
+	}
+	w.TakenOver = taken != 0
+	w.RawContext = map[string]any{}
+	_ = json.Unmarshal([]byte(rcJSON), &w.RawContext)
+	return w, nil
+}
+
+const workItemCols = `work_id, title, workspace, project_path, backend, access, session_id,
+	engine, worktree_key, taken_over, source_chat_id, source_chat_name,
+	source_thread_key, requester_open_id, sent_message_id, visibility_scope,
+	summary, raw_context_json, status, created_at, updated_at, bot_id`
+
+func (s *Store) GetWorkItem(workID string) (*WorkItem, error) {
+	row := s.db.QueryRow(`SELECT `+workItemCols+` FROM work_items WHERE work_id = ?`, workID)
+	w, err := scanWorkItem(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (s *Store) FindWorkItemByThread(botID, chatID, threadKey string) (*WorkItem, error) {
+	if threadKey == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT `+workItemCols+` FROM work_items
+		WHERE bot_id = ? AND source_chat_id = ? AND source_thread_key = ?
+		ORDER BY updated_at DESC LIMIT 1`, botID, chatID, threadKey)
+	w, err := scanWorkItem(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &w, nil
+}
+
+type WorkItemPatch struct {
+	Status               *string
+	Summary              *string
+	SessionID            *string
+	Engine               *string
+	WorktreeKey          *string
+	SentMessageID        *string
+	TakenOver            *bool
+	ForceReleaseTakeover bool
+	RawContext           map[string]any
+}
+
+func (s *Store) UpdateWorkItem(workID string, p WorkItemPatch) (*WorkItem, error) {
+	sets := []string{"updated_at = ?"}
+	args := []any{nowFloat()}
+	takeoverActive := p.TakenOver != nil && *p.TakenOver
+	if p.Status != nil {
+		if takeoverActive || p.ForceReleaseTakeover {
+			sets = append(sets, "status = ?")
+		} else {
+			sets = append(sets, "status = CASE WHEN taken_over = 1 THEN 'taken_over' ELSE ? END")
+		}
+		args = append(args, *p.Status)
+	}
+	if p.Summary != nil {
+		if takeoverActive || p.ForceReleaseTakeover {
+			sets = append(sets, "summary = ?")
+		} else {
+			sets = append(sets, "summary = CASE WHEN taken_over = 1 THEN summary ELSE ? END")
+		}
+		args = append(args, *p.Summary)
+	}
+	if p.SessionID != nil {
+		sets = append(sets, "session_id = ?")
+		args = append(args, *p.SessionID)
+	}
+	if p.Engine != nil {
+		sets = append(sets, "engine = ?")
+		args = append(args, *p.Engine)
+	}
+	if p.WorktreeKey != nil {
+		sets = append(sets, "worktree_key = ?")
+		args = append(args, *p.WorktreeKey)
+	}
+	if p.SentMessageID != nil {
+		sets = append(sets, "sent_message_id = ?")
+		args = append(args, *p.SentMessageID)
+	}
+	if p.ForceReleaseTakeover {
+		sets = append(sets, "taken_over = 0")
+	} else if p.TakenOver != nil {
+		v := 0
+		if *p.TakenOver {
+			v = 1
+		}
+		sets = append(sets, "taken_over = CASE WHEN taken_over = 1 THEN 1 ELSE ? END")
+		args = append(args, v)
+	}
+	if p.RawContext != nil {
+		b, _ := json.Marshal(p.RawContext)
+		sets = append(sets, "raw_context_json = ?")
+		args = append(args, string(b))
+	}
+	args = append(args, workID)
+	if _, err := s.db.Exec(`UPDATE work_items SET `+strings.Join(sets, ", ")+` WHERE work_id = ?`, args...); err != nil {
+		return nil, err
+	}
+	item, err := s.GetWorkItem(workID)
+	if err == nil && item != nil {
+		s.Publish("work_item_updated", item)
+	}
+	return item, err
+}
+
+func (s *Store) ListWorkItems(botID string, limit int) ([]WorkItem, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if botID != "" {
+		rows, err = s.db.Query(`SELECT `+workItemCols+` FROM work_items WHERE bot_id = ? ORDER BY updated_at DESC LIMIT ?`, botID, limit)
+	} else {
+		rows, err = s.db.Query(`SELECT `+workItemCols+` FROM work_items ORDER BY updated_at DESC LIMIT ?`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]WorkItem, 0)
+	for rows.Next() {
+		w, err := scanWorkItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+// --- Approvals (Unified 2-type: work_write + personal_reply) ---
+
+type Approval struct {
+	ActionID         string         `json:"action_id"`
+	Status           string         `json:"status"`
+	ActionType       string         `json:"action_type"` // "work_write" | "personal_reply"
+	RequesterOpenID  string         `json:"requester_open_id"`
+	RequesterName    string         `json:"requester_name"`
+	ChatID           string         `json:"chat_id"`
+	ChatName         string         `json:"chat_name"`
+	TriggerMessageID string         `json:"trigger_message_id"`
+	Summary          string         `json:"summary"`
+	Access           string         `json:"access"`
+	RiskReason       string         `json:"risk_reason"`
+	Payload          map[string]any `json:"payload"`
+	CardMessageID    string         `json:"card_message_id"`
+	DecidedBy        string         `json:"decided_by"`
+	DecidedAt        *float64       `json:"decided_at"`
+	ExpiresAt        float64        `json:"expires_at"`
+	ResultText       string         `json:"result_text"`
+	WorkID           string         `json:"work_id"`
+	Backend          string         `json:"backend"`
+	SessionID        string         `json:"session_id"`
+	CreatedAt        float64        `json:"created_at"`
+	BotID            string         `json:"bot_id"`
+}
+
+func (s *Store) CreateApproval(a Approval) (Approval, error) {
+	if a.ActionID == "" {
+		a.ActionID = newShortID("A")
+	}
+	if a.Status == "" {
+		a.Status = "pending"
+	}
+	if a.ActionType == "" {
+		a.ActionType = "work_write"
+	}
+	if a.BotID == "" {
+		a.BotID = "main"
+	}
+	now := nowFloat()
+	if a.CreatedAt == 0 {
+		a.CreatedAt = now
+	}
+	if a.ExpiresAt == 0 {
+		a.ExpiresAt = now + 1800
+	}
+	if a.Payload == nil {
+		a.Payload = map[string]any{}
+	}
+	pb, _ := json.Marshal(a.Payload)
+	_, err := s.db.Exec(`INSERT INTO approvals (
+		action_id, status, action_type, requester_open_id, requester_name,
+		chat_id, chat_name, trigger_message_id, summary, access, risk_reason,
+		payload_json, card_message_id, decided_by, decided_at, expires_at,
+		result_text, work_id, backend, session_id, created_at, bot_id
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.ActionID, a.Status, a.ActionType, a.RequesterOpenID, a.RequesterName,
+		a.ChatID, a.ChatName, a.TriggerMessageID, a.Summary, a.Access, a.RiskReason,
+		string(pb), a.CardMessageID, a.DecidedBy, a.DecidedAt, a.ExpiresAt,
+		a.ResultText, a.WorkID, a.Backend, a.SessionID, a.CreatedAt, a.BotID,
+	)
+	if err == nil {
+		s.Publish("approval_created", a)
+	}
+	return a, err
+}
+
+func scanApproval(scanner interface{ Scan(...any) error }) (Approval, error) {
+	var a Approval
+	var pj string
+	var decAt sql.NullFloat64
+	err := scanner.Scan(
+		&a.ActionID, &a.Status, &a.ActionType, &a.RequesterOpenID, &a.RequesterName,
+		&a.ChatID, &a.ChatName, &a.TriggerMessageID, &a.Summary, &a.Access, &a.RiskReason,
+		&pj, &a.CardMessageID, &a.DecidedBy, &decAt, &a.ExpiresAt,
+		&a.ResultText, &a.WorkID, &a.Backend, &a.SessionID, &a.CreatedAt, &a.BotID,
+	)
+	if err != nil {
+		return a, err
+	}
+	if decAt.Valid {
+		v := decAt.Float64
+		a.DecidedAt = &v
+	}
+	a.Payload = map[string]any{}
+	_ = json.Unmarshal([]byte(pj), &a.Payload)
+	return a, nil
+}
+
+const approvalCols = `action_id, status, action_type, requester_open_id, requester_name,
+	chat_id, chat_name, trigger_message_id, summary, access, risk_reason,
+	payload_json, card_message_id, decided_by, decided_at, expires_at,
+	result_text, work_id, backend, session_id, created_at, bot_id`
+
+func (s *Store) GetApproval(actionID string) (*Approval, error) {
+	row := s.db.QueryRow(`SELECT `+approvalCols+` FROM approvals WHERE action_id = ?`, actionID)
+	a, err := scanApproval(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (s *Store) ListApprovals(botID, status string, limit int) ([]Approval, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	where := []string{"1=1"}
+	args := []any{}
+	if botID != "" {
+		where = append(where, "bot_id = ?")
+		args = append(args, botID)
+	}
+	if status != "" {
+		where = append(where, "status = ?")
+		args = append(args, status)
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(`SELECT `+approvalCols+` FROM approvals WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Approval, 0)
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateApprovalCard(actionID, cardMessageID string) error {
+	_, err := s.db.Exec(`UPDATE approvals SET card_message_id = ? WHERE action_id = ?`, cardMessageID, actionID)
+	return err
+}
+
+func (s *Store) DecideApproval(actionID, newStatus, decidedBy, resultText, workID string) (*Approval, bool, error) {
+	now := nowFloat()
+	res, err := s.db.Exec(`UPDATE approvals SET status = ?, decided_by = ?, decided_at = ?, result_text = ?, work_id = CASE WHEN ? != '' THEN ? ELSE work_id END
+		WHERE action_id = ? AND status = 'pending'`,
+		newStatus, decidedBy, now, resultText, workID, workID, actionID)
+	if err != nil {
+		return nil, false, err
+	}
+	n, _ := res.RowsAffected()
+	a, err := s.GetApproval(actionID)
+	if n > 0 && a != nil {
+		s.Publish("approval_updated", a)
+	}
+	return a, n > 0, err
+}
+
+func (s *Store) CountPendingApprovals(botID string) int {
+	var cnt int
+	if botID != "" {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM approvals WHERE bot_id = ? AND status = 'pending'`, botID).Scan(&cnt)
+	} else {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`).Scan(&cnt)
+	}
+	return cnt
+}
+
+// --- Todos ---
+
+type Todo struct {
+	TodoID           string         `json:"todo_id"`
+	Title            string         `json:"title"`
+	Note             string         `json:"note"`
+	Priority         string         `json:"priority"`
+	Status           string         `json:"status"`
+	Workspace        string         `json:"workspace"`
+	SourceChatID     string         `json:"source_chat_id"`
+	SourceChatName   string         `json:"source_chat_name"`
+	SourceChatType   string         `json:"source_chat_type"`
+	TriggerMessageID string         `json:"trigger_message_id"`
+	QuotedMessageID  string         `json:"quoted_message_id"`
+	Context          map[string]any `json:"context"`
+	LinkedSessionID  string         `json:"linked_session_id"`
+	LaunchError      string         `json:"launch_error"`
+	CreatedAt        float64        `json:"created_at"`
+	UpdatedAt        float64        `json:"updated_at"`
+	CompletedAt      *float64       `json:"completed_at"`
+	BotID            string         `json:"bot_id"`
+}
+
+func (s *Store) CreateTodo(t Todo) (Todo, error) {
+	if t.TodoID == "" {
+		t.TodoID = newShortID("T")
+	}
+	if t.Priority == "" {
+		t.Priority = "normal"
+	}
+	if t.Status == "" {
+		t.Status = "open"
+	}
+	if t.Workspace == "" {
+		t.Workspace = "work"
+	}
+	if t.SourceChatType == "" {
+		t.SourceChatType = "manual"
+	}
+	if t.BotID == "" {
+		t.BotID = "main"
+	}
+	now := nowFloat()
+	t.CreatedAt = now
+	t.UpdatedAt = now
+	if t.Context == nil {
+		t.Context = map[string]any{}
+	}
+	cb, _ := json.Marshal(t.Context)
+	_, err := s.db.Exec(`INSERT INTO todos (
+		todo_id, title, note, priority, status, workspace, source_chat_id, source_chat_name,
+		source_chat_type, trigger_message_id, quoted_message_id, context_json,
+		linked_session_id, launch_error, created_at, updated_at, completed_at, bot_id
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.TodoID, t.Title, t.Note, t.Priority, t.Status, t.Workspace, t.SourceChatID, t.SourceChatName,
+		t.SourceChatType, t.TriggerMessageID, t.QuotedMessageID, string(cb),
+		t.LinkedSessionID, t.LaunchError, t.CreatedAt, t.UpdatedAt, t.CompletedAt, t.BotID,
+	)
+	if err == nil {
+		s.Publish("todo_created", t)
+	}
+	return t, err
+}
+
+func (s *Store) ListTodos(botID, status string, limit int) ([]Todo, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	where := []string{"1=1"}
+	args := []any{}
+	if botID != "" {
+		where = append(where, "bot_id = ?")
+		args = append(args, botID)
+	}
+	if status != "" && status != "all" {
+		where = append(where, "status = ?")
+		args = append(args, status)
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(`SELECT todo_id, title, note, priority, status, workspace, source_chat_id, source_chat_name,
+		source_chat_type, trigger_message_id, quoted_message_id, context_json,
+		linked_session_id, launch_error, created_at, updated_at, completed_at, bot_id
+		FROM todos WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Todo, 0)
+	for rows.Next() {
+		var t Todo
+		var cj string
+		var comp sql.NullFloat64
+		if err := rows.Scan(
+			&t.TodoID, &t.Title, &t.Note, &t.Priority, &t.Status, &t.Workspace, &t.SourceChatID, &t.SourceChatName,
+			&t.SourceChatType, &t.TriggerMessageID, &t.QuotedMessageID, &cj,
+			&t.LinkedSessionID, &t.LaunchError, &t.CreatedAt, &t.UpdatedAt, &comp, &t.BotID,
+		); err != nil {
+			return nil, err
+		}
+		if comp.Valid {
+			v := comp.Float64
+			t.CompletedAt = &v
+		}
+		t.Context = map[string]any{}
+		_ = json.Unmarshal([]byte(cj), &t.Context)
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateTodo(todoID string, title, note, priority, status, linkedSessionID *string) error {
+	sets := []string{"updated_at = ?"}
+	args := []any{nowFloat()}
+	if title != nil {
+		sets = append(sets, "title = ?")
+		args = append(args, *title)
+	}
+	if note != nil {
+		sets = append(sets, "note = ?")
+		args = append(args, *note)
+	}
+	if priority != nil {
+		sets = append(sets, "priority = ?")
+		args = append(args, *priority)
+	}
+	if status != nil {
+		sets = append(sets, "status = ?")
+		args = append(args, *status)
+		if *status == "done" {
+			sets = append(sets, "completed_at = ?")
+			args = append(args, nowFloat())
+		}
+	}
+	if linkedSessionID != nil {
+		sets = append(sets, "linked_session_id = ?")
+		args = append(args, *linkedSessionID)
+	}
+	args = append(args, todoID)
+	_, err := s.db.Exec(`UPDATE todos SET `+strings.Join(sets, ", ")+` WHERE todo_id = ?`, args...)
+	if err == nil {
+		s.Publish("todo_updated", map[string]any{"todo_id": todoID})
+	}
+	return err
+}
+
+func (s *Store) DeleteTodo(todoID string) error {
+	_, err := s.db.Exec(`DELETE FROM todos WHERE todo_id = ?`, todoID)
+	if err == nil {
+		s.Publish("todo_deleted", map[string]any{"todo_id": todoID})
+	}
+	return err
+}
+
+func (s *Store) CountOpenTodos(botID string) int {
+	var cnt int
+	if botID != "" {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM todos WHERE bot_id = ? AND status = 'open'`, botID).Scan(&cnt)
+	} else {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM todos WHERE status = 'open'`).Scan(&cnt)
+	}
+	return cnt
+}
+
+// --- Runtime Settings ---
+
+func (s *Store) GetSetting(key string) (any, bool) {
+	var raw string
+	if err := s.db.QueryRow(`SELECT value_json FROM runtime_settings WHERE key = ?`, key).Scan(&raw); err != nil {
+		return nil, false
+	}
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return nil, false
+	}
+	return v, true
+}
+
+func (s *Store) SetSetting(key string, val any) error {
+	b, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO runtime_settings (key, value_json, updated_at) VALUES (?,?,?)`,
+		key, string(b), nowFloat())
+	return err
+}

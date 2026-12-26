@@ -1,0 +1,278 @@
+package service
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/agent-bridge/bot-hub/internal/config"
+)
+
+func PlistPath() string {
+	return filepath.Join(config.HomeDir(), "Library", "LaunchAgents", config.LaunchdLabel+".plist")
+}
+
+func uidDomain() string {
+	return fmt.Sprintf("gui/%d", os.Getuid())
+}
+
+func IsLoaded() bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	return exec.Command("launchctl", "print", uidDomain()+"/"+config.LaunchdLabel).Run() == nil
+}
+
+func Install(cfg *config.Config) (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", fmt.Errorf("launchd service install is supported on macOS (darwin) only")
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		return "", err
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	exePath, _ = filepath.EvalSymlinks(exePath)
+
+	stdoutLog := filepath.Join(cfg.LogsDir(), "daemon.stdout.log")
+	stderrLog := filepath.Join(cfg.LogsDir(), "daemon.stderr.log")
+	pathEnv := buildLaunchdPath(cfg)
+
+	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>%s</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%s</string>
+		<string>serve</string>
+		<string>--config</string>
+		<string>%s</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>%s</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>%s</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>%s</string>
+	<key>StandardErrorPath</key>
+	<string>%s</string>
+</dict>
+</plist>
+`, config.LaunchdLabel, exePath, cfg.ConfigPath, cfg.Service.BotHubRoot, pathEnv, stdoutLog, stderrLog)
+
+	plistFile := PlistPath()
+	if err := os.MkdirAll(filepath.Dir(plistFile), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(plistFile, []byte(plist), 0o644); err != nil {
+		return "", err
+	}
+	return plistFile, nil
+}
+
+func Start(cfg *config.Config) error {
+	plistFile := PlistPath()
+	if _, err := os.Stat(plistFile); err != nil {
+		if _, err := Install(cfg); err != nil {
+			return err
+		}
+	}
+	target := uidDomain() + "/" + config.LaunchdLabel
+	_ = exec.Command("launchctl", "enable", target).Run()
+	if IsLoaded() {
+		return exec.Command("launchctl", "kickstart", "-k", target).Run()
+	}
+	out, err := exec.Command("launchctl", "bootstrap", uidDomain(), plistFile).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("launchctl bootstrap failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return waitHealthy(cfg, 15*time.Second)
+}
+
+func Stop() error {
+	target := uidDomain() + "/" + config.LaunchdLabel
+	if !IsLoaded() {
+		return nil
+	}
+	_ = exec.Command("launchctl", "bootout", target).Run()
+	return nil
+}
+
+func Restart(cfg *config.Config) error {
+	if _, err := Install(cfg); err != nil {
+		return err
+	}
+	_ = Stop()
+	time.Sleep(500 * time.Millisecond)
+	return Start(cfg)
+}
+
+func Uninstall() error {
+	target := uidDomain() + "/" + config.LaunchdLabel
+	_ = exec.Command("launchctl", "disable", target).Run()
+	_ = Stop()
+	return os.Remove(PlistPath())
+}
+
+func waitHealthy(cfg *config.Config, timeout time.Duration) error {
+	url := fmt.Sprintf("http://%s:%d/api/status", cfg.Console.Host, cfg.Console.Port)
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			Proxy: nil, // bypass system proxy for loopback
+		},
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(url)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	return fmt.Errorf("daemon started but %s did not respond healthy within %s", url, timeout)
+}
+
+func buildLaunchdPath(cfg *config.Config) string {
+	home := config.HomeDir()
+	seen := map[string]struct{}{}
+	var parts []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		if _, ok := seen[dir]; ok {
+			return
+		}
+		seen[dir] = struct{}{}
+		parts = append(parts, dir)
+	}
+	if cfg != nil {
+		for _, b := range []string{cfg.Binaries.Codex, cfg.Binaries.Claude, cfg.Binaries.Antigravity, cfg.Binaries.LarkCLI} {
+			if strings.TrimSpace(b) != "" {
+				add(filepath.Dir(config.ExpandPath(b)))
+			}
+		}
+	}
+	// Also include current PATH entries if present
+	for _, p := range filepath.SplitList(os.Getenv("PATH")) {
+		add(p)
+	}
+	for _, d := range []string{
+		"/Applications/Orca.app/Contents/Resources/bin",
+		filepath.Join(home, ".local", "bin"),
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+	} {
+		add(d)
+	}
+	return strings.Join(parts, ":")
+}
+
+type DoctorReport struct {
+	OK             bool              `json:"ok"`
+	OS             string            `json:"os"`
+	Arch           string            `json:"arch"`
+	ConfigPath     string            `json:"config_path"`
+	ConfigExists   bool              `json:"config_exists"`
+	FeishuReady    bool              `json:"feishu_ready"`
+	Engines        map[string]string `json:"engines"`
+	AvailableCount int               `json:"available_engines"`
+	OrcaAvailable  bool              `json:"orca_available"`
+	LarkCLI        string            `json:"lark_cli"`
+	ServiceLoaded  bool              `json:"service_loaded"`
+	ServiceLabel   string            `json:"service_label"`
+	ConsoleURL     string            `json:"console_url"`
+	NextSteps      []string          `json:"next_steps"`
+}
+
+func RunDoctor(cfg *config.Config) DoctorReport {
+	_, cfgErr := os.Stat(cfg.ConfigPath)
+	pb := cfg.PrimaryBot()
+	engines := map[string]string{
+		config.EngineCodex:       config.DetectBinary("codex"),
+		config.EngineAntigravity: config.DetectBinary("agy"),
+		config.EngineClaude:      config.DetectBinary("claude"),
+	}
+	if cfg.Binaries.Codex != "" {
+		engines[config.EngineCodex] = cfg.Binaries.Codex
+	}
+	if cfg.Binaries.Antigravity != "" {
+		engines[config.EngineAntigravity] = cfg.Binaries.Antigravity
+	}
+	if cfg.Binaries.Claude != "" {
+		engines[config.EngineClaude] = cfg.Binaries.Claude
+	}
+	avail := 0
+	for _, p := range engines {
+		if p != "" {
+			avail++
+		}
+	}
+	orcaBin := cfg.Binaries.Orca
+	if orcaBin == "" {
+		orcaBin = config.DetectBinary("orca", "/Applications/Orca.app/Contents/Resources/bin/orca")
+	}
+	larkBin := cfg.Binaries.LarkCLI
+	if larkBin == "" {
+		larkBin = config.DetectBinary("lark-cli")
+	}
+	feishuReady := pb.AppID != "" && pb.AppSecret != ""
+
+	var next []string
+	if avail == 0 {
+		next = append(next, "至少安装一个 Agent CLI：codex、claude 或 agy")
+	}
+	if !feishuReady {
+		next = append(next, "运行 `bot-hub feishu setup` 扫码一键创建飞书机器人（或 `bot-hub feishu bind` 手动填写凭证）")
+	}
+	loaded := IsLoaded()
+	if feishuReady && !loaded {
+		next = append(next, "运行 `bot-hub service install && bot-hub service start` 启动后台守护服务")
+	}
+
+	return DoctorReport{
+		OK:             avail > 0 && feishuReady,
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		ConfigPath:     cfg.ConfigPath,
+		ConfigExists:   cfgErr == nil,
+		FeishuReady:    feishuReady,
+		Engines:        engines,
+		AvailableCount: avail,
+		OrcaAvailable:  orcaBin != "",
+		LarkCLI:        larkBin,
+		ServiceLoaded:  loaded,
+		ServiceLabel:   config.LaunchdLabel,
+		ConsoleURL:     fmt.Sprintf("http://%s:%d", cfg.Console.Host, cfg.Console.Port),
+		NextSteps:      next,
+	}
+}
