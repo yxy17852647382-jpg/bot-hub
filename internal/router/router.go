@@ -12,6 +12,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/store"
 	"github.com/agent-bridge/bot-hub/internal/takeover"
 )
@@ -30,7 +31,7 @@ type Router struct {
 	orca       *takeover.OrcaClient
 
 	botsMu   sync.RWMutex
-	clients  map[string]*feishu.BotClient
+	clients  map[string]im.Client
 
 	readSem  chan struct{}
 	writeSem chan struct{}
@@ -51,7 +52,10 @@ type peerBotStreak struct {
 	lastAt time.Time
 }
 
-var a2aReceiptRe = regexp.MustCompile(`(?i)^(收到|好的|明白|了解|已记录|已收到|ok|roger|noted|thanks|谢谢)[。！!.\s]*$`)
+var (
+	a2aReceiptRe   = regexp.MustCompile(`(?i)^(收到|好的|明白|了解|已记录|已收到|ok|roger|noted|thanks|谢谢)[。！!.\s]*$`)
+	dtTextApprRe   = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject)\s*([a-zA-Z0-9_-]*)$`)
+)
 
 func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls *executor.Classifier, orca *takeover.OrcaClient) *Router {
 	rCap := cfg.Policy.ReadConcurrency
@@ -68,7 +72,7 @@ func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls
 		exec:       exec,
 		classifier: cls,
 		orca:       orca,
-		clients:    make(map[string]*feishu.BotClient),
+		clients:    make(map[string]im.Client),
 		readSem:    make(chan struct{}, rCap),
 		writeSem:   make(chan struct{}, wCap),
 		workLocks:  make(map[string]*sync.Mutex),
@@ -83,7 +87,7 @@ func (r *Router) SetPersonalApprover(p PersonalDraftApprover) {
 	r.personalApprover = p
 }
 
-func (r *Router) RegisterBotClient(botID string, client *feishu.BotClient) {
+func (r *Router) RegisterBotClient(botID string, client im.Client) {
 	id := config.SanitizeBotID(botID)
 	r.botsMu.Lock()
 	r.clients[id] = client
@@ -98,17 +102,47 @@ func (r *Router) UnregisterBotClient(botID string) {
 	r.botsMu.Unlock()
 }
 
-func (r *Router) BotClient(botID string) *feishu.BotClient {
+// BotClient strictly returns the IM client registered for botID (no cross-bot fallback).
+func (r *Router) BotClient(botID string) im.Client {
 	id := config.SanitizeBotID(botID)
 	r.botsMu.RLock()
 	defer r.botsMu.RUnlock()
-	if c, ok := r.clients[id]; ok {
-		return c
+	return r.clients[id]
+}
+
+// AnyBotClient returns any connected IM client (only for non-bot-specific fallback lookups).
+func (r *Router) AnyBotClient() im.Client {
+	r.botsMu.RLock()
+	defer r.botsMu.RUnlock()
+	for _, c := range r.clients {
+		if c != nil && c.IsConnected() {
+			return c
+		}
 	}
 	for _, c := range r.clients {
 		return c
 	}
 	return nil
+}
+
+// BotConnected reports whether a specific bot's Feishu WebSocket long connection is live.
+func (r *Router) BotConnected(botID string) bool {
+	c := r.BotClient(botID)
+	return c != nil && c.IsConnected()
+}
+
+// BotConnectionInfo returns the real-time WebSocket lifecycle state for a bot.
+func (r *Router) BotConnectionInfo(botID string) (state string, connected bool, connectedAt int64, lastErr string) {
+	c := r.BotClient(botID)
+	if c == nil {
+		return "disconnected", false, 0, "未启动连接"
+	}
+	return c.ConnectionInfo()
+}
+
+// ConcurrencySnapshot returns live slot usage for read and write execution lanes.
+func (r *Router) ConcurrencySnapshot() (readUsed, readCap, writeUsed, writeCap int) {
+	return len(r.readSem), cap(r.readSem), len(r.writeSem), cap(r.writeSem)
 }
 
 func (r *Router) AllConnected() bool {
@@ -185,9 +219,62 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	client := r.BotClient(bot.BotID)
 
 	isP2P := msg.ChatType == "p2p"
+
+	// Smooth DingTalk first-DM owner auto-binding when OwnerOpenID has not been set yet
+	if msg.Platform == im.PlatformDingTalk && isP2P && bot.OwnerOpenID == "" && msg.SenderOpenID != "" {
+		bot.OwnerOpenID = msg.SenderOpenID
+		if msg.SenderName != "" && bot.OwnerName == "" {
+			bot.OwnerName = msg.SenderName
+		}
+		r.cfg.UpsertBot(bot)
+		_ = r.cfg.Save()
+		if trimmed := strings.TrimSpace(msg.Text); trimmed == "绑定主人" || strings.EqualFold(trimmed, "bind owner") {
+			r.replyHelper(ctx, client, msg, fmt.Sprintf("已自动绑定你（%s）为当前钉钉机器人主人，后续私聊与写入审批通知都将直达你的窗口。", msg.SenderOpenID), false)
+			return
+		}
+	}
+
 	isOwner := bot.OwnerOpenID != "" && msg.SenderOpenID == bot.OwnerOpenID
 	isMentioned := isBotMentioned(msg, bot)
 	groupRule := r.resolveGroupRule(bot, msg.ChatID)
+
+	// Auto-record DingTalk groups upon first @mention so group policy & cron delivery work out of the box
+	if msg.Platform == im.PlatformDingTalk && !isP2P && msg.ChatID != "" {
+		foundGroup := false
+		for _, g := range bot.Groups {
+			if g.ChatID == msg.ChatID {
+				foundGroup = true
+				break
+			}
+		}
+		if !foundGroup {
+			gName := strings.TrimSpace(msg.ChatName)
+			if gName == "" && client != nil {
+				gName = client.ResolveChatName(ctx, msg.ChatID)
+			}
+			defRole := strings.TrimSpace(bot.DefaultGroupRole)
+			if defRole == "" {
+				defRole = "work_mentions"
+			}
+			bot.Groups = append(bot.Groups, config.GroupRule{
+				ChatID:         msg.ChatID,
+				Name:           gName,
+				Role:           defRole,
+				ReplyPlacement: "auto",
+			})
+			r.cfg.UpsertBot(bot)
+			_ = r.cfg.Save()
+		}
+	}
+
+	// Support zero-config DingTalk chat-reply approval ("批准 <短码>" / "拒绝 <短码>") in owner DM
+	if msg.Platform == im.PlatformDingTalk && isP2P && isOwner {
+		if m := dtTextApprRe.FindStringSubmatch(strings.TrimSpace(msg.Text)); len(m) == 3 {
+			if handled := r.tryHandleTextApproval(ctx, bot, client, msg, m[1], m[2]); handled {
+				return
+			}
+		}
+	}
 
 	// Group anti-loop for peer bots
 	if !isP2P && msg.SenderType == "app" {
@@ -215,13 +302,21 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 
 	// Strip leading @Bot mention cleanly
 	cleanText := stripBotMention(msg.Text, bot.Name)
-	senderName := msg.SenderOpenID
-	chatName := msg.ChatID
+	senderName := strings.TrimSpace(msg.SenderName)
+	if senderName == "" {
+		senderName = msg.SenderOpenID
+	}
+	chatName := strings.TrimSpace(msg.ChatName)
+	if chatName == "" {
+		chatName = msg.ChatID
+	}
 	if client != nil {
-		senderName = client.ResolveUserName(ctx, msg.SenderOpenID)
+		if strings.TrimSpace(msg.SenderName) == "" {
+			senderName = client.ResolveUserName(ctx, msg.SenderOpenID)
+		}
 		if isP2P {
 			chatName = senderName
-		} else {
+		} else if strings.TrimSpace(msg.ChatName) == "" {
 			chatName = client.ResolveChatName(ctx, msg.ChatID)
 		}
 	}
@@ -236,9 +331,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		}
 	}
 
-	// Fetch quoted parent message text (and any image inside it) when replying/quoting
-	quotedText := ""
-	if client != nil && msg.ParentID != "" {
+	// Fetch quoted parent message text (prefer inline QuotedText from DingTalk, else fetch via API)
+	quotedText := strings.TrimSpace(msg.QuotedText)
+	if quotedText == "" && client != nil && msg.ParentID != "" {
 		if qText, qType, qRaw, err := client.GetMessageDetail(ctx, msg.ParentID); err == nil {
 			quotedText = strings.TrimSpace(qText)
 			if qType == "image" || qType == "file" || qType == "post" {
@@ -251,10 +346,10 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	// Record incoming memory
 	r.store.AppendChatMemory(bot.BotID, msg.ChatID, "user", senderName, cleanText)
 
-	// Non-blocking Typing emoji ACK (cc-connect style)
-	var ack *feishu.TypingReactionAck
+	// Non-blocking Typing emoji ACK (Feishu eyes / DingTalk 🤔 思考中)
+	var ack *im.TypingReactionAck
 	if r.cfg.Policy.TypingAckEnabled && (isP2P || isMentioned) {
-		ack = feishu.StartTypingAck(client, msg.MessageID, r.cfg.Policy.TypingAckEmoji)
+		ack = im.StartTypingAck(client, msg.MessageID, r.cfg.Policy.TypingAckEmoji)
 		defer ack.Release()
 	}
 
@@ -350,9 +445,25 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		}
 		inThread := !isP2P && groupRule.ReplyPlacement == "thread"
 		r.replyHelper(ctx, client, msg, reply, inThread)
-		if groupRule.MemeEnabled && client != nil {
+		botMemesOn := r.cfg.Memes.Enabled
+		if bot.MemesEnabled != nil {
+			botMemesOn = *bot.MemesEnabled
+		}
+		if botMemesOn && groupRule.MemeEnabled && client != nil {
+			memeCfg := *r.cfg
+			if strings.TrimSpace(bot.MemeStrategy) != "" {
+				memeCfg.Memes.Strategy = bot.MemeStrategy
+			}
+			if bot.MemeWeights != nil {
+				if bot.MemeWeights.Local > 0 {
+					memeCfg.Memes.LocalWeight = bot.MemeWeights.Local
+				}
+				if bot.MemeWeights.Memecub > 0 {
+					memeCfg.Memes.OnlineWeight = bot.MemeWeights.Memecub
+				}
+			}
 			memeDir := filepath.Join(r.cfg.Service.BotHubRoot, "memes")
-			if meme := feishu.PickMemeSmart(ctx, r.cfg, memeDir, filepath.Join(r.cfg.RuntimeDir(), "meme-cache"), cleanText); meme != nil {
+			if meme := feishu.PickMemeSmart(ctx, &memeCfg, memeDir, filepath.Join(r.cfg.RuntimeDir(), "meme-cache"), cleanText); meme != nil {
 				_, _ = client.UploadAndSendImage(ctx, meme.Path, msg.MessageID, msg.ChatID, inThread)
 			}
 		}
@@ -399,12 +510,19 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 func (r *Router) requestWriteApproval(
 	ctx context.Context,
 	bot config.BotConfig,
-	client *feishu.BotClient,
+	client im.Client,
 	msg feishu.IncomingMessage,
 	cleanText, quotedText string,
 	attachments []feishu.Attachment,
 	senderName, chatName, title string,
 ) {
+	ttlSec := bot.ActionTTLSeconds
+	if ttlSec <= 0 {
+		ttlSec = r.cfg.Policy.ApprovalTTLSeconds
+	}
+	if ttlSec <= 0 {
+		ttlSec = 86400
+	}
 	appr, err := r.store.CreateApproval(store.Approval{
 		BotID:            bot.BotID,
 		ActionType:       "work_write",
@@ -425,14 +543,18 @@ func (r *Router) requestWriteApproval(
 			"chat_type":   msg.ChatType,
 			"title":       title,
 		},
-		ExpiresAt: float64(time.Now().Add(time.Duration(r.cfg.Policy.ApprovalTTLSeconds) * time.Second).Unix()),
+		ExpiresAt: float64(time.Now().Add(time.Duration(ttlSec) * time.Second).Unix()),
 	})
 	if err != nil {
 		return
 	}
 
 	// Send interactive approval card directly to owner's Bot DM window
-	if client != nil && bot.OwnerOpenID != "" && r.cfg.Policy.ApprovalNotifyMode != "off" {
+	notifyCard := r.cfg.Policy.ApprovalNotifyMode != "off"
+	if bot.NotifyOwnerDM != nil {
+		notifyCard = *bot.NotifyOwnerDM
+	}
+	if client != nil && bot.OwnerOpenID != "" && notifyCard {
 		card := feishu.BuildApprovalCard(
 			appr.ActionID,
 			"work_write",
@@ -611,7 +733,58 @@ func (r *Router) resolveGroupRule(bot config.BotConfig, chatID string) config.Gr
 	}
 }
 
+func (r *Router) tryHandleTextApproval(ctx context.Context, bot config.BotConfig, client im.Client, msg im.IncomingMessage, verb, code string) bool {
+	pending, err := r.store.ListApprovals(bot.BotID, "pending", 20)
+	if err != nil || len(pending) == 0 {
+		return false
+	}
+	var target *store.Approval
+	code = strings.TrimSpace(code)
+	if code == "" {
+		if len(pending) == 1 {
+			target = &pending[0]
+		} else {
+			return false
+		}
+	} else {
+		low := strings.ToLower(code)
+		for i := range pending {
+			idLow := strings.ToLower(pending[i].ActionID)
+			if idLow == low || strings.HasSuffix(idLow, low) {
+				target = &pending[i]
+				break
+			}
+		}
+	}
+	if target == nil {
+		return false
+	}
+	decision := "reject"
+	vLow := strings.ToLower(verb)
+	if vLow == "批准" || vLow == "同意" || vLow == "通过" || vLow == "approve" {
+		decision = "approve"
+	}
+	_, changed, err := r.DecideApproval(ctx, target.ActionID, decision, msg.SenderOpenID)
+	if err != nil {
+		r.replyHelper(ctx, client, msg, "审批处理失败："+err.Error(), false)
+		return true
+	}
+	if !changed {
+		r.replyHelper(ctx, client, msg, fmt.Sprintf("审批单 `%s` 已处理过。", target.ActionID), false)
+		return true
+	}
+	if decision == "approve" {
+		r.replyHelper(ctx, client, msg, fmt.Sprintf("已批准审批单 `%s`，正在隔离工作区开始执行。", target.ActionID), false)
+	} else {
+		r.replyHelper(ctx, client, msg, fmt.Sprintf("已拒绝审批单 `%s`。", target.ActionID), false)
+	}
+	return true
+}
+
 func isBotMentioned(msg feishu.IncomingMessage, bot config.BotConfig) bool {
+	if msg.Platform == im.PlatformDingTalk && msg.ChatType == "group" {
+		return true
+	}
 	for _, m := range msg.Mentions {
 		if bot.BotOpenID != "" && m.OpenID == bot.BotOpenID {
 			return true
@@ -631,7 +804,7 @@ func stripBotMention(text, botName string) string {
 	return s
 }
 
-func (r *Router) replyHelper(ctx context.Context, client *feishu.BotClient, msg feishu.IncomingMessage, text string, inThread bool) string {
+func (r *Router) replyHelper(ctx context.Context, client im.Client, msg feishu.IncomingMessage, text string, inThread bool) string {
 	if client == nil || strings.TrimSpace(text) == "" {
 		return ""
 	}

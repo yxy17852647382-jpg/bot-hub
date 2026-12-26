@@ -18,8 +18,10 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/console"
 	"github.com/agent-bridge/bot-hub/internal/custody"
+	"github.com/agent-bridge/bot-hub/internal/dingtalk"
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/router"
 	"github.com/agent-bridge/bot-hub/internal/scheduler"
 	"github.com/agent-bridge/bot-hub/internal/service"
@@ -46,6 +48,8 @@ func main() {
 		runInit(args)
 	case "feishu":
 		runFeishu(args)
+	case "dingtalk":
+		runDingTalk(args)
 	case "doctor":
 		runDoctor(args)
 	case "service":
@@ -73,7 +77,12 @@ Usage:
   bot-hub feishu bind [--app <id:secret>] [--app-id <id> --app-secret <sec>] [--owner-open-id <ou_xxx>] [--json]
                                                              Bind an existing Feishu bot manually (interactive or via flags)
   bot-hub feishu permissions                                 Print Feishu Developer Console bulk-import scopes JSON
-  bot-hub doctor [--config <path>] [--json]                  Check CLIs (codex/claude/agy), Feishu & daemon status
+  bot-hub dingtalk setup [--app <id:secret>] [--name <name>] [--json]
+                                                             Unified DingTalk onboarding (QR scan by default, or --app id:secret)
+  bot-hub dingtalk new [--name <name>] [--json]              Create a new DingTalk bot via QR code (Stream mode)
+  bot-hub dingtalk bind [--app <id:secret>] [--client-id <id> --client-secret <sec>] [--owner-user-id <uid>] [--json]
+                                                             Bind an existing DingTalk bot manually
+  bot-hub doctor [--config <path>] [--json]                  Check CLIs (codex/claude/agy), Feishu/DingTalk & daemon status
   bot-hub serve [--config <path>]                            Run Feishu WS bridge, scheduler, custody & Web Console
   bot-hub service <install|start|stop|restart|uninstall|status> [--config <path>]
                                                              Manage macOS LaunchAgent (com.agent.bridge.bot-hub)
@@ -289,19 +298,158 @@ func applyFeishuCredentials(cfg *config.Config, botName, appID, appSecret, owner
 	if name == "" {
 		name = "Bot-" + appID[max(0, len(appID)-4):]
 	}
-	botID := config.SanitizeBotID(name)
-	nb := cfg.PrimaryBot()
-	nb.BotID = botID
-	nb.Name = name
+	botID := cfg.AllocateBotID(name, appID)
+	nb := cfg.NewBotDefaults(botID, name)
 	nb.IsPrimary = false
 	nb.AppID = appID
 	nb.AppSecret = appSecret
-	nb.Brand = brand
+	if brand != "" {
+		nb.Brand = brand
+	}
 	if ownerOpenID != "" {
 		nb.OwnerOpenID = ownerOpenID
 	}
-	nb.ConsultProject = filepath.Join(cfg.Service.BotHubRoot, "bots", botID, "consult")
-	nb.WorkExecProject = filepath.Join(cfg.Service.BotHubRoot, "bots", botID, "work")
+	cfg.UpsertBot(nb)
+}
+
+func runDingTalk(args []string) {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: bot-hub dingtalk <setup|new|bind>")
+		os.Exit(1)
+	}
+	action := args[0]
+	rest := args[1:]
+
+	switch action {
+	case "setup", "new", "bind":
+		fs := flag.NewFlagSet("dingtalk "+action, flag.ExitOnError)
+		cfgPath := fs.String("config", config.DefaultConfigPath(), "config path")
+		botName := fs.String("name", "", "bot display name")
+		appPair := fs.String("app", "", "shorthand client_id:client_secret for direct binding")
+		clientID := fs.String("client-id", "", "existing DingTalk Client ID (AppKey)")
+		clientSecret := fs.String("client-secret", "", "existing DingTalk Client Secret (AppSecret)")
+		ownerUserID := fs.String("owner-user-id", "", "optional owner DingTalk staffId/userId")
+		asJSON := fs.Bool("json", false, "emit JSON events")
+		_ = fs.Parse(rest)
+
+		if *appPair != "" {
+			if id, sec, ok := strings.Cut(*appPair, ":"); ok {
+				*clientID = strings.TrimSpace(id)
+				*clientSecret = strings.TrimSpace(sec)
+			}
+		}
+
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			fatal(err)
+		}
+
+		if action == "bind" || (*clientID != "" && *clientSecret != "") {
+			if *clientID == "" || *clientSecret == "" {
+				reader := bufio.NewReader(os.Stdin)
+				prompt := func(label, def string) string {
+					if def != "" {
+						fmt.Printf("%s [%s]: ", label, def)
+					} else {
+						fmt.Printf("%s: ", label)
+					}
+					line, _ := reader.ReadString('\n')
+					line = strings.TrimSpace(line)
+					if line == "" {
+						return def
+					}
+					return line
+				}
+				*botName = prompt("机器人名称", *botName)
+				*clientID = prompt("钉钉 Client ID (AppKey)", *clientID)
+				*clientSecret = prompt("钉钉 Client Secret", *clientSecret)
+				*ownerUserID = prompt("主人 userId/staffId (可选，留空可在首次私聊自动绑定)", *ownerUserID)
+			}
+			if *clientID == "" || *clientSecret == "" {
+				fatal(fmt.Errorf("client_id and client_secret are required"))
+			}
+			applyDingTalkCredentials(cfg, *botName, *clientID, *clientSecret, *ownerUserID)
+			if err := cfg.EnsureDirs(); err != nil {
+				fatal(err)
+			}
+			if err := cfg.Save(); err != nil {
+				fatal(err)
+			}
+			if *asJSON {
+				emitJSON(map[string]any{"ok": true, "mode": "bind", "platform": "dingtalk", "client_id": *clientID, "config_path": cfg.ConfigPath})
+				return
+			}
+			fmt.Printf("已保存钉钉机器人凭证到 %s (0600)\n", cfg.ConfigPath)
+			return
+		}
+
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer cancel()
+		res, err := dingtalk.RegisterBotViaQR(ctx, dingtalk.QRRegistrationParams{
+			OnStatus: func(msg string) {
+				if *asJSON {
+					emitJSON(map[string]any{"event": "status", "message": msg})
+				} else {
+					fmt.Println(msg)
+				}
+			},
+			OnQRCode: func(info dingtalk.QRReadyInfo) {
+				if *asJSON {
+					emitJSON(map[string]any{
+						"event":            "qr",
+						"verification_url": info.VerificationURL,
+						"user_code":        info.UserCode,
+						"expires_in":       info.ExpiresIn,
+					})
+					return
+				}
+				fmt.Println()
+				fmt.Println(info.ASCII)
+				fmt.Printf("请用手机钉钉扫描上方二维码，或在浏览器打开：\n  %s\n\n", info.VerificationURL)
+			},
+		})
+		if err != nil {
+			fatal(err)
+		}
+		applyDingTalkCredentials(cfg, *botName, res.ClientID, res.ClientSecret, *ownerUserID)
+		if err := cfg.EnsureDirs(); err != nil {
+			fatal(err)
+		}
+		if err := cfg.Save(); err != nil {
+			fatal(err)
+		}
+		if *asJSON {
+			emitJSON(map[string]any{
+				"event":       "done",
+				"ok":          true,
+				"platform":    "dingtalk",
+				"client_id":   res.ClientID,
+				"config_path": cfg.ConfigPath,
+			})
+			return
+		}
+		fmt.Printf("\n✓ 钉钉机器人扫码创建成功！\n  Client ID: %s\n  已写入配置: %s (0600)\n", res.ClientID, cfg.ConfigPath)
+		fmt.Println("提示：服务启动后，用手机钉钉给该机器人发第一条私聊消息即可自动绑定主人身份。")
+	default:
+		fmt.Fprintf(os.Stderr, "unknown dingtalk subcommand: %s\n", action)
+		os.Exit(1)
+	}
+}
+
+func applyDingTalkCredentials(cfg *config.Config, botName, clientID, clientSecret, ownerUserID string) {
+	name := strings.TrimSpace(botName)
+	if name == "" {
+		name = "钉钉助手-" + clientID[max(0, len(clientID)-4):]
+	}
+	botID := cfg.AllocateBotID(name, clientID)
+	nb := cfg.NewBotDefaults(botID, name)
+	nb.Platform = im.PlatformDingTalk
+	nb.IsPrimary = len(cfg.Bots) == 0
+	nb.AppID = clientID
+	nb.AppSecret = clientSecret
+	nb.RobotCode = clientID
+	nb.OwnerOpenID = strings.TrimSpace(ownerUserID)
+	nb.DefaultGroupRole = "work_mentions"
 	cfg.UpsertBot(nb)
 }
 
@@ -454,6 +602,7 @@ func runServe(args []string) {
 	rt := router.New(cfg, st, execEngine, cls, orca)
 	cm := custody.NewManager(cfg, st, rt, cls)
 	sc := scheduler.New(cfg, st, execEngine, rt)
+	sc.SetPersonalSender(cm)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -485,12 +634,32 @@ func runServe(args []string) {
 		botCancels[id] = bCancel
 		botMu.Unlock()
 
-		client := feishu.NewBotClient(bot.BotID, bot.AppID, bot.AppSecret, bot.Brand)
-		rt.RegisterBotClient(bot.BotID, client)
+		var client im.Client
+		if im.NormalizePlatform(bot.Platform) == im.PlatformDingTalk {
+			dtClient := dingtalk.NewBotClient(bot.BotID, bot.AppID, bot.AppSecret, bot.RobotCode, bot.CardTemplateID)
+			client = dtClient
+			rt.RegisterBotClient(bot.BotID, client)
+		} else {
+			fsClient := feishu.NewBotClient(bot.BotID, bot.AppID, bot.AppSecret, bot.Brand)
+			client = fsClient
+			rt.RegisterBotClient(bot.BotID, client)
+			// Auto-resolve this bot's real Feishu open_id so multi-bot identities never collide
+			go func(b config.BotConfig, cl *feishu.BotClient) {
+				infoCtx, cancel := context.WithTimeout(bCtx, 10*time.Second)
+				defer cancel()
+				if realOpenID, _, err := cl.FetchBotOpenID(infoCtx); err == nil && realOpenID != "" {
+					if latest, ok := cfg.BotByID(b.BotID); ok && latest.BotOpenID != realOpenID {
+						latest.BotOpenID = realOpenID
+						cfg.UpsertBot(latest)
+						_ = cfg.Save()
+					}
+				}
+			}(bot, fsClient)
+		}
 		go func() {
 			for {
 				if err := client.StartWS(bCtx); err != nil && bCtx.Err() == nil {
-					log.Printf("[feishu:%s] ws exited: %v; reconnecting in 5s", bot.BotID, err)
+					log.Printf("[%s:%s] ws exited: %v; reconnecting in 5s", client.Platform(), bot.BotID, err)
 				}
 				select {
 				case <-bCtx.Done():

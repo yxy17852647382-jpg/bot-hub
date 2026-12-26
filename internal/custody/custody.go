@@ -2,18 +2,19 @@ package custody
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/agent-bridge/bot-hub/internal/dingtalk"
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/router"
 	"github.com/agent-bridge/bot-hub/internal/store"
+	"github.com/google/uuid"
 )
 
 type CandidateItem struct {
@@ -21,33 +22,40 @@ type CandidateItem struct {
 	ChatType     string `json:"chat_type"` // "p2p" | "group"
 	Name         string `json:"name"`
 	TargetOpenID string `json:"target_open_id,omitempty"`
-	Source       string `json:"source"` // "lark_user_chats" | "lark_contact" | "bot_chats"
+	Source       string `json:"source"` // "feishu_user_chats" | "feishu_contact" | "bot_chats"
 	Muted        bool   `json:"muted,omitempty"`
 }
 
-// Manager implements built-in Go incremental personal Feishu custody (zero Bun subprocess required).
-// Uses official `lark-cli` user identity for incremental DM & @me group polling, contact/chat candidate
-// discovery (including contacts with no prior DM history), smart draft generation, and unified
-// `personal_reply` interactive approval cards sent to the owner's DM window.
+// Manager implements 100% pure-Go incremental personal Feishu custody using native
+// Feishu OAuth Device Flow + OpenAPI (zero lark-cli, zero Node, zero Bun dependencies).
 type Manager struct {
 	cfg        *config.Config
 	store      *store.Store
 	router     *router.Router
 	classifier *executor.Classifier
+	oauth      *feishu.UserOAuthStore
 
 	mu      sync.Mutex
 	polling bool
 
 	candMu      sync.RWMutex
 	cachedCands []CandidateItem
+
+	authMu       sync.RWMutex
+	authSessions map[string]*feishu.UserDeviceAuthSession
+
+	dwsLogin *dingtalk.DWSLoginManager
 }
 
 func NewManager(cfg *config.Config, st *store.Store, rt *router.Router, cls *executor.Classifier) *Manager {
 	m := &Manager{
-		cfg:        cfg,
-		store:      st,
-		router:     rt,
-		classifier: cls,
+		cfg:          cfg,
+		store:        st,
+		router:       rt,
+		classifier:   cls,
+		oauth:        feishu.NewUserOAuthStore(st.StateDir),
+		authSessions: make(map[string]*feishu.UserDeviceAuthSession),
+		dwsLogin:     dingtalk.NewDWSLoginManager(),
 	}
 	rt.SetPersonalApprover(m)
 	return m
@@ -55,17 +63,144 @@ func NewManager(cfg *config.Config, st *store.Store, rt *router.Router, cls *exe
 
 func (m *Manager) hasBoundBot() bool {
 	for _, b := range m.cfg.Bots {
-		if strings.TrimSpace(b.AppID) != "" {
+		if im.NormalizePlatform(b.Platform) == im.PlatformFeishu && strings.TrimSpace(b.AppID) != "" && strings.TrimSpace(b.AppSecret) != "" {
 			return true
 		}
 	}
 	return false
 }
 
+func (m *Manager) oauthBot() (config.BotConfig, bool) {
+	pc := m.store.GetPersonalConfig()
+	if pc.DefaultBotID != "" {
+		if b, ok := m.cfg.BotByID(pc.DefaultBotID); ok && im.NormalizePlatform(b.Platform) == im.PlatformFeishu && b.AppID != "" && b.AppSecret != "" {
+			return b, true
+		}
+	}
+	for _, b := range m.cfg.Bots {
+		if im.NormalizePlatform(b.Platform) == im.PlatformFeishu && strings.TrimSpace(b.AppID) != "" && strings.TrimSpace(b.AppSecret) != "" {
+			return b, true
+		}
+	}
+	return config.BotConfig{}, false
+}
+
+func (m *Manager) DingTalkAccountStatus(ctx context.Context) dingtalk.DWSAccountStatus {
+	return dingtalk.QueryDWSStatus(ctx, dingtalk.DetectDWSBinary(m.cfg))
+}
+
+func (m *Manager) StartDingTalkLogin() (*dingtalk.DWSLoginSession, error) {
+	return m.dwsLogin.StartLogin(dingtalk.DetectDWSBinary(m.cfg))
+}
+
+func (m *Manager) GetDingTalkLoginSession(id string) (*dingtalk.DWSLoginSession, bool) {
+	return m.dwsLogin.GetSession(id)
+}
+
+func (m *Manager) LogoutDingTalk(ctx context.Context) error {
+	return dingtalk.DWSLogout(ctx, dingtalk.DetectDWSBinary(m.cfg))
+}
+
+func (m *Manager) SyncDingTalkChats(ctx context.Context) ([]CandidateItem, error) {
+	bin := dingtalk.DetectDWSBinary(m.cfg)
+	items, err := dingtalk.DWSListConversations(ctx, bin)
+	if err != nil {
+		return nil, err
+	}
+	pc := m.store.GetPersonalConfigFor("dingtalk")
+	out := make([]CandidateItem, 0, len(items))
+	for _, it := range items {
+		if pc.ExcludeMuted && it.Muted {
+			continue
+		}
+		out = append(out, CandidateItem{
+			ChatID:   "dt:" + it.ChatID,
+			ChatType: it.ChatType,
+			Name:     it.Name,
+			Source:   "dingtalk_dws",
+			Muted:    it.Muted,
+		})
+	}
+	m.candMu.Lock()
+	var merged []CandidateItem
+	for _, old := range m.cachedCands {
+		if !strings.HasPrefix(old.ChatID, "dt:") {
+			merged = append(merged, old)
+		}
+	}
+	merged = append(merged, out...)
+	m.cachedCands = merged
+	m.candMu.Unlock()
+	return out, nil
+}
+
+func (m *Manager) AccountStatus() feishu.UserAccountStatus {
+	return m.oauth.Status()
+}
+
+func (m *Manager) Logout() error {
+	return m.oauth.Logout()
+}
+
+// StartOAuthLogin initiates Feishu RFC 8628 QR/browser login for the owner's personal Feishu account.
+func (m *Manager) StartOAuthLogin() (*feishu.UserDeviceAuthSession, error) {
+	bot, ok := m.oauthBot()
+	if !ok {
+		return nil, fmt.Errorf("请先绑定至少一个带 App ID 与 App Secret 的飞书机器人")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	deviceCode, verifyURL, userCode, qrURI, interval, expiresIn, err := m.oauth.StartDeviceAuth(ctx, bot.AppID, bot.AppSecret, bot.Brand)
+	if err != nil {
+		return nil, err
+	}
+	id := "poauth-" + strings.ReplaceAll(uuid.New().String(), "-", "")[:10]
+	sess := &feishu.UserDeviceAuthSession{
+		ID:           id,
+		Status:       "qr_ready",
+		VerifyURL:    verifyURL,
+		UserCode:     userCode,
+		QRPNGDataURI: qrURI,
+		ExpiresIn:    expiresIn,
+	}
+	m.authMu.Lock()
+	m.authSessions[id] = sess
+	m.authMu.Unlock()
+
+	go func() {
+		pollCtx, pollCancel := context.WithTimeout(context.Background(), time.Duration(expiresIn+10)*time.Second)
+		defer pollCancel()
+		_, pErr := m.oauth.PollDeviceToken(pollCtx, bot.AppID, bot.AppSecret, bot.Brand, deviceCode, interval, expiresIn)
+		m.authMu.Lock()
+		if pErr != nil {
+			sess.Status = "failed"
+			sess.Error = pErr.Error()
+		} else {
+			sess.Status = "succeeded"
+			st := m.oauth.Status()
+			sess.Account = &st
+		}
+		m.authMu.Unlock()
+	}()
+	return sess, nil
+}
+
+func (m *Manager) GetOAuthSession(id string) (*feishu.UserDeviceAuthSession, bool) {
+	m.authMu.RLock()
+	defer m.authMu.RUnlock()
+	s, ok := m.authSessions[id]
+	if !ok {
+		return nil, false
+	}
+	cp := *s
+	return &cp, true
+}
+
 func (m *Manager) Start(ctx context.Context) {
+	// Independent polling loop for Feishu personal custody
 	go func() {
 		for {
-			pc := m.store.GetPersonalConfig()
+			pc := m.store.GetPersonalConfigFor("feishu")
 			interval := time.Duration(pc.PollIntervalSeconds) * time.Second
 			if interval < 5*time.Second {
 				interval = 30 * time.Second
@@ -74,24 +209,77 @@ func (m *Manager) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-time.After(interval):
-				if m.store.GetPersonalConfig().Enabled && m.hasBoundBot() {
+				if m.store.GetPersonalConfigFor("feishu").Enabled && m.hasBoundBot() && m.oauth.Status().LoggedIn {
 					_, _ = m.PollOnce(ctx)
+				}
+			}
+		}
+	}()
+	// Independent polling loop for DingTalk personal custody
+	go func() {
+		for {
+			pc := m.store.GetPersonalConfigFor("dingtalk")
+			interval := time.Duration(pc.PollIntervalSeconds) * time.Second
+			if interval < 5*time.Second {
+				interval = 30 * time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(interval):
+				if m.store.GetPersonalConfigFor("dingtalk").Enabled && m.DingTalkAccountStatus(ctx).LoggedIn {
+					_, _ = m.PollDingTalkOnce(ctx)
 				}
 			}
 		}
 	}()
 }
 
-func (m *Manager) larkBin() string {
-	if m.cfg.Binaries.LarkCLI != "" {
-		return m.cfg.Binaries.LarkCLI
+// ListCandidatesFor returns synced chats/groups scoped to platform ("feishu" | "dingtalk").
+func (m *Manager) ListCandidatesFor(ctx context.Context, platform, query, chatType string) ([]CandidateItem, error) {
+	if strings.EqualFold(strings.TrimSpace(platform), "dingtalk") {
+		m.candMu.RLock()
+		var base []CandidateItem
+		for _, it := range m.cachedCands {
+			if strings.HasPrefix(it.ChatID, "dt:") {
+				base = append(base, it)
+			}
+		}
+		m.candMu.RUnlock()
+		if len(base) == 0 {
+			if synced, err := m.SyncDingTalkChats(ctx); err == nil {
+				base = synced
+			}
+		}
+		q := strings.ToLower(strings.TrimSpace(query))
+		out := make([]CandidateItem, 0, len(base))
+		for _, it := range base {
+			if chatType != "" && it.ChatType != chatType {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(it.Name), q) && !strings.Contains(strings.ToLower(it.ChatID), q) {
+				continue
+			}
+			out = append(out, it)
+		}
+		return out, nil
 	}
-	return config.DetectBinary("lark-cli")
+	all, err := m.ListCandidates(ctx, query, chatType)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CandidateItem, 0, len(all))
+	for _, it := range all {
+		if !strings.HasPrefix(it.ChatID, "dt:") {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
-// ListCandidates returns synced personal chats/groups and optional live contact search matches
-// (so users can add special rules for contacts even if they have never DM'd before).
-func (m *Manager) ListCandidates(ctx context.Context, query string) ([]CandidateItem, error) {
+// ListCandidates returns synced personal chats/groups and optional live contact search matches.
+// chatType can be "", "p2p", or "group".
+func (m *Manager) ListCandidates(ctx context.Context, query, chatType string) ([]CandidateItem, error) {
 	m.candMu.RLock()
 	base := append([]CandidateItem(nil), m.cachedCands...)
 	m.candMu.RUnlock()
@@ -101,11 +289,15 @@ func (m *Manager) ListCandidates(ctx context.Context, query string) ([]Candidate
 		base = synced
 	}
 	q := strings.TrimSpace(query)
+	ct := strings.ToLower(strings.TrimSpace(chatType))
 	out := make([]CandidateItem, 0, len(base)+10)
 	seen := map[string]struct{}{}
 	ql := strings.ToLower(q)
 	for _, it := range base {
-		if ql != "" && !strings.Contains(strings.ToLower(it.Name), ql) && !strings.Contains(strings.ToLower(it.ChatID), ql) {
+		if ct != "" && it.ChatType != ct {
+			continue
+		}
+		if ql != "" && !strings.Contains(strings.ToLower(it.Name), ql) && !strings.Contains(strings.ToLower(it.ChatID), ql) && !strings.Contains(strings.ToLower(it.TargetOpenID), ql) {
 			continue
 		}
 		k := it.ChatID + "|" + it.TargetOpenID
@@ -115,17 +307,49 @@ func (m *Manager) ListCandidates(ctx context.Context, query string) ([]Candidate
 		}
 	}
 
-	// Live contact search for users who haven't DM'd yet
-	if q != "" {
-		if bin := m.larkBin(); bin != "" {
-			cmdCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-			defer cancel()
-			if raw, err := exec.CommandContext(cmdCtx, bin, "contact", "+search-user", "--as", "user", "--query", q, "--format", "json").Output(); err == nil {
-				for _, u := range parseUserSearch(raw) {
-					k := u.ChatID + "|" + u.TargetOpenID
-					if _, ok := seen[k]; !ok {
-						seen[k] = struct{}{}
-						out = append(out, u)
+	// Include recently seen personal rules & messages for p2p contacts when listing users
+	if ct == "" || ct == "p2p" {
+		if rules, err := m.store.ListPersonalRules(); err == nil {
+			for _, r := range rules {
+				if r.ChatType != "p2p" || r.TargetOpenID == "" {
+					continue
+				}
+				if ql != "" && !strings.Contains(strings.ToLower(r.Name), ql) && !strings.Contains(strings.ToLower(r.TargetOpenID), ql) {
+					continue
+				}
+				it := CandidateItem{
+					ChatID:       r.ChatID,
+					ChatType:     "p2p",
+					Name:         r.Name,
+					TargetOpenID: r.TargetOpenID,
+					Source:       "personal_rules",
+				}
+				k := it.ChatID + "|" + it.TargetOpenID
+				if _, ok := seen[k]; !ok {
+					seen[k] = struct{}{}
+					out = append(out, it)
+				}
+			}
+		}
+	}
+
+	if q != "" && (ct == "" || ct == "p2p") {
+		if bot, ok := m.oauthBot(); ok {
+			if tok, brand, err := m.oauth.ValidAccessToken(ctx, bot.AppID, bot.AppSecret); err == nil {
+				if contacts, err := m.oauth.SearchUsers(ctx, tok, brand, q); err == nil {
+					for _, c := range contacts {
+						it := CandidateItem{
+							ChatID:       c.ChatID,
+							ChatType:     "p2p",
+							Name:         c.Name,
+							TargetOpenID: c.OpenID,
+							Source:       "feishu_contact",
+						}
+						k := it.ChatID + "|" + it.TargetOpenID
+						if _, ok := seen[k]; !ok {
+							seen[k] = struct{}{}
+							out = append(out, it)
+						}
 					}
 				}
 			}
@@ -134,49 +358,46 @@ func (m *Manager) ListCandidates(ctx context.Context, query string) ([]Candidate
 	return out, nil
 }
 
-// SyncChats refreshes both user-visible p2p/group chats (`lark-cli im +chat-list`) and bot-visible groups.
+// SyncChats fetches the owner's personal chats/groups via native Feishu User OpenAPI (with bot chat fallback).
 func (m *Manager) SyncChats(ctx context.Context) ([]CandidateItem, error) {
-	pc := m.store.GetPersonalConfig()
-	var merged []CandidateItem
+	var all []CandidateItem
 	seen := map[string]struct{}{}
 	add := func(it CandidateItem) {
-		if it.ChatID == "" && it.TargetOpenID == "" {
+		if it.ChatID == "" {
 			return
 		}
-		k := it.ChatID
-		if k == "" {
-			k = "open:" + it.TargetOpenID
+		if _, ok := seen[it.ChatID]; !ok {
+			seen[it.ChatID] = struct{}{}
+			all = append(all, it)
 		}
-		if _, ok := seen[k]; ok {
-			return
-		}
-		seen[k] = struct{}{}
-		merged = append(merged, it)
 	}
 
-	if bin := m.larkBin(); bin != "" {
-		args := []string{"im", "+chat-list", "--as", "user", "--types", "p2p,group", "--format", "json"}
-		if pc.ExcludeMuted {
-			args = append(args, "--exclude-muted")
-		}
-		cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		if raw, err := exec.CommandContext(cmdCtx, bin, args...).Output(); err == nil {
-			for _, c := range parseChatList(raw) {
-				add(c)
+	if bot, ok := m.oauthBot(); ok {
+		if tok, brand, err := m.oauth.ValidAccessToken(ctx, bot.AppID, bot.AppSecret); err == nil {
+			if chats, err := m.oauth.ListUserChats(ctx, tok, brand); err == nil {
+				for _, c := range chats {
+					add(CandidateItem{
+						ChatID:       c.ChatID,
+						ChatType:     c.ChatType,
+						Name:         c.Name,
+						TargetOpenID: c.OpenID,
+						Source:       "feishu_user_chats",
+					})
+				}
 			}
 		}
 	}
-
-	// Fallback / supplement with bot-visible group chats
-	pb := m.cfg.PrimaryBot()
-	if client := m.router.BotClient(pb.BotID); client != nil {
+	if client := m.router.AnyBotClient(); client != nil {
 		if chats, err := client.ListChats(ctx); err == nil {
-			for _, ch := range chats {
+			for _, c := range chats {
+				ct := "group"
+				if c.ChatMode == "p2p" {
+					ct = "p2p"
+				}
 				add(CandidateItem{
-					ChatID:   ch.ChatID,
-					ChatType: "group",
-					Name:     ch.Name,
+					ChatID:   c.ChatID,
+					ChatType: ct,
+					Name:     c.Name,
 					Source:   "bot_chats",
 				})
 			}
@@ -184,16 +405,25 @@ func (m *Manager) SyncChats(ctx context.Context) ([]CandidateItem, error) {
 	}
 
 	m.candMu.Lock()
-	m.cachedCands = merged
+	m.cachedCands = all
 	m.candMu.Unlock()
-	return merged, nil
+	return all, nil
 }
 
-// PollOnce performs incremental pull of recent personal DMs & @me group messages using ISO 8601 cursors.
+// PollOnce runs one incremental check for personal DMs & @me group mentions via pure-Go Feishu OpenAPI.
 func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	if !m.hasBoundBot() {
 		return map[string]any{"ok": false, "error": "请先绑定至少一个飞书机器人"}, nil
 	}
+	bot, ok := m.oauthBot()
+	if !ok {
+		return map[string]any{"ok": false, "error": "缺少可用的飞书应用凭证"}, nil
+	}
+	tok, brand, err := m.oauth.ValidAccessToken(ctx, bot.AppID, bot.AppSecret)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}, nil
+	}
+
 	m.mu.Lock()
 	if m.polling {
 		m.mu.Unlock()
@@ -211,11 +441,13 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	now := float64(time.Now().Unix())
 	pc.LastPollAt = now
 
-	bin := m.larkBin()
-	if bin == "" {
-		pc.LastError = "未检测到 lark-cli，无法拉取个人飞书消息"
-		_ = m.store.SavePersonalConfig(pc)
-		return map[string]any{"ok": false, "error": pc.LastError}, fmt.Errorf("%s", pc.LastError)
+	snap := m.oauth.TokenSnapshot()
+	ownerOpenID := ""
+	if snap != nil && snap.OpenID != "" {
+		ownerOpenID = snap.OpenID
+	}
+	if ownerOpenID == "" {
+		ownerOpenID = bot.OwnerOpenID
 	}
 
 	rules, _ := m.store.ListPersonalRules()
@@ -230,16 +462,15 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 	}
 
-	var allItems []polledMessage
+	var allItems []feishu.UserSearchMessage
 	var lastErr error
 
-	// 1. Incremental p2p DM messages
 	if pc.DMEnabled {
 		since := time.Now().Add(-5 * time.Minute)
 		if pc.LastDMCursorTs > 0 {
 			since = time.Unix(int64(pc.LastDMCursorTs)-5, 0)
 		}
-		items, err := m.searchMessages(ctx, bin, "p2p", false, since)
+		items, err := m.oauth.SearchPersonalMessages(ctx, tok, brand, "p2p", ownerOpenID, false, since)
 		if err != nil {
 			lastErr = err
 		} else {
@@ -248,13 +479,12 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 	}
 
-	// 2. Incremental @me group messages
 	if pc.GroupAtEnabled {
 		since := time.Now().Add(-5 * time.Minute)
 		if pc.LastGroupCursorTs > 0 {
 			since = time.Unix(int64(pc.LastGroupCursorTs)-5, 0)
 		}
-		items, err := m.searchMessages(ctx, bin, "group", true, since)
+		items, err := m.oauth.SearchPersonalMessages(ctx, tok, brand, "group", ownerOpenID, true, since)
 		if err != nil {
 			lastErr = err
 		} else {
@@ -269,13 +499,12 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		return map[string]any{"ok": false, "error": pc.LastError}, lastErr
 	}
 
-	ownerOpenID := m.cfg.PrimaryBot().OwnerOpenID
+	clientForNames := m.router.BotClient(bot.BotID)
 	created := 0
 	for _, item := range allItems {
 		if item.MessageID == "" || strings.TrimSpace(item.Text) == "" {
 			continue
 		}
-		// Never draft replies to bots, apps, system notifications, or our own messages.
 		st := strings.ToLower(strings.TrimSpace(item.SenderType))
 		if st == "bot" || st == "app" || st == "system" || strings.HasPrefix(item.SenderOpenID, "cli_") {
 			continue
@@ -288,6 +517,16 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 		if !m.store.MarkPersonalMessageSeen(item.MessageID, item.ChatID, item.ChatType) {
 			continue
+		}
+
+		// Resolve friendly names via bot client if available
+		if clientForNames != nil {
+			if item.SenderOpenID != "" && (item.SenderName == "" || item.SenderName == item.SenderOpenID) {
+				item.SenderName = clientForNames.ResolveUserName(ctx, item.SenderOpenID)
+			}
+			if item.ChatID != "" && (item.ChatName == "" || item.ChatName == item.ChatID) {
+				item.ChatName = clientForNames.ResolveChatName(ctx, item.ChatID)
+			}
 		}
 
 		botID := pc.DefaultBotID
@@ -314,9 +553,28 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			continue
 		}
 
-		bot, _ := m.cfg.BotByID(botID)
-		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, bot, item.SenderName, item.ChatName, item.Text)
+		routeKind := "personal_dm"
+		if item.ChatType != "p2p" {
+			routeKind = "personal_at"
+		}
+		execBot, _ := m.cfg.BotByID(botID)
+		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, item.SenderName, item.ChatName, item.Text)
 		if err != nil || !needReply || strings.TrimSpace(draftText) == "" {
+			if err == nil {
+				_ = m.store.SaveMessage(store.MessageRecord{
+					ChatID:           item.ChatID,
+					ChatName:         item.ChatName,
+					ChatType:         item.ChatType,
+					SenderOpenID:     item.SenderOpenID,
+					SenderName:       item.SenderName,
+					TriggerMessageID: item.MessageID,
+					TriggerText:      item.Text,
+					Route:            routeKind,
+					Status:           "ignored",
+					Note:             "个人托管判定无需回复，已静默跳过",
+					BotID:            execBot.BotID,
+				})
+			}
 			continue
 		}
 		draft, err := m.store.CreatePersonalDraft(store.PersonalDraft{
@@ -329,8 +587,8 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			TriggerMessageID:     item.MessageID,
 			ReplyTargetMessageID: item.MessageID,
 			TriggerText:          item.Text,
-			BotID:                bot.BotID,
-			BotName:              bot.Name,
+			BotID:                execBot.BotID,
+			BotName:              execBot.Name,
 			AnalysisSummary:      summary,
 			DraftText:            draftText,
 			Status:               "pending",
@@ -341,14 +599,30 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 		created++
 
-		if mode == "auto" {
+		msgStatus := "drafted"
+		if mode == "auto" || mode == "auto_reply" {
 			_ = m.SendApprovedDraft(ctx, draft.DraftID)
-		} else if client := m.router.BotClient(bot.BotID); client != nil && bot.OwnerOpenID != "" {
-			// Send personal reply card directly keyed by draft.DraftID (no duplicate write-approval row).
+			msgStatus = "auto_replied"
+		} else if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
 			detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", item.Text, draftText)
 			card := feishu.BuildApprovalCard(draft.DraftID, "personal_reply", item.SenderName, item.ChatName, summary, detail, "pending")
-			_, _ = client.SendCard(ctx, "open_id", bot.OwnerOpenID, card)
+			_, _ = client.SendCard(ctx, "open_id", execBot.OwnerOpenID, card)
 		}
+		_ = m.store.SaveMessage(store.MessageRecord{
+			ChatID:           item.ChatID,
+			ChatName:         item.ChatName,
+			ChatType:         item.ChatType,
+			SenderOpenID:     item.SenderOpenID,
+			SenderName:       item.SenderName,
+			TriggerMessageID: item.MessageID,
+			TriggerText:      item.Text,
+			Route:            routeKind,
+			Status:           msgStatus,
+			ReplyText:        draftText,
+			Note:             summary,
+			ApprovalID:       draft.DraftID,
+			BotID:            execBot.BotID,
+		})
 	}
 
 	pc.LastError = ""
@@ -356,24 +630,142 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"ok": true, "checked": len(allItems), "created": created}, nil
 }
 
-func (m *Manager) searchMessages(ctx context.Context, bin, chatType string, isAtMe bool, since time.Time) ([]polledMessage, error) {
-	args := []string{
-		"im", "+messages-search",
-		"--as", "user",
-		"--chat-type", chatType,
-		"--start", since.Format(time.RFC3339),
-		"--format", "json",
+// PollDingTalkOnce performs incremental personal DingTalk custody polling via official dws CLI.
+func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) {
+	bin := dingtalk.DetectDWSBinary(m.cfg)
+	st := dingtalk.QueryDWSStatus(ctx, bin)
+	if !st.Installed || !st.LoggedIn {
+		return map[string]any{"ok": false, "error": "请先安装并扫码登录钉钉 dws 个人账号"}, nil
 	}
-	if isAtMe {
-		args = append(args, "--is-at-me")
+	pc := m.store.GetPersonalConfigFor("dingtalk")
+	since := time.Now().Add(-5 * time.Minute)
+	if pc.LastDMCursorTs > 0 {
+		since = time.Unix(int64(pc.LastDMCursorTs)-5, 0)
+	} else if pc.LastPollAt > 0 {
+		since = time.Unix(int64(pc.LastPollAt)-5, 0)
 	}
-	cmdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, bin, args...).CombinedOutput()
+	items, err := dingtalk.DWSPollMessages(ctx, bin, since, pc.DMEnabled, pc.GroupAtEnabled)
 	if err != nil {
-		return nil, fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
+		pc.LastPollAt = float64(time.Now().Unix())
+		pc.LastError = err.Error()
+		_ = m.store.SavePersonalConfigFor("dingtalk", pc)
+		return map[string]any{"ok": false, "error": err.Error()}, err
 	}
-	return parseSearchMessages(out, chatType), nil
+	rules, _ := m.store.ListPersonalRulesFor("dingtalk")
+	ruleByChat := make(map[string]store.PersonalCustodyRule, len(rules))
+	for _, r := range rules {
+		if r.ChatID != "" {
+			ruleByChat[r.ChatID] = r
+		}
+	}
+
+	created := 0
+	for _, it := range items {
+		if it.MessageID == "" || strings.TrimSpace(it.Text) == "" {
+			continue
+		}
+		if st.UserID != "" && it.SenderID == st.UserID {
+			continue
+		}
+		if !m.store.MarkPersonalMessageSeen("dt:"+it.MessageID, "dt:"+it.ChatID, it.ChatType) {
+			continue
+		}
+		scopedChatID := "dt:" + it.ChatID
+		botID := pc.DefaultBotID
+		mode := pc.DefaultDMMode
+		if it.ChatType != "p2p" {
+			mode = pc.DefaultGroupMode
+		}
+		if rule, ok := ruleByChat[scopedChatID]; ok {
+			if rule.Mode != "" {
+				mode = rule.Mode
+			}
+			if rule.BotID != "" {
+				botID = rule.BotID
+			}
+		}
+		if mode == "" || mode == "ignore" {
+			continue
+		}
+		execBot, _ := m.cfg.BotByID(botID)
+		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, it.SenderName, it.ChatName, it.Text)
+		if err != nil || !needReply || strings.TrimSpace(draftText) == "" {
+			continue
+		}
+		draft, err := m.store.CreatePersonalDraft(store.PersonalDraft{
+			ChatID:               scopedChatID,
+			ChatType:             it.ChatType,
+			ChatName:             it.ChatName,
+			SenderOpenID:         it.SenderID,
+			SenderName:           it.SenderName,
+			TopicTitle:           summary,
+			TriggerMessageID:     it.MessageID,
+			ReplyTargetMessageID: it.MessageID,
+			TriggerText:          it.Text,
+			BotID:                execBot.BotID,
+			BotName:              execBot.Name,
+			AnalysisSummary:      summary,
+			DraftText:            draftText,
+			Status:               "pending",
+			Mode:                 mode,
+		})
+		if err != nil {
+			continue
+		}
+		created++
+		routeKind := "personal_dm"
+		if it.ChatType != "p2p" {
+			routeKind = "personal_at"
+		}
+		msgStatus := "drafted"
+		if mode == "auto" || mode == "auto_reply" {
+			_ = m.SendApprovedDraft(ctx, draft.DraftID)
+			msgStatus = "auto_replied"
+		} else if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
+			detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", it.Text, draftText)
+			card := feishu.BuildApprovalCard(draft.DraftID, "personal_reply", it.SenderName, it.ChatName, summary, detail, "pending")
+			_, _ = client.SendCard(ctx, "open_id", execBot.OwnerOpenID, card)
+		}
+		_ = m.store.SaveMessage(store.MessageRecord{
+			ChatID:           scopedChatID,
+			ChatName:         it.ChatName,
+			ChatType:         it.ChatType,
+			SenderOpenID:     it.SenderID,
+			SenderName:       it.SenderName,
+			TriggerMessageID: it.MessageID,
+			TriggerText:      it.Text,
+			Route:            routeKind,
+			Status:           msgStatus,
+			ReplyText:        draftText,
+			Note:             summary,
+			ApprovalID:       draft.DraftID,
+			BotID:            execBot.BotID,
+		})
+	}
+	nowTs := float64(time.Now().Unix())
+	pc.LastPollAt = nowTs
+	pc.LastDMCursorTs = nowTs
+	pc.LastGroupCursorTs = nowTs
+	pc.LastError = ""
+	_ = m.store.SavePersonalConfigFor("dingtalk", pc)
+	return map[string]any{"ok": true, "platform": "dingtalk", "checked": len(items), "created": created}, nil
+}
+
+// SendPersonalMessage sends a message as the logged-in personal account (Feishu OAuth or DingTalk dws).
+func (m *Manager) SendPersonalMessage(ctx context.Context, chatID, targetOpenID, text string) (string, error) {
+	if strings.HasPrefix(chatID, "dt:") {
+		rawCID := strings.TrimPrefix(chatID, "dt:")
+		return dingtalk.DWSSendMessage(ctx, dingtalk.DetectDWSBinary(m.cfg), rawCID, "", text)
+	}
+	bot, ok := m.oauthBot()
+	if !ok {
+		return "", fmt.Errorf("缺少可用的飞书应用凭证")
+	}
+	tok, brand, err := m.oauth.ValidAccessToken(ctx, bot.AppID, bot.AppSecret)
+	if err != nil {
+		return "", err
+	}
+	return m.oauth.SendMessageAsUser(ctx, tok, brand, chatID, targetOpenID, text)
 }
 
 func (m *Manager) SendApprovedDraft(ctx context.Context, draftID string) error {
@@ -385,25 +777,8 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID string) error {
 	if text == "" {
 		return fmt.Errorf("草稿内容为空")
 	}
-	bin := m.larkBin()
-	if bin == "" {
-		err := fmt.Errorf("未检测到 lark-cli，无法以本人身份发送")
-		_ = m.store.UpdatePersonalDraftStatus(draftID, "failed", "", "", err.Error())
-		return err
-	}
-	args := []string{"im", "+messages-send", "--as", "user", "--text", text}
-	if d.ChatID != "" && !strings.HasPrefix(d.ChatID, "open:") {
-		args = append(args, "--chat-id", d.ChatID)
-	} else if d.SenderOpenID != "" {
-		args = append(args, "--user-id", d.SenderOpenID)
-	} else {
-		return fmt.Errorf("缺少目标 chat_id 或 user_id")
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, bin, args...).CombinedOutput()
-	if err != nil {
-		errMsg := fmt.Sprintf("代发失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	if _, err := m.SendPersonalMessage(ctx, d.ChatID, d.SenderOpenID, text); err != nil {
+		errMsg := fmt.Sprintf("代发失败: %v", err)
 		_ = m.store.UpdatePersonalDraftStatus(draftID, "failed", "", "", errMsg)
 		return fmt.Errorf("%s", errMsg)
 	}
@@ -433,182 +808,4 @@ func (m *Manager) ConvertDraftToTodo(ctx context.Context, draftID string) (strin
 
 func (m *Manager) IgnoreDraft(ctx context.Context, draftID string) error {
 	return m.store.UpdatePersonalDraftStatus(draftID, "ignored", "", "", "")
-}
-
-type polledMessage struct {
-	MessageID    string
-	ChatID       string
-	ChatType     string
-	ChatName     string
-	SenderOpenID string
-	SenderName   string
-	SenderType   string
-	Text         string
-}
-
-func parseSearchMessages(raw []byte, defaultChatType string) []polledMessage {
-	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil
-	}
-	var rawItems []any
-	if data, ok := parsed["data"].(map[string]any); ok {
-		for _, k := range []string{"items", "messages"} {
-			if arr, ok := data[k].([]any); ok {
-				rawItems = arr
-				break
-			}
-		}
-	}
-	if rawItems == nil {
-		for _, k := range []string{"items", "messages"} {
-			if arr, ok := parsed[k].([]any); ok {
-				rawItems = arr
-				break
-			}
-		}
-	}
-	out := make([]polledMessage, 0, len(rawItems))
-	for _, it := range rawItems {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
-		}
-		pm := polledMessage{
-			MessageID:    strVal(m, "message_id"),
-			ChatID:       strVal(m, "chat_id"),
-			ChatType:     strVal(m, "chat_type"),
-			ChatName:     strVal(m, "chat_name"),
-			SenderOpenID: strVal(m, "sender_open_id"),
-			SenderName:   strVal(m, "sender_name"),
-			SenderType:   strVal(m, "sender_type"),
-			Text:         strVal(m, "text"),
-		}
-		if pm.Text == "" {
-			pm.Text = strVal(m, "content")
-		}
-		if sender, ok := m["sender"].(map[string]any); ok {
-			if pm.SenderOpenID == "" {
-				pm.SenderOpenID = strVal(sender, "open_id")
-				if pm.SenderOpenID == "" {
-					pm.SenderOpenID = strVal(sender, "id")
-				}
-			}
-			if pm.SenderName == "" {
-				pm.SenderName = strVal(sender, "name")
-			}
-			if pm.SenderType == "" {
-				pm.SenderType = strVal(sender, "sender_type")
-				if pm.SenderType == "" {
-					pm.SenderType = strVal(sender, "type")
-				}
-			}
-		}
-		if pm.ChatType == "" {
-			pm.ChatType = defaultChatType
-		}
-		if pm.MessageID != "" {
-			out = append(out, pm)
-		}
-	}
-	return out
-}
-
-func parseChatList(raw []byte) []CandidateItem {
-	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil
-	}
-	var rawItems []any
-	if data, ok := parsed["data"].(map[string]any); ok {
-		for _, k := range []string{"items", "chats"} {
-			if arr, ok := data[k].([]any); ok {
-				rawItems = arr
-				break
-			}
-		}
-	}
-	if rawItems == nil {
-		for _, k := range []string{"items", "chats"} {
-			if arr, ok := parsed[k].([]any); ok {
-				rawItems = arr
-				break
-			}
-		}
-	}
-	out := make([]CandidateItem, 0, len(rawItems))
-	for _, it := range rawItems {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
-		}
-		cid := strVal(m, "chat_id")
-		name := strVal(m, "name")
-		ct := strVal(m, "chat_type")
-		if ct == "" {
-			ct = strVal(m, "chat_mode")
-		}
-		if ct != "p2p" {
-			ct = "group"
-		}
-		if cid != "" {
-			out = append(out, CandidateItem{
-				ChatID:       cid,
-				ChatType:     ct,
-				Name:         name,
-				TargetOpenID: strVal(m, "target_open_id"),
-				Source:       "lark_user_chats",
-			})
-		}
-	}
-	return out
-}
-
-func parseUserSearch(raw []byte) []CandidateItem {
-	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil
-	}
-	var rawItems []any
-	if data, ok := parsed["data"].(map[string]any); ok {
-		for _, k := range []string{"users", "items"} {
-			if arr, ok := data[k].([]any); ok {
-				rawItems = arr
-				break
-			}
-		}
-	}
-	if rawItems == nil {
-		for _, k := range []string{"users", "items"} {
-			if arr, ok := parsed[k].([]any); ok {
-				rawItems = arr
-				break
-			}
-		}
-	}
-	out := make([]CandidateItem, 0, len(rawItems))
-	for _, it := range rawItems {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
-		}
-		oid := strVal(m, "open_id")
-		name := strVal(m, "name")
-		if oid == "" {
-			continue
-		}
-		out = append(out, CandidateItem{
-			ChatID:       "open:" + oid,
-			ChatType:     "p2p",
-			Name:         name,
-			TargetOpenID: oid,
-			Source:       "lark_contact",
-		})
-	}
-	return out
-}
-
-func strVal(m map[string]any, k string) string {
-	s, _ := m[k].(string)
-	return strings.TrimSpace(s)
 }

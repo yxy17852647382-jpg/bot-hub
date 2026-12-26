@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BotHub</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<link rel="icon" type="image/png" href="/favicon.png?v=2">
-<link rel="apple-touch-icon" href="/favicon.png?v=2">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=6">
+<link rel="icon" type="image/png" href="/favicon.png?v=6">
+<link rel="apple-touch-icon" href="/favicon.png?v=6">
 <style>
   :root {
     --rail-bg: #f3f2ee;
@@ -216,10 +216,8 @@
     border: 1px solid var(--border-strong); background: var(--surface);
     color: var(--ink-3); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
     font-size: 10px; font-weight: 700; font-style: normal;
-    cursor: help; flex-shrink: 0; user-select: none; line-height: 1;
-    transition: border-color 140ms var(--ease), color 140ms var(--ease), background 140ms var(--ease);
+    cursor: default; flex-shrink: 0; user-select: none; line-height: 1;
   }
-  .info-tip:hover { border-color: var(--ink-2); color: var(--ink); background: var(--surface-subtle); }
   .info-tip::after {
     content: attr(data-tip);
     position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%) translateY(-2px);
@@ -442,13 +440,27 @@
   .bot-pill {
     display: inline-flex; align-items: center; gap: 5px;
     font-size: 11px; font-weight: 600; line-height: 1.5;
-    padding: 1px 8px; border-radius: 999px;
+    padding: 1px 8px 1px 4px; border-radius: 999px;
     background: #f3f1ec; color: var(--ink-2); border: 1px solid var(--border);
     white-space: nowrap; flex-shrink: 0;
   }
-  .bot-pill-dot {
-    width: 6px; height: 6px; border-radius: 50%; background: var(--sky-ink); flex-shrink: 0;
+  .bot-av-wrap {
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0; line-height: 0;
   }
+  .bot-av-btn {
+    position: relative; display: inline-flex; align-items: center; justify-content: center;
+    padding: 0; border: none; background: transparent; cursor: pointer; border-radius: 10px;
+    transition: transform 160ms var(--ease), filter 160ms var(--ease);
+  }
+  .bot-av-btn:hover { transform: scale(1.08) rotate(-4deg); filter: brightness(1.04); }
+  .bot-av-btn:active { transform: scale(0.95); }
+  .bot-av-reroll-tag {
+    font-size: 11px; color: var(--ink-3); cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface); border-radius: 999px;
+    padding: 2px 8px; transition: all 120ms var(--ease);
+  }
+  .bot-av-reroll-tag:hover { color: var(--ink); border-color: var(--ink-3); background: var(--surface-hover); }
   .bot-filter-bar {
     display: flex; align-items: center; gap: 20px;
     padding: 0 28px; background: var(--surface);
@@ -559,6 +571,9 @@
     font-size: 13px; font-family: inherit; background-color: var(--surface); color: var(--ink); outline: none;
     transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease), background-color 140ms var(--ease);
   }
+  input[type="text"], input[type="password"], input[type="number"], input[type="search"] {
+    height: 36px;
+  }
   select {
     -webkit-appearance: none !important;
     -moz-appearance: none !important;
@@ -589,6 +604,15 @@
   }
   input[type="number"] { font-variant-numeric: tabular-nums; }
   textarea { line-height: 1.55; resize: vertical; }
+  .pw-wrap { position: relative; display: flex; align-items: center; }
+  .pw-wrap input { padding-right: 34px; }
+  .pw-eye {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    width: 24px; height: 24px; border: none; background: transparent;
+    color: var(--ink-3); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 6px; padding: 0; transition: color 140ms var(--ease), background-color 140ms var(--ease);
+  }
+  .pw-eye:hover { color: var(--ink); background: var(--surface-subtle); }
 
   .field-label { font-size: 12px; font-weight: 500; color: var(--ink-2); margin-bottom: 5px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .field-hint { font-size: 11.5px; color: var(--ink-3); font-weight: 400; }
@@ -641,6 +665,74 @@
   }
   .preset-pill:hover { background: var(--surface-subtle); color: var(--ink); }
   .preset-pill.active { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 500; }
+
+  /* Monitor Dashboard */
+  .mon-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 680px) { .mon-kpi-grid { grid-template-columns: 1fr; } }
+  .mon-kpi-card {
+    background: var(--surface);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+    padding: 15px 17px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: 98px;
+    cursor: default;
+  }
+  .mon-kpi-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--ink-3); font-weight: 500; }
+  .mon-kpi-val { font-size: 22px; font-weight: 700; letter-spacing: -0.025em; color: var(--ink); line-height: 1.2; white-space: nowrap; }
+  .mon-kpi-sub { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 18px; line-height: 18px; }
+  .mon-split-main { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
+  @media (max-width: 1020px) { .mon-split-main { grid-template-columns: 1fr; } }
+  .mon-chart-wrap { display: flex; align-items: stretch; gap: 5px; height: 146px; padding: 10px 10px 4px; }
+  .mon-bar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; height: 100%; gap: 6px; }
+  .mon-bar-track { width: 100%; max-width: 24px; flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; border-bottom: 1px solid var(--border-soft); padding-bottom: 1px; }
+  .mon-bar-ok { width: 100%; background: var(--accent-teal); border-radius: 3px 3px 1px 1px; min-height: 0; transition: height 220ms var(--ease); opacity: 0.85; }
+  .mon-bar-err { width: 100%; background: var(--rose); border-radius: 3px 3px 0 0; min-height: 0; transition: height 220ms var(--ease); }
+  .mon-bar-col:hover .mon-bar-ok { opacity: 1; }
+  .mon-bar-lbl { height: 16px; line-height: 16px; font-size: 10.5px; color: var(--ink-3); font-family: var(--font-mono); white-space: nowrap; overflow: visible; text-align: center; flex-shrink: 0; }
+  .mon-slot-bar { height: 6px; border-radius: 999px; background: var(--surface-subtle); overflow: hidden; margin-top: 4px; }
+  .mon-slot-fill { height: 100%; border-radius: 999px; background: var(--accent-teal); transition: width 220ms var(--ease); }
+  .mon-slot-fill.warn { background: var(--amber); }
+  .mon-log-box {
+    background: #17181c;
+    color: #d7dae2;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    padding: 12px 14px;
+    border-radius: 10px;
+    height: 240px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .mon-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .mon-table th {
+    text-align: left; font-weight: 500; color: var(--ink-3); font-size: 11.5px;
+    padding: 8px 12px; background: var(--canvas-bg); border-bottom: 1px solid var(--border-soft); white-space: nowrap;
+  }
+  .mon-table th:first-child { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
+  .mon-table th:last-child { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
+  .mon-table td { padding: 11px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+  .mon-table tr:last-child td { border-bottom: none; }
+  .mon-alert-item { padding: 9px 12px; border-radius: 9px; background: var(--canvas-bg); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 3px; }
+  .mon-alert-detail { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+  .mon-funnel-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+  .mon-chats-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 1120px) { .mon-chats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .mon-funnel-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .mon-funnel-grid, .mon-chats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .mon-mini-stat { padding: 11px 13px; border-radius: 10px; background: var(--canvas-bg); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 3px; }
+  .mon-mini-lbl { font-size: 11.5px; color: var(--ink-3); }
+  .mon-mini-val { font-size: 18px; font-weight: 700; color: var(--ink); font-family: var(--font-mono); line-height: 1.25; }
+  .mon-mini-sub { font-size: 11px; color: var(--ink-3); }
   details.adv-fold {
     border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface);
     overflow: hidden;
@@ -1026,7 +1118,7 @@
   <!-- Left Sidebar (Warm-Stone Studio Rail) -->
   <aside class="rail">
     <div id="brand-card" class="brand-card">
-      <div class="brand-avatar" style="background:transparent;border:none;box-shadow:none"><img src="/favicon.svg" alt="BotHub" style="width:36px;height:36px;border-radius:10px"></div>
+      <div class="brand-avatar" style="background:transparent;border:none;box-shadow:none"><img src="/favicon.svg?v=6" alt="BotHub" style="width:36px;height:36px;border-radius:10px;display:block"></div>
       <div class="brand-info">
         <div class="brand-name" style="letter-spacing:-0.02em;font-weight:750">BotHub</div>
         <div class="brand-sub"><span id="brand-dot" class="dot dot-ok"></span><span id="brand-state">正在连接…</span></div>
@@ -1069,7 +1161,7 @@
       </div>
 
       <div class="nav-section">
-        <div class="nav-label">运行监控</div>
+        <div class="nav-label">运行中心</div>
         <button class="nav-btn" data-tab="messages" onclick="switchTab('messages')">
           <span class="nav-btn-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1096,6 +1188,12 @@
 
       <div class="nav-section">
         <div class="nav-label">系统</div>
+        <button class="nav-btn" data-tab="monitor" onclick="switchTab('monitor')">
+          <span class="nav-btn-left">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>运行监控</span>
+          </span>
+        </button>
         <button class="nav-btn" data-tab="system" onclick="switchTab('system')">
           <span class="nav-btn-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
@@ -1114,29 +1212,6 @@
             <span>隔离分支</span>
           </span>
         </button>
-      </div>
-    </div>
-
-    <div class="runtime-card">
-      <div class="rt-row">
-        <span class="rt-left"><span id="dot-feishu" class="dot"></span><span>飞书通道</span></span>
-        <span id="txt-feishu" class="rt-val">检测中</span>
-      </div>
-      <div class="rt-row" style="cursor:pointer" onclick="switchTab('deps')" title="点击查看与安装本机 Agent CLI">
-        <span class="rt-left"><span id="dot-sb" class="dot"></span><span>Agent CLI</span></span>
-        <span id="txt-sb" class="rt-val">检测中</span>
-      </div>
-      <div class="rt-row">
-        <span class="rt-left"><span id="dot-cron" class="dot dot-ok"></span><span>定时调度</span></span>
-        <span id="txt-cron" class="rt-val">0 个生效</span>
-      </div>
-      <div class="rt-divider"></div>
-      <div class="rt-row">
-        <span style="font-weight:500;color:var(--ink)">全局接收</span>
-        <label class="switch" title="全局收发开关">
-          <input id="global-toggle" type="checkbox" checked onchange="toggleGlobal(this.checked)">
-          <span class="slider"></span>
-        </label>
       </div>
     </div>
   </aside>
@@ -1158,6 +1233,133 @@
         <button type="button" class="btn" style="height:28px;font-size:12px;padding:0 12px" onclick="switchTab('deps')">检测环境依赖</button>
       </div>
     </div>
+
+    <!-- VIEW 0: MONITOR DASHBOARD -->
+    <section id="view-monitor" class="view-body">
+      <div class="stage-header">
+        <div class="stage-title-row">
+          <h1 class="stage-title">运行监控</h1>
+          <span id="mon-live-pill" class="badge badge-green">实时监测中</span>
+          <span id="mon-updated-at" style="font-size:12px;color:var(--ink-3)"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <div class="seg-group" id="mon-window-seg">
+            <button type="button" class="seg-btn active" data-win="24h" onclick="setMonitorWindow('24h')">近 24 小时</button>
+            <button type="button" class="seg-btn" data-win="7d" onclick="setMonitorWindow('7d')">近 7 天</button>
+          </div>
+          <button type="button" class="btn" id="btn-mon-refresh" onclick="loadMonitorView(true)">刷新</button>
+        </div>
+      </div>
+
+      <div class="scroll-pane">
+        <div class="container-narrow" style="max-width:1180px">
+          <!-- TIER 1: 1x3 READ-ONLY SYSTEM RESOURCE KPI STRIP -->
+          <div class="mon-kpi-grid" id="mon-kpi-grid">
+            <div class="mon-kpi-card">
+              <div class="mon-kpi-head"><span>守护服务</span><span id="mon-kpi-svc-dot" class="dot dot-ok"></span></div>
+              <div class="mon-kpi-val" id="mon-kpi-uptime">—</div>
+              <div class="mon-kpi-sub" id="mon-kpi-svc-sub">检测中…</div>
+            </div>
+            <div class="mon-kpi-card" id="mon-kpi-mem-card">
+              <div class="mon-kpi-head"><span>BotHub 内存</span><span id="mon-kpi-mem-dot" class="dot"></span></div>
+              <div class="mon-kpi-val" id="mon-kpi-mem">—</div>
+              <div class="mon-kpi-sub" id="mon-kpi-mem-sub">—</div>
+            </div>
+            <div class="mon-kpi-card" id="mon-kpi-storage-card">
+              <div class="mon-kpi-head"><span>本地存储</span><span id="mon-kpi-storage-dot" class="dot dot-ok"></span></div>
+              <div class="mon-kpi-val" id="mon-kpi-storage">—</div>
+              <div class="mon-kpi-sub" id="mon-kpi-storage-detail">—</div>
+            </div>
+          </div>
+
+          <!-- TIER 2: PER-BOT RUNTIME STATUS (PRIMARY FOCUS) -->
+          <div class="card" style="padding:16px 18px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+              <div style="display:flex;align-items:center;gap:8px">
+                <div class="card-title" style="margin:0">机器人运行状态</div>
+                <span class="info-tip tip-left" data-tip="基于各平台（飞书 / 钉钉）长连接真实状态回调，实时展示每个机器人的在线状态、当前负载与消息处理表现">i</span>
+              </div>
+              <div id="mon-running-banner" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"></div>
+            </div>
+            <div id="mon-bots-table-wrap" style="overflow-x:auto"></div>
+          </div>
+
+          <!-- TIER 3: TRAFFIC TREND + MODEL LATENCY RANKING -->
+          <div class="mon-split-main">
+            <div class="card" style="display:flex;flex-direction:column;gap:12px;height:100%">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <div class="card-title" style="margin:0">消息与执行趋势</div>
+                  <span id="mon-stats-summary" style="font-size:12px;color:var(--ink-3)"></span>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--ink-3)">
+                  <span style="display:inline-flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:2px;background:var(--accent-teal);display:inline-block"></span>正常</span>
+                  <span style="display:inline-flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:2px;background:var(--rose);display:inline-block"></span>异常</span>
+                </div>
+              </div>
+              <div class="mon-chart-wrap" id="mon-timeline-chart"></div>
+              <div id="mon-route-breakdown" style="display:flex;flex-direction:column;gap:8px;padding-top:4px"></div>
+            </div>
+
+            <div class="card" style="display:flex;flex-direction:column;gap:10px;height:100%">
+              <div style="display:flex;align-items:center;justify-content:space-between">
+                <div class="card-title" style="margin:0">模型调用与耗时排行</div>
+                <span id="mon-models-win" style="font-size:11.5px;color:var(--ink-3)">近 24h</span>
+              </div>
+              <div id="mon-models-table-wrap" style="overflow-x:auto"></div>
+            </div>
+          </div>
+
+          <!-- TIER 4: TOP 5 ACTIVE CHATS (CARD STRIP) -->
+          <div class="card" style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <div class="card-title" style="margin:0">最活跃群聊 / 来源 Top 5</div>
+              <span id="mon-chats-win" style="font-size:11.5px;color:var(--ink-3)">近 24h</span>
+            </div>
+            <div id="mon-chats-table-wrap"></div>
+          </div>
+
+          <!-- TIER 5: PERSONAL CUSTODY CONVERSION (PER-PLATFORM) -->
+          <div class="card" style="display:flex;flex-direction:column;gap:12px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div class="card-title" style="margin:0">个人托管转化概览</div>
+              <span id="mon-funnel-win" style="font-size:11.5px;color:var(--ink-3)">近 24h</span>
+            </div>
+            <div id="mon-personal-funnel" style="display:flex;flex-direction:column;gap:12px"></div>
+          </div>
+
+          <!-- TIER 6: ALERTS (COMPACT FULL-WIDTH BAR) -->
+          <div class="card" style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:8px">
+                <div class="card-title" style="margin:0">异常与告警</div>
+                <span id="mon-alerts-cnt" class="badge badge-gray">0 条</span>
+              </div>
+              <span id="mon-alerts-ok-inline" style="display:none;font-size:12px;color:var(--emerald-ink)"></span>
+            </div>
+            <div id="mon-alerts-list" style="display:none;flex-direction:column;gap:7px;max-height:190px;overflow-y:auto"></div>
+          </div>
+
+          <!-- COLLAPSIBLE TROUBLESHOOTING LOGS -->
+          <details class="adv-fold" id="mon-logs-fold" ontoggle="if(this.open)loadMonitorLogs()">
+            <summary>守护进程运行日志（排障用）</summary>
+            <div class="adv-fold-body" style="padding-top:10px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                <div class="seg-group" id="mon-log-seg">
+                  <button type="button" class="seg-btn active" data-file="stderr" onclick="switchMonitorLogFile('stderr')">stderr</button>
+                  <button type="button" class="seg-btn" data-file="stdout" onclick="switchMonitorLogFile('stdout')">stdout</button>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="btn" style="padding:3px 9px;font-size:11.5px" onclick="loadMonitorLogs()">刷新日志</button>
+                  <button type="button" class="btn" style="padding:3px 9px;font-size:11.5px" onclick="copyMonitorLogs()">复制</button>
+                </div>
+              </div>
+              <div id="mon-log-box" class="mon-log-box">展开后加载最新日志…</div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
 
     <!-- VIEW 1: MESSAGES -->
     <section id="view-messages" class="view-body">
@@ -1200,7 +1402,6 @@
           <span class="info-tip tip-left" data-tip="统一管理写入审批与个人回复审批；审批卡片仅发送到对应机器人私聊窗口，不向原对话或群话题发送提示">i</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
-          <button class="btn" onclick="jumpToTestGroupSimulator()">🧪 模拟同事提单测试</button>
           <button class="btn" onclick="loadApprovals()">刷新</button>
         </div>
       </div>
@@ -1290,9 +1491,19 @@
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span id="status-personal" class="save-status">✓ 已保存</span>
           <button class="btn" id="btn-pc-goto-drafts" style="display:none" onclick="jumpToPersonalDraftsInApprovals()">待发草稿 ↗</button>
-          <button class="btn" id="btn-pc-poll" onclick="pollPersonalNow()">立即检查</button>
-          <button class="btn" onclick="loadPersonalView()">刷新</button>
+          <button class="btn" id="btn-pc-poll" onclick="pollPersonalNow()" title="不等轮询间隔，立刻从飞书拉取一次新私聊与群 @我 消息">立即拉取消息</button>
         </div>
+      </div>
+
+      <div class="bot-filter-bar" id="pc-platform-tabs" style="display:flex">
+        <button type="button" class="bot-filter-tab active" data-pc-plat="feishu" onclick="switchPersonalPlatform('feishu')">
+          <span class="dot" id="pc-tab-dot-feishu"></span>
+          <span>飞书</span>
+        </button>
+        <button type="button" class="bot-filter-tab" data-pc-plat="dingtalk" onclick="switchPersonalPlatform('dingtalk')">
+          <span class="dot" id="pc-tab-dot-dingtalk"></span>
+          <span>钉钉</span>
+        </button>
       </div>
 
       <div class="scroll-pane">
@@ -1301,7 +1512,7 @@
           <div class="card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
               <div style="display:flex;align-items:center;gap:10px">
-                <div class="card-title" style="margin:0">主人飞书账号增量托管</div>
+                <div class="card-title" id="pc-card-title" style="margin:0">飞书个人消息托管</div>
                 <span id="pc-live-badge" class="badge badge-gray">未开启</span>
                 <span id="pc-last-poll-txt" style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono)"></span>
               </div>
@@ -1313,6 +1524,11 @@
                 </label>
               </label>
             </div>
+
+            <div id="pc-account-strip" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;border-radius:10px;border:1px solid var(--border-soft);background:var(--canvas-bg);margin-bottom:14px;font-size:12.5px"></div>
+            <div id="pc-dingtalk-account-strip" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;border-radius:10px;border:1px solid var(--border-soft);background:var(--canvas-bg);margin-bottom:14px;font-size:12.5px"></div>
+            <div id="pc-dt-qr-box" style="display:none;padding:14px;margin-bottom:14px;border-radius:10px;border:1px dashed var(--border);background:var(--canvas-bg);text-align:center"></div>
+            <div id="pc-oauth-qr-box" style="display:none;padding:16px;border-radius:10px;border:1px dashed var(--border);background:var(--canvas-bg);margin-bottom:14px;text-align:center"></div>
 
             <div class="pc-config-grid">
               <div>
@@ -1330,9 +1546,9 @@
               </div>
               <div style="display:flex;align-items:center;gap:10px;height:36px">
                 <label class="pc-sw-item" style="cursor:pointer">
-                  <label class="switch"><input id="pc-exclude-muted" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
-                  <span>同步时过滤免打扰</span>
-                  <span class="info-tip tip-right" data-tip="仅在点「同步最近私聊 / 同步我加入的群」时过滤飞书里设为免打扰（静音）的会话，不影响已启用规则的正常监听">i</span>
+                  <span>过滤免打扰</span>
+                  <span class="info-tip tip-right" data-tip="同步最近私聊或群列表时，自动过滤飞书里设为免打扰（静音）的会话，不影响已启用规则的正常监听">i</span>
+                  <label class="switch"><input id="pc-exclude-muted" type="checkbox" checked onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                 </label>
               </div>
             </div>
@@ -1480,15 +1696,16 @@
       <div class="scroll-pane">
         <div class="container-narrow">
 
-          <!-- EMPTY ONBOARDING STATE (SHOWN WHEN NO FEISHU BOT IS BOUND YET) -->
+          <!-- EMPTY ONBOARDING STATE (SHOWN WHEN NO BOT IS BOUND YET) -->
           <div id="bots-empty-state" class="card" style="display:none;text-align:center;padding:42px 24px">
-            <img src="/favicon.svg" alt="BotHub" style="width:52px;height:52px;border-radius:14px;margin-bottom:14px">
-            <div style="font-size:17px;font-weight:700;color:var(--ink);margin-bottom:6px">还没有绑定飞书机器人</div>
-            <div style="font-size:13px;color:var(--ink-2);max-width:460px;margin:0 auto 20px;line-height:1.6">
-              绑定你的第一个飞书机器人即可启用消息排查、隔离改代码、审批卡片与定时任务。支持飞书扫码一键创建并自动配置全部权限，也支持手动填入已有凭证。
+            <img src="/favicon.svg?v=6" alt="BotHub" style="width:52px;height:52px;border-radius:14px;margin-bottom:14px">
+            <div style="font-size:17px;font-weight:700;color:var(--ink);margin-bottom:6px">还没有绑定机器人</div>
+            <div style="font-size:13px;color:var(--ink-2);max-width:480px;margin:0 auto 20px;line-height:1.6">
+              支持 <b>飞书 / Lark</b> 与 <b>钉钉</b> 双平台同级接入，免公网 IP 长连接，开箱启用只读排查、隔离改代码、审批与定时任务。两个平台均支持扫码一键创建或手动填写凭证。
             </div>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-              <button type="button" class="btn btn-primary" onclick="openAddBotModal('qr')">扫码一键创建机器人（推荐）</button>
+              <button type="button" class="btn btn-primary" onclick="openAddBotModal('qr', 'feishu')">扫码创建飞书机器人</button>
+              <button type="button" class="btn btn-primary" onclick="openAddBotModal('qr', 'dingtalk')">扫码创建钉钉机器人</button>
               <button type="button" class="btn" onclick="openAddBotModal('manual')">手动填写已有凭证</button>
             </div>
           </div>
@@ -1499,13 +1716,15 @@
           <!-- BOT BASIC PROFILE, WORKSPACE & CAPABILITY SWITCHES (READ-ONLY BY DEFAULT) -->
           <div class="card" id="bot-basic-card" style="padding:16px 18px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
-              <div style="display:flex;align-items:center;gap:8px">
+              <div style="display:flex;align-items:center;gap:9px">
+                <button type="button" class="bot-av-btn" id="bot-profile-avatar-btn" onclick="rerollCurrentBotAvatar()" title="点击随机换一个机器人头像"></button>
                 <span style="font-size:14.5px;font-weight:700;color:var(--ink)" id="bot-profile-title">BotHub</span>
-                <span id="bot-primary-badge" class="badge badge-blue">主 Bot</span>
+                <span id="bot-platform-badge" class="badge badge-blue">飞书</span>
                 <span id="bot-lock-badge" class="badge badge-gray">只读锁定</span>
-                <span class="info-tip tip-left" data-tip="基础配置默认锁定防误改，点击右侧「编辑」解锁修改后保存生效">i</span>
+                <span class="info-tip tip-left" data-tip="点击左侧头像可随机换一个新形象；基础配置默认锁定防误改，点击右侧「编辑」解锁修改">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
+                <button type="button" class="btn" id="btn-sync-groups" style="padding:4px 12px;font-size:12px" onclick="syncFeishuGroups()" title="同步当前选中机器人已加入的飞书群列表（群聊策略与定时任务推送共用）">同步飞书群</button>
                 <button type="button" class="btn" id="btn-edit-bot-profile" style="padding:4px 12px;font-size:12px" onclick="setBotProfileEditing(true)">编辑</button>
                 <button type="button" class="btn" id="btn-cancel-bot-profile" style="display:none;padding:4px 11px;font-size:12px" onclick="cancelBotProfileEdit()">取消</button>
                 <button type="button" class="btn btn-primary" id="btn-save-bot-profile" style="display:none;padding:4px 12px;font-size:12px" onclick="saveBotProfileEdit()">保存</button>
@@ -1530,7 +1749,6 @@
                   <span style="font-size:12px;color:var(--ink-3)">已开能力</span>
                   <div id="ro-bot-caps" style="display:inline-flex;gap:6px;flex-wrap:wrap"></div>
                 </div>
-                <div id="cap-routing-hint-ro" style="font-size:12px;color:var(--ink-3)"></div>
               </div>
             </div>
 
@@ -1548,29 +1766,33 @@
               </div>
 
               <details class="adv-fold" style="margin-bottom:12px">
-                <summary>高级：飞书凭证与壳目录</summary>
+                <summary id="cfg-bot-cred-summary">高级：凭证与壳目录</summary>
                 <div class="adv-fold-body">
                   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
                     <div>
-                      <div class="field-label">飞书 App ID</div>
+                      <div class="field-label" id="lbl-bot-appid">飞书 App ID</div>
                       <input id="cfg-bot-appid" type="text" placeholder="cli_xxx" style="font-family:var(--font-mono);font-size:12px">
                     </div>
                     <div>
-                      <div class="field-label">
-                        <span>飞书 App Secret</span>
-                        <span id="cfg-bot-secret-badge" class="badge badge-gray">未配置</span>
+                      <div class="field-label" id="lbl-bot-secret">飞书 App Secret</div>
+                      <div class="pw-wrap">
+                        <input id="cfg-bot-secret" type="password" placeholder="粘贴密钥" style="font-family:var(--font-mono);font-size:12px">
+                        <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-bot-secret', this)" title="显示/隐藏密钥"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
                       </div>
-                      <input id="cfg-bot-secret" type="password" placeholder="已安全保存，留空保持不变（粘贴新密钥可更新）" style="font-family:var(--font-mono);font-size:12px">
                     </div>
                   </div>
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                  <div id="cfg-bot-feishu-extra">
+                    <div class="field-label">飞书 Bot Open ID</div>
+                    <input id="cfg-bot-openid" type="text" placeholder="ou_xxx" style="font-family:var(--font-mono);font-size:12px">
+                  </div>
+                  <div id="cfg-bot-dingtalk-extra" style="display:none;grid-template-columns:1fr 1fr;gap:12px">
                     <div>
-                      <div class="field-label">飞书 Bot Open ID</div>
-                      <input id="cfg-bot-openid" type="text" placeholder="ou_xxx" style="font-family:var(--font-mono);font-size:12px">
+                      <div class="field-label">主人 UserID / StaffID（首次私聊自动绑定）</div>
+                      <input id="cfg-bot-owner-uid" type="text" placeholder="留空则在钉钉私聊第一条消息自动绑定" style="font-family:var(--font-mono);font-size:12px">
                     </div>
                     <div>
-                      <div class="field-label">lark-cli Profile</div>
-                      <input id="cfg-bot-lark-profile" type="text" placeholder="默认留空" style="font-family:var(--font-mono);font-size:12px">
+                      <div class="field-label">互动卡片模板 ID（可选，留空免模板审批）</div>
+                      <input id="cfg-bot-card-tpl" type="text" placeholder="可选：xxx.schema" style="font-family:var(--font-mono);font-size:12px">
                     </div>
                   </div>
                   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
@@ -1593,7 +1815,6 @@
                   <label class="wf-pill"><input id="cfg-cap-write" type="checkbox" checked onchange="updateCapabilityVisualState()"><span>写入</span></label>
                   <label class="wf-pill"><input id="cfg-cap-casual" type="checkbox" onchange="updateCapabilityVisualState()"><span>闲聊</span></label>
                 </div>
-                <div id="cap-routing-hint" style="font-size:12px;color:var(--ink-3)">多能力模式 · 全量分流</div>
               </div>
             </div>
           </div>
@@ -1603,6 +1824,7 @@
             <button type="button" class="subtab-btn active" data-sub="models" onclick="switchBotSubTab('models')">模型与分流</button>
             <button type="button" class="subtab-btn" data-sub="groups" onclick="switchBotSubTab('groups')">群聊策略</button>
             <button type="button" class="subtab-btn" data-sub="prefs" onclick="switchBotSubTab('prefs')">回复与斗图</button>
+            <span id="bot-scope-badge" class="badge badge-blue" style="margin-left:auto;margin-bottom:4px;font-size:11.5px"></span>
           </div>
 
           <!-- BOT SUB-VIEW A: ROUTER & EXECUTION CHANNELS -->
@@ -1613,7 +1835,6 @@
             <div class="models-band-head" style="align-items:center">
               <div class="models-band-title" style="display:inline-flex;align-items:center;gap:7px">
                 <span>意图分流</span>
-                <span class="badge badge-blue" id="router-mode-badge">全量分流</span>
                 <span class="info-tip tip-left" data-tip="独立的上游路由大脑：除固定口令外，所有消息（含同话题追问）统一经此模型分发到下方对应通道；单能力 Bot 自动 0ms 跳过">i</span>
               </div>
             </div>
@@ -1776,52 +1997,9 @@
                       <span class="slider"></span>
                     </label>
                   </div>
-                  <button class="btn" id="btn-sync-groups" onclick="syncFeishuGroups()">同步飞书群</button>
                 </div>
               </div>
               <div id="groups-table"></div>
-            </div>
-
-            <!-- 测试群真飞书模拟发信 -->
-            <div class="card" id="live-sim-card">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <div class="card-title" style="margin:0">🧪 测试群模拟发信</div>
-                  <span class="info-tip tip-left" data-tip="仅限群名含「测试/test」的已启用群。发真实锚点消息后以虚拟同事送入路由，可完整验收折叠话题与私聊审批卡">i</span>
-                </div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  <button type="button" class="btn" style="padding:3px 9px;font-size:11.5px" onclick="fillLiveSimPreset('write')">写代码审批</button>
-                  <button type="button" class="btn" style="padding:3px 9px;font-size:11.5px" onclick="fillLiveSimPreset('read')">只读排查</button>
-                  <button type="button" class="btn" style="padding:3px 9px;font-size:11.5px" onclick="fillLiveSimPreset('highrisk')">高危拦截</button>
-                </div>
-              </div>
-              <div id="live-sim-empty" style="display:none;font-size:12.5px;color:var(--amber-ink);background:var(--amber-soft);padding:9px 12px;border-radius:8px">
-                当前机器人暂无已启用且群名含「测试/test」的群聊。
-              </div>
-              <div id="live-sim-controls" style="display:grid;grid-template-columns:195px 175px 120px 1fr auto;gap:8px;align-items:center">
-                <select id="live-sim-chat"></select>
-                <select id="live-sim-role" onchange="onLiveSimRoleChange()">
-                  <option value="colleague">虚拟同事（需审批）</option>
-                  <option value="owner">本人身份</option>
-                </select>
-                <input id="live-sim-sender" type="text" value="测试同事" placeholder="昵称">
-                <input id="live-sim-text" type="text" value="帮我在 demo-service 新建一个测试分支，在查询订单相关代码处加一行注释" placeholder="模拟 @机器人 内容" onkeydown="if(event.key==='Enter')runLiveTestGroupSimulate()">
-                <button class="btn btn-primary" id="btn-live-sim" onclick="runLiveTestGroupSimulate()">发往测试群</button>
-              </div>
-            </div>
-
-            <!-- 本地沙盘模拟 -->
-            <div class="card" id="sim-card" style="display:none">
-              <div class="card-title" style="margin-bottom:10px">本地沙盘模拟</div>
-              <div style="display:grid;grid-template-columns:165px 150px 1fr 104px;gap:8px">
-                <select id="sim-role">
-                  <option value="colleague">模拟同事（工作群）</option>
-                  <option value="owner">模拟本人（私聊）</option>
-                </select>
-                <input id="sim-chat" type="text" value="oc_sim_work" placeholder="chat_id">
-                <input id="sim-text" type="text" placeholder="例如：查一下 order-service 的构建脚本">
-                <button class="btn btn-primary" onclick="runSimulate()">发送模拟</button>
-              </div>
             </div>
           </div>
 
@@ -1909,9 +2087,16 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">系统配置</h1>
-          <span class="info-tip tip-left" data-tip="配置全局网络代理与非本人群聊隐私保护黑名单（CLI 路径与检测在「环境依赖」页，工作区在各机器人配置中）">i</span>
+          <span class="info-tip tip-left" data-tip="配置全局收发开关、网络代理、非本人群聊隐私保护黑名单与在线升级">i</span>
         </div>
-        <div style="display:flex;align-items:center;gap:10px">
+        <div style="display:flex;align-items:center;gap:12px">
+          <label class="pc-sw-item" style="cursor:pointer" title="关闭后暂停接收所有飞书新消息">
+            <span style="font-size:12.5px;color:var(--ink-2)">全局接收消息</span>
+            <label class="switch">
+              <input id="global-toggle" type="checkbox" checked onchange="toggleGlobal(this.checked)">
+              <span class="slider"></span>
+            </label>
+          </label>
           <span id="status-system" class="save-status">✓ 已生效</span>
           <button class="btn btn-primary" onclick="autoSaveSystemConfig()">保存配置</button>
         </div>
@@ -1985,60 +2170,17 @@
       <div class="scroll-pane">
         <div class="container-narrow">
           <div class="card">
-            <div style="font-size:13px;color:var(--ink-2);margin-bottom:14px">
-              至少需要安装 1 个底层 Agent 引擎（Codex / Claude Code / Antigravity）；如需开启个人飞书消息托管，请安装并登录 <code>lark-cli</code>。
-            </div>
-            <div id="sys-diag-grid" style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px"></div>
-          </div>
-
-          <div class="card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
               <div style="display:flex;align-items:center;gap:8px">
-                <div class="card-title" style="margin:0">在线表情包图源（可选）</div>
-                <span class="info-tip tip-left" data-tip="与本地图库 ~/.bot-hub/memes/ 配合使用。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情（Ruseo）、接口盒子（ApiHZ）填入你自己的 API Key 后自动生效，均仅保存在本机 0600 配置文件">i</span>
-              </div>
-              <button type="button" class="btn btn-primary" onclick="saveOnlineMemeProviders()">保存图源配置</button>
-            </div>
-            <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px">
-              <div style="padding:12px 14px;border:1px solid var(--border-soft);border-radius:10px;background:var(--canvas-bg);display:flex;flex-direction:column;gap:8px">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span style="font-size:13px;font-weight:600;color:var(--ink)">MemeCub（免费公共源）</span>
-                  <span id="meme-st-memecub" class="badge badge-green">免 Key 可用</span>
-                </div>
-                <input id="cfg-meme-memecub-token" type="password" placeholder="可选：填入 Bearer Token 提升限额（留空使用公共额度）" style="font-family:var(--font-mono);font-size:12px">
-              </div>
-              <div style="padding:12px 14px;border:1px solid var(--border-soft);border-radius:10px;background:var(--canvas-bg);display:flex;flex-direction:column;gap:8px">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span style="font-size:13px;font-weight:600;color:var(--ink)">KLIPY（无水印贴纸 / GIF）</span>
-                  <span id="meme-st-klipy" class="badge badge-gray">未配置</span>
-                </div>
-                <input id="cfg-meme-klipy-key" type="password" placeholder="粘贴 KLIPY API Key（klipy.com 免费申请）" style="font-family:var(--font-mono);font-size:12px">
-              </div>
-              <div style="padding:12px 14px;border:1px solid var(--border-soft);border-radius:10px;background:var(--canvas-bg);display:flex;flex-direction:column;gap:8px">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span style="font-size:13px;font-weight:600;color:var(--ink)">搜狗表情（Ruseo API）</span>
-                  <span id="meme-st-ruseo" class="badge badge-gray">未配置</span>
-                </div>
-                <input id="cfg-meme-ruseo-key" type="password" placeholder="粘贴 Ruseo API Key（api.ruseo.cn）" style="font-family:var(--font-mono);font-size:12px">
-              </div>
-              <div style="padding:12px 14px;border:1px solid var(--border-soft);border-radius:10px;background:var(--canvas-bg);display:flex;flex-direction:column;gap:8px">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span style="font-size:13px;font-weight:600;color:var(--ink)">接口盒子（ApiHZ）</span>
-                  <span id="meme-st-apihz" class="badge badge-gray">未配置</span>
-                </div>
-                <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px">
-                  <input id="cfg-meme-apihz-id" type="text" placeholder="用户 ID" style="font-family:var(--font-mono);font-size:12px">
-                  <input id="cfg-meme-apihz-key" type="password" placeholder="API Key（apihz.cn）" style="font-family:var(--font-mono);font-size:12px">
-                </div>
+                <div class="card-title" style="margin:0">Agent CLI 引擎</div>
+                <span class="info-tip tip-left" data-tip="至少需要安装 1 个底层 Agent 引擎（Codex / Claude Code / Antigravity），未装项支持一键安装">i</span>
               </div>
             </div>
-          </div>
-
-          <div class="card">
-            <details class="adv-fold" style="margin:0;border:none;background:transparent">
-              <summary style="padding:0;font-weight:600;color:var(--ink)">高级：自定义 CLI 可执行文件路径（默认自动探测，一般留空即可）</summary>
-              <div style="margin-top:14px;display:flex;flex-direction:column;gap:12px">
-                <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px">
+            <div id="sys-diag-engines" style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px"></div>
+            <details class="adv-fold" style="margin-top:14px">
+              <summary>高级：自定义 CLI 可执行文件路径（默认自动探测，一般留空即可）</summary>
+              <div class="adv-fold-body">
+                <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px">
                   <div>
                     <div class="field-label">Codex CLI 路径（可选）</div>
                     <input id="cfg-bin-codex" type="text" placeholder="留空自动探测" style="font-family:var(--font-mono);font-size:12px">
@@ -2051,16 +2193,72 @@
                     <div class="field-label">AGY CLI 路径（可选）</div>
                     <input id="cfg-bin-agy" type="text" placeholder="留空自动探测" style="font-family:var(--font-mono);font-size:12px">
                   </div>
-                  <div>
-                    <div class="field-label">lark-cli 路径（可选）</div>
-                    <input id="cfg-bin-lark" type="text" placeholder="留空自动探测" style="font-family:var(--font-mono);font-size:12px">
-                  </div>
                 </div>
-                <div style="display:flex;justify-content:flex-end">
+                <div style="display:flex;justify-content:flex-end;margin-top:4px">
                   <button type="button" class="btn btn-primary" onclick="autoSaveSystemConfig()">保存路径覆盖</button>
                 </div>
               </div>
             </details>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+              <div class="card-title" style="margin:0">桌面接管工具（可选）</div>
+              <span class="info-tip tip-left" data-tip="Orca 桌面端用于可选的一键桌面接管；不装也可直接「复制上下文」到任意 IDE / 终端继续">i</span>
+            </div>
+            <div id="sys-diag-extras" style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px"></div>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
+              <div style="display:flex;align-items:center;gap:8px">
+                <div class="card-title" style="margin:0">在线表情包图源（可选）</div>
+                <span class="info-tip tip-left" data-tip="选择一个在线图源与本地图库 ~/.bot-hub/memes/ 配合使用。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情、接口盒子填入你自己的 API Key 后即可生效">i</span>
+              </div>
+              <button type="button" class="btn btn-primary" onclick="saveOnlineMemeProviders()">保存图源配置</button>
+            </div>
+            <div style="display:grid;grid-template-columns:240px minmax(0, 1fr);gap:12px;align-items:start">
+              <div>
+                <div class="field-label">当前在线图源</div>
+                <select id="cfg-meme-provider" onchange="onMemeProviderChange()">
+                  <option value="memecub">MemeCub（免费公共源）</option>
+                  <option value="klipy">KLIPY（无水印贴纸 / GIF）</option>
+                  <option value="ruseo">搜狗表情（Ruseo API）</option>
+                  <option value="apihz">接口盒子（ApiHZ）</option>
+                </select>
+              </div>
+              <div id="meme-pane-memecub">
+                <div class="field-label">Bearer Token（可选，留空用免费公共额度）</div>
+                <div class="pw-wrap">
+                  <input id="cfg-meme-memecub-token" type="password" placeholder="留空即可直接使用免费公共额度" style="font-family:var(--font-mono);font-size:12px">
+                  <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-meme-memecub-token', this)" title="显示/隐藏"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                </div>
+              </div>
+              <div id="meme-pane-klipy" style="display:none">
+                <div class="field-label">KLIPY API Key（klipy.com 免费申请）</div>
+                <div class="pw-wrap">
+                  <input id="cfg-meme-klipy-key" type="password" placeholder="粘贴 KLIPY API Key" style="font-family:var(--font-mono);font-size:12px">
+                  <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-meme-klipy-key', this)" title="显示/隐藏"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                </div>
+              </div>
+              <div id="meme-pane-ruseo" style="display:none">
+                <div class="field-label">Ruseo API Key（api.ruseo.cn）</div>
+                <div class="pw-wrap">
+                  <input id="cfg-meme-ruseo-key" type="password" placeholder="粘贴 Ruseo API Key" style="font-family:var(--font-mono);font-size:12px">
+                  <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-meme-ruseo-key', this)" title="显示/隐藏"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                </div>
+              </div>
+              <div id="meme-pane-apihz" style="display:none">
+                <div class="field-label">接口盒子凭证（apihz.cn）</div>
+                <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px">
+                  <input id="cfg-meme-apihz-id" type="text" placeholder="用户 ID" style="font-family:var(--font-mono);font-size:12px">
+                  <div class="pw-wrap">
+                    <input id="cfg-meme-apihz-key" type="password" placeholder="API Key" style="font-family:var(--font-mono);font-size:12px">
+                    <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-meme-apihz-key', this)" title="显示/隐藏"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2164,7 +2362,11 @@
             <div id="cron-ed-chat-tags" style="display:none;flex-direction:column;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden"></div>
             <div id="cron-ed-user-adder" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px">
               <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
-                <select id="cron-ed-user-picker"><option value="">从飞书最近联系人选择…</option></select>
+                <input id="cron-ed-user-search" type="text" placeholder="搜索飞书联系人姓名（需已授权个人飞书）…" oninput="debouncedSearchCronUsers()">
+                <button type="button" class="btn" onclick="searchCronUsersNow()">搜索</button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
+                <select id="cron-ed-user-picker"><option value="">从飞书联系人选择…</option></select>
                 <button type="button" class="btn btn-primary" onclick="addCronUserTargetFromPicker()">添加</button>
               </div>
               <div style="display:grid;grid-template-columns:1.2fr 0.9fr 106px auto;gap:8px">
@@ -2178,8 +2380,9 @@
               </div>
             </div>
             <div id="cron-ed-chat-adder" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px">
-              <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
+              <div style="display:grid;grid-template-columns:1fr auto auto;gap:8px">
                 <select id="cron-ed-group-picker"><option value="">从已同步群聊选择…</option></select>
+                <button type="button" class="btn" id="btn-cron-sync-groups" onclick="syncCronBotGroups()" title="立即同步当前绑定机器人已加入的飞书群">同步飞书群</button>
                 <button type="button" class="btn btn-primary" onclick="addCronChatTargetFromPicker()">添加</button>
               </div>
               <div style="display:grid;grid-template-columns:1.2fr 0.9fr 96px auto;gap:8px">
@@ -2226,7 +2429,8 @@
                 <select id="cron-ed-agent" onchange="onCronAgentOverrideChange()">
                   <option value="">跟随 Bot</option>
                   <option value="codex">Codex CLI</option>
-                  <option value="antigravity">AGY CLI</option>
+                  <option value="claude">Claude Code CLI</option>
+                  <option value="antigravity">Antigravity CLI (agy)</option>
                 </select>
               </div>
               <div>
@@ -2261,29 +2465,35 @@
     </div>
   </div>
 
-  <!-- MODAL: ADD NEW BOT -->
+  <!-- MODAL: ADD NEW BOT (FEISHU / DINGTALK PARITY) -->
   <div class="modal-backdrop" id="add-bot-card" onclick="if(event.target===this)toggleAddBotForm(false)">
     <div class="modal-panel" role="dialog" aria-modal="true">
       <div class="drawer-header">
         <div class="drawer-title">
-          <span>新增飞书 Bot</span>
-          <span class="info-tip tip-left" data-tip="自动在 ~/.bot-hub/bots/<id>/ 创建独立只读/写入壳目录与配置">i</span>
+          <span id="add-bot-modal-title">新增机器人</span>
+          <span class="info-tip tip-left" data-tip="支持飞书 / Lark 与钉钉双平台同级接入，自动在 ~/.bot-hub/bots/<id>/ 创建独立壳目录与配置">i</span>
         </div>
         <button type="button" class="drawer-close" onclick="toggleAddBotForm(false)">×</button>
       </div>
-      <div class="drawer-body" style="max-height:72dvh">
+      <div class="drawer-body" style="max-height:74dvh">
+        <!-- PLATFORM SELECTOR (FEISHU vs DINGTALK EQUAL LEVEL) -->
+        <div style="display:flex;gap:6px;padding:4px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--border);margin-bottom:10px">
+          <button type="button" id="add-bot-plat-feishu" class="btn btn-primary" style="flex:1;justify-content:center" onclick="switchAddBotPlatform('feishu')">飞书 / Lark</button>
+          <button type="button" id="add-bot-plat-dingtalk" class="btn" style="flex:1;justify-content:center" onclick="switchAddBotPlatform('dingtalk')">钉钉（Stream 长连接）</button>
+        </div>
+
         <div style="display:flex;gap:6px;padding:4px;border-radius:10px;background:var(--bg-soft);border:1px solid var(--border);margin-bottom:14px">
           <button type="button" id="add-bot-tab-qr" class="btn btn-primary" style="flex:1;justify-content:center" onclick="switchAddBotMode('qr')">扫码一键创建（推荐）</button>
           <button type="button" id="add-bot-tab-manual" class="btn" style="flex:1;justify-content:center" onclick="switchAddBotMode('manual')">手动填写已有凭证</button>
         </div>
 
         <div id="add-bot-pane-qr">
-          <div style="display:grid;grid-template-columns:1fr 120px;gap:10px;margin-bottom:12px">
+          <div style="display:grid;grid-template-columns:1fr auto;gap:10px;margin-bottom:12px">
             <div>
-              <div class="field-label">机器人名称（可选，默认使用飞书模板）</div>
+              <div class="field-label">机器人名称（可选）</div>
               <input id="qr-bot-name" type="text" placeholder="如 AI 研发助手">
             </div>
-            <div>
+            <div id="qr-bot-brand-wrap" style="width:120px">
               <div class="field-label">站点</div>
               <select id="qr-bot-brand">
                 <option value="feishu" selected>飞书中国</option>
@@ -2292,38 +2502,44 @@
             </div>
           </div>
           <div style="padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft);text-align:center">
-            <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:10px">飞书 App 扫码确认后，自动创建自建应用、开启机器人并配置全部必需权限与长连接事件</div>
-            <button type="button" class="btn btn-primary" onclick="startFeishuQRSetup()">生成飞书扫码二维码</button>
+            <div id="qr-guide-text" style="font-size:12.5px;color:var(--ink-soft);margin-bottom:10px">飞书 App 扫码确认后，自动创建自建应用、开启机器人并配置全部必需权限与长连接事件</div>
+            <button type="button" id="btn-start-qr-setup" class="btn btn-primary" onclick="startPlatformQRSetup()">生成飞书扫码二维码</button>
             <div id="feishu-qr-box" style="display:none;margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)"></div>
           </div>
         </div>
 
         <div id="add-bot-pane-manual" style="display:none">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--bg-soft);margin-bottom:12px">
+          <div id="manual-feishu-tip" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--bg-soft);margin-bottom:12px">
             <span style="font-size:12px;color:var(--ink-soft)">已在飞书开放平台建好应用？可一键复制权限 JSON 批量导入</span>
             <button type="button" class="btn" onclick="copyFeishuPermsJSON()">复制权限 JSON</button>
           </div>
+          <div id="manual-dingtalk-tip" style="display:none;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--bg-soft);margin-bottom:12px;font-size:12px;color:var(--ink-2);line-height:1.6">
+            <div>在 <a href="https://open-dev.dingtalk.com/" target="_blank" rel="noreferrer" style="color:var(--sky-ink)">钉钉开放平台 ↗</a> 创建企业内部应用 → 添加「机器人」功能 → 消息接收模式选 <b>Stream 模式</b> → 开通 <code>qyapi_robot_sendmsg</code> 权限并发布，即可填入下方凭证。</div>
+          </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div>
-              <div class="field-label">Bot 标识</div>
-              <input id="new-bot-id" type="text" placeholder="如 product-qa">
+              <div class="field-label">Bot 标识（英文/数字）</div>
+              <input id="new-bot-id" type="text" placeholder="如 dt-dev（留空自动生成）" style="font-family:var(--font-mono);font-size:12px">
             </div>
             <div>
-              <div class="field-label">显示名称</div>
+              <div class="field-label">机器人名称</div>
               <input id="new-bot-name" type="text" placeholder="如 产品答疑助手">
             </div>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px">
             <div>
-              <div class="field-label">飞书 App ID</div>
+              <div class="field-label" id="lbl-new-appid">飞书 App ID</div>
               <input id="new-bot-appid" type="text" placeholder="cli_xxx" style="font-family:var(--font-mono);font-size:12px">
             </div>
             <div>
-              <div class="field-label">飞书 App Secret</div>
-              <input id="new-bot-secret" type="password" placeholder="粘贴 App Secret（仅存本机 0600）" style="font-family:var(--font-mono);font-size:12px">
+              <div class="field-label" id="lbl-new-secret">飞书 App Secret</div>
+              <div class="pw-wrap">
+                <input id="new-bot-secret" type="password" placeholder="粘贴密钥（仅存本机 0600）" style="font-family:var(--font-mono);font-size:12px">
+                <button type="button" class="pw-eye" onclick="togglePasswordEye('new-bot-secret', this)" title="显示/隐藏密钥"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+              </div>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 110px;gap:10px;margin-top:10px">
+          <div id="new-bot-feishu-fields" style="display:grid;grid-template-columns:1fr 1fr 110px;gap:10px;margin-top:10px">
             <div>
               <div class="field-label">主人 Open ID（可选）</div>
               <input id="new-bot-owner-openid" type="text" placeholder="ou_xxx" style="font-family:var(--font-mono);font-size:12px">
@@ -2338,6 +2554,16 @@
                 <option value="feishu" selected>飞书中国</option>
                 <option value="lark">Lark 国际</option>
               </select>
+            </div>
+          </div>
+          <div id="new-bot-dingtalk-fields" style="display:none;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+            <div>
+              <div class="field-label">主人 UserID / StaffID（可选）</div>
+              <input id="new-bot-dt-owner" type="text" placeholder="留空则在首条私聊自动绑定" style="font-family:var(--font-mono);font-size:12px">
+            </div>
+            <div>
+              <div class="field-label">互动卡片模板 ID（可选）</div>
+              <input id="new-bot-dt-card-tpl" type="text" placeholder="留空使用免模板私聊审批" style="font-family:var(--font-mono);font-size:12px">
             </div>
           </div>
           <div style="margin-top:10px">
@@ -2502,11 +2728,94 @@ const botTabFilter = { messages: "", approvals: "", todos: "", works: "" };
 const statusTimers = {};
 let memeSaveTimer = null;
 
+// OpenBot-inspired plush felt/fuzzy 3D geometric bot avatars (12 presets)
+const BOT_AVATAR_PRESETS = [
+  { id: "orange-diamond", shape: "diamond", c1: "#FFB54A", c2: "#FF7819", c3: "#D64904", rim: "#FFD080", eyes: "offset", seed: 11 },
+  { id: "emerald-square", shape: "square",  c1: "#58F2AE", c2: "#18C97E", c3: "#098C55", rim: "#96FAD0", eyes: "calm",   seed: 23 },
+  { id: "violet-cloud",   shape: "cloud",   c1: "#BA8EFF", c2: "#813DF5", c3: "#541CB3", rim: "#D9BFFF", eyes: "calm",   seed: 37 },
+  { id: "sky-diamond",    shape: "diamond", c1: "#6CC6FF", c2: "#1E8EFF", c3: "#0A5EC4", rim: "#A6DCFF", eyes: "tilt",   seed: 43 },
+  { id: "coral-cloud",    shape: "cloud",   c1: "#FF8DA8", c2: "#F43F6E", c3: "#BE1849", rim: "#FFC0CF", eyes: "wink",   seed: 59 },
+  { id: "amber-square",   shape: "square",  c1: "#FFE066", c2: "#F59E0B", c3: "#BD6B02", rim: "#FFF0A8", eyes: "offset", seed: 67 },
+  { id: "teal-hex",       shape: "hex",     c1: "#5CECE7", c2: "#0EA5A8", c3: "#086E74", rim: "#9FF5F2", eyes: "calm",   seed: 73 },
+  { id: "indigo-pill",    shape: "pill",    c1: "#9AA5FF", c2: "#4F46E5", c3: "#322A9E", rim: "#C7CDFF", eyes: "tilt",   seed: 83 },
+  { id: "rose-clover",    shape: "clover",  c1: "#FF8CBA", c2: "#E11D74", c3: "#A10A4E", rim: "#FFC2DC", eyes: "wink",   seed: 97 },
+  { id: "lime-cloud",     shape: "cloud",   c1: "#B7F249", c2: "#68AB0E", c3: "#427006", rim: "#DAF99B", eyes: "offset", seed: 109 },
+  { id: "cobalt-square",  shape: "square",  c1: "#7CB7FF", c2: "#2563EB", c3: "#1945B8", rim: "#B3D6FF", eyes: "offset", seed: 127 },
+  { id: "peach-hex",      shape: "hex",     c1: "#FFB191", c2: "#F9633B", c3: "#C23614", rim: "#FFD2BF", eyes: "calm",   seed: 139 },
+];
+
+function hashBotStr(s) {
+  let h = 2166136261;
+  const str = String(s || "bot");
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0);
+}
+
+function getBotAvatarKey(botId, explicitAvatar) {
+  if (explicitAvatar && BOT_AVATAR_PRESETS.some(p => p.id === explicitAvatar)) return explicitAvatar;
+  if (botId && configCache && Array.isArray(configCache.bots)) {
+    const found = configCache.bots.find(b => b.bot_id === botId);
+    if (found && found.avatar && BOT_AVATAR_PRESETS.some(p => p.id === found.avatar)) {
+      return found.avatar;
+    }
+  }
+  const idx = hashBotStr(botId || "bot") % BOT_AVATAR_PRESETS.length;
+  return BOT_AVATAR_PRESETS[idx].id;
+}
+
+function pickRandomBotAvatar(excludeId) {
+  const used = new Set(
+    ((configCache && Array.isArray(configCache.bots)) ? configCache.bots : [])
+      .map(b => b.avatar)
+      .filter(Boolean)
+  );
+  let pool = BOT_AVATAR_PRESETS.filter(p => p.id !== excludeId && !used.has(p.id));
+  if (!pool.length) pool = BOT_AVATAR_PRESETS.filter(p => p.id !== excludeId);
+  const pick = pool[Math.floor(Math.random() * pool.length)] || BOT_AVATAR_PRESETS[0];
+  return pick.id;
+}
+
+function renderBotAvatarSVG(botId, size = 20, explicitAvatar = "") {
+  const key = getBotAvatarKey(botId, explicitAvatar);
+  const px = Math.max(14, Number(size) || 20);
+  return `<span class="bot-av-wrap" style="width:${px}px;height:${px}px">`
+    + `<img src="/avatars/${esc(key)}.png?v=1" alt="" width="${px}" height="${px}" loading="lazy" decoding="async" style="width:${px}px;height:${px}px;display:block;object-fit:contain">`
+    + `</span>`;
+}
+
+async function rerollCurrentBotAvatar() {
+  const bot = getCurrentBotObj();
+  if (!bot) return;
+  const current = getBotAvatarKey(bot.bot_id, bot.avatar);
+  const nextAvatar = pickRandomBotAvatar(current);
+  bot.avatar = nextAvatar;
+  renderBotSwitcher();
+  applyModelDropdownsFromConfig();
+  renderAllBotFilterBars();
+  try {
+    const res = await api("/api/bots/save", {
+      method: "POST",
+      body: JSON.stringify({ bot: Object.assign({}, bot, { avatar: nextAvatar }) }),
+    });
+    if (configCache && res && Array.isArray(res.bots)) {
+      configCache.bots = res.bots;
+    }
+    renderBotSwitcher();
+    renderAllBotFilterBars();
+    toast("已更换机器人头像");
+  } catch (e) {
+    toast("头像保存失败：" + e.message);
+  }
+}
+
 function renderBotBadge(botName, botId) {
   const label = String(botName || botId || "").trim();
   if (!label) return "";
   const tip = botId ? `所属机器人：${label} (${botId})` : `所属机器人：${label}`;
-  return `<span class="bot-pill" title="${esc(tip)}"><span class="bot-pill-dot"></span>${esc(label)}</span>`;
+  return `<span class="bot-pill" title="${esc(tip)}">${renderBotAvatarSVG(botId || label, 15)}<span>${esc(label)}</span></span>`;
 }
 
 async function ensureBotsLoaded() {
@@ -2522,7 +2831,7 @@ function renderBotFilterBar(viewKey) {
   const bots = (configCache && Array.isArray(configCache.bots))
     ? configCache.bots.filter(b => (b.bot_app_id || "").trim() !== "")
     : [];
-  if (bots.length <= 1) {
+  if (bots.length === 0) {
     botTabFilter[viewKey] = "";
     el.innerHTML = "";
     el.style.display = "none";
@@ -2538,7 +2847,7 @@ function renderBotFilterBar(viewKey) {
     `<button type="button" class="bot-filter-tab ${activeVal === "" ? "active" : ""}" onclick="setViewBotFilter('${viewKey}', '')">全部机器人</button>`,
     ...bots.map(b =>
       `<button type="button" class="bot-filter-tab ${activeVal === b.bot_id ? "active" : ""}" onclick="setViewBotFilter('${viewKey}', '${esc(b.bot_id)}')">
-        <span class="bot-filter-dot"></span>
+        ${renderBotAvatarSVG(b.bot_id, 17, b.avatar)}
         <span>${esc(b.name || b.bot_id)}</span>
       </button>`
     ),
@@ -2722,10 +3031,11 @@ function switchTab(tab, push = true) {
   currentTab = tab;
   if (push) history.replaceState(null, "", "/" + tab);
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-  ["messages", "approvals", "todos", "works", "crons", "personal", "models", "system", "deps", "worktrees"].forEach(t => {
+  ["monitor", "messages", "approvals", "todos", "works", "crons", "personal", "models", "system", "deps", "worktrees"].forEach(t => {
     const el = document.getElementById("view-" + t);
     if (el) el.classList.toggle("active", t === tab);
   });
+  if (tab === "monitor") loadMonitorView(false);
   if (tab === "messages") loadMessages();
   if (tab === "approvals") loadApprovals();
   if (tab === "todos") loadTodos();
@@ -2753,9 +3063,11 @@ async function loadStatus() {
       : "运行中");
 
   const df = document.getElementById("dot-feishu"), tf = document.getElementById("txt-feishu");
-  if (st.bridge.mode === "console-only") { df.className = "dot dot-warn"; tf.textContent = "仅预览"; }
-  else if (st.bridge.feishu_connected) { df.className = "dot dot-ok"; tf.textContent = "已连接"; }
-  else { df.className = "dot dot-err"; tf.textContent = "未连接"; }
+  if (df && tf) {
+    if (st.bridge.mode === "console-only") { df.className = "dot dot-warn"; tf.textContent = "仅预览"; }
+    else if (st.bridge.feishu_connected) { df.className = "dot dot-ok"; tf.textContent = "已连接"; }
+    else { df.className = "dot dot-err"; tf.textContent = "未连接"; }
+  }
 
   const be = st.backend || {};
   lastBackendHealth = be;
@@ -2763,8 +3075,10 @@ async function loadStatus() {
 
   const dsEl = document.getElementById("dot-sb"), tsEl = document.getElementById("txt-sb");
   const engCnt = Number(be.installed_engine_count || (Array.isArray(be.installed_engines) ? be.installed_engines.length : (be.seatbelt_ready ? 1 : 0)));
-  if (engCnt > 0) { dsEl.className = "dot dot-ok"; tsEl.textContent = `${engCnt} 个就绪`; }
-  else { dsEl.className = "dot dot-err"; tsEl.textContent = "未安装"; }
+  if (dsEl && tsEl) {
+    if (engCnt > 0) { dsEl.className = "dot dot-ok"; tsEl.textContent = `${engCnt} 个就绪`; }
+    else { dsEl.className = "dot dot-err"; tsEl.textContent = "未安装"; }
+  }
 
   const wb = document.getElementById("warn-banner");
   if (engCnt === 0) { document.getElementById("warn-text").textContent = "提示：未检测到可用 Agent CLI，请前往「环境依赖」一键安装。"; wb.classList.add("show"); }
@@ -3702,8 +4016,59 @@ async function releaseWorkTakeover(workId) {
   }
 }
 
+let addBotPlatform = "feishu";
+let addBotMode = "qr";
+
+function platformLabel(p) {
+  return String(p || "").toLowerCase() === "dingtalk" ? "钉钉" : "飞书";
+}
+function platformBadgeHTML(p) {
+  const isDT = String(p || "").toLowerCase() === "dingtalk";
+  return `<span class="badge ${isDT ? "badge-green" : "badge-blue"}" style="font-size:10.5px;padding:1px 6px">${isDT ? "钉钉" : "飞书"}</span>`;
+}
+
+function switchAddBotPlatform(plat) {
+  addBotPlatform = (plat === "dingtalk") ? "dingtalk" : "feishu";
+  const isDT = addBotPlatform === "dingtalk";
+  const bFs = document.getElementById("add-bot-plat-feishu");
+  const bDt = document.getElementById("add-bot-plat-dingtalk");
+  if (bFs) bFs.classList.toggle("btn-primary", !isDT);
+  if (bDt) bDt.classList.toggle("btn-primary", isDT);
+
+  const brandWrap = document.getElementById("qr-bot-brand-wrap");
+  if (brandWrap) brandWrap.style.display = isDT ? "none" : "block";
+  const qrGuide = document.getElementById("qr-guide-text");
+  if (qrGuide) {
+    qrGuide.textContent = isDT
+      ? "手机钉钉扫码确认后，一键创建企业内部机器人并自动开启 Stream 长连接；首次私聊机器人自动绑定主人身份"
+      : "飞书 App 扫码确认后，自动创建自建应用、开启机器人并配置全部必需权限与长连接事件";
+  }
+  const qrBtn = document.getElementById("btn-start-qr-setup");
+  if (qrBtn) qrBtn.textContent = isDT ? "生成钉钉扫码二维码" : "生成飞书扫码二维码";
+  const qrBox = document.getElementById("feishu-qr-box");
+  if (qrBox) { qrBox.style.display = "none"; qrBox.innerHTML = ""; }
+
+  const mFsTip = document.getElementById("manual-feishu-tip");
+  const mDtTip = document.getElementById("manual-dingtalk-tip");
+  if (mFsTip) mFsTip.style.display = isDT ? "none" : "flex";
+  if (mDtTip) mDtTip.style.display = isDT ? "block" : "none";
+
+  const lblId = document.getElementById("lbl-new-appid");
+  const lblSec = document.getElementById("lbl-new-secret");
+  const inpId = document.getElementById("new-bot-appid");
+  if (lblId) lblId.textContent = isDT ? "钉钉 Client ID (AppKey)" : "飞书 App ID";
+  if (lblSec) lblSec.textContent = isDT ? "钉钉 Client Secret" : "飞书 App Secret";
+  if (inpId) inpId.placeholder = isDT ? "dingxxxxxxxx" : "cli_xxx";
+
+  const fsFields = document.getElementById("new-bot-feishu-fields");
+  const dtFields = document.getElementById("new-bot-dingtalk-fields");
+  if (fsFields) fsFields.style.display = isDT ? "none" : "grid";
+  if (dtFields) dtFields.style.display = isDT ? "grid" : "none";
+}
+
 function switchAddBotMode(mode) {
-  const isQR = mode !== "manual";
+  addBotMode = (mode === "manual") ? "manual" : "qr";
+  const isQR = addBotMode === "qr";
   const pQR = document.getElementById("add-bot-pane-qr");
   const pMan = document.getElementById("add-bot-pane-manual");
   const tQR = document.getElementById("add-bot-tab-qr");
@@ -3714,6 +4079,56 @@ function switchAddBotMode(mode) {
   if (tQR) tQR.classList.toggle("btn-primary", isQR);
   if (tMan) tMan.classList.toggle("btn-primary", !isQR);
   if (sub) sub.style.display = isQR ? "none" : "inline-flex";
+}
+
+async function startPlatformQRSetup() {
+  if (addBotPlatform === "dingtalk") return startDingTalkQRSetup();
+  return startFeishuQRSetup();
+}
+
+async function startDingTalkQRSetup() {
+  const box = document.getElementById("feishu-qr-box");
+  if (!box) return;
+  const botName = (document.getElementById("qr-bot-name")?.value || "").trim() || "钉钉助手";
+  box.style.display = "block";
+  box.innerHTML = '<div style="font-size:12px;color:var(--ink-soft)">正在向钉钉开放平台申请扫码创建二维码…</div>';
+  try {
+    const start = await api("/api/setup/dingtalk-qr/start", {
+      method: "POST",
+      body: JSON.stringify({ bot_name: botName }),
+    });
+    if (!start || !start.id) {
+      box.innerHTML = '<div style="color:var(--danger);font-size:12px">启动钉钉扫码失败，请切回「手动填写已有凭证」配置。</div>';
+      return;
+    }
+    const renderQR = (st) => {
+      if (st.qr && st.qr.png_data_uri) {
+        box.innerHTML = `
+          <img src="${st.qr.png_data_uri}" alt="钉钉扫码" style="width:180px;height:180px;border-radius:8px;border:1px solid var(--border);background:#fff;padding:6px">
+          <div style="font-size:12px;color:var(--ink-soft);margin-top:6px">请用手机钉钉扫码选择企业并点击一键创建（<a href="${esc(st.qr.url)}" target="_blank" rel="noreferrer">或在浏览器打开 ↗</a>）</div>
+        `;
+      }
+    };
+    renderQR(start);
+    const timer = setInterval(async () => {
+      try {
+        const st = await api("/api/setup/dingtalk-qr/status?id=" + encodeURIComponent(start.id));
+        if (st.status === "qr_ready" || st.status === "polling") {
+          renderQR(st);
+        } else if (st.status === "succeeded") {
+          clearInterval(timer);
+          box.innerHTML = `<div style="color:var(--ok);font-weight:600;font-size:13px">✓ 钉钉机器人创建成功！Client ID: <code>${esc(st.result?.app_id || "")}</code>，已建立 Stream 长连接。在钉钉私聊它发第一条消息即可自动绑定主人。</div>`;
+          toast("钉钉机器人创建并连通成功！");
+          setTimeout(() => { toggleAddBotForm(false); loadModelsView(); loadStatus(); }, 1100);
+        } else if (st.status === "failed") {
+          clearInterval(timer);
+          box.innerHTML = `<div style="color:var(--danger);font-size:12px">扫码失败：${esc(st.error || "已取消或企业限制建应用，请切到「手动填写已有凭证」")}</div>`;
+        }
+      } catch (_) {}
+    }, 2000);
+  } catch (e) {
+    box.innerHTML = `<div style="color:var(--danger);font-size:12px">请求失败：${esc(e.message)}</div>`;
+  }
 }
 
 async function startFeishuQRSetup() {
@@ -4011,7 +4426,8 @@ function updateNoBotGlobalBanner() {
   el.style.display = show ? "flex" : "none";
 }
 
-function openAddBotModal(mode) {
+function openAddBotModal(mode, platform) {
+  switchAddBotPlatform(platform === "dingtalk" ? "dingtalk" : "feishu");
   switchAddBotMode(mode === "manual" ? "manual" : "qr");
   toggleAddBotForm(true);
 }
@@ -4046,10 +4462,10 @@ function renderBotSwitcher() {
   if (boundBots.length && !boundBots.some(b => b.bot_id === selectedBotId)) selectedBotId = boundBots[0].bot_id;
   const pills = boundBots.map(b => {
     const active = b.bot_id === selectedBotId ? " active" : "";
-    const tag = b.is_primary ? "主 Bot" : (b.enabled !== false ? "已启用" : "已停用");
-    return `<button type="button" class="bot-tab${active}" onclick="selectBot('${esc(b.bot_id)}')"><span>🤖 ${esc(b.name || b.bot_id)}</span><span class="bot-tab-tag">${esc(tag)}</span></button>`;
+    const pTag = (b.platform === "dingtalk") ? `<span class="bot-tab-tag">钉钉</span>` : `<span class="bot-tab-tag">飞书</span>`;
+    return `<button type="button" class="bot-tab${active}" onclick="selectBot('${esc(b.bot_id)}')">${renderBotAvatarSVG(b.bot_id, 19, b.avatar)}<span>${esc(b.name || b.bot_id)}</span>${pTag}</button>`;
   }).join("");
-  bar.innerHTML = pills + `<button type="button" class="btn" style="border-radius:999px;padding:6px 13px;font-size:12.5px" onclick="openAddBotModal('qr')">+ 新增飞书 Bot</button>`;
+  bar.innerHTML = pills + `<button type="button" class="btn" style="border-radius:999px;padding:6px 13px;font-size:12.5px" onclick="openAddBotModal('qr')">+ 新增机器人</button>`;
   switchBotSubTab(botSubTab);
   renderAllBotFilterBars();
 }
@@ -4096,12 +4512,7 @@ function applyBotGroupsFromObj(bot) {
       defCasual.disabled = false;
     }
   }
-  const simCard = document.getElementById("sim-card");
-  if (simCard) simCard.style.display = (configCache && configCache.allow_simulate && bot.is_primary) ? "block" : "none";
-  const liveSimCard = document.getElementById("live-sim-card");
-  if (liveSimCard) liveSimCard.style.display = bot.is_primary ? "block" : "none";
   renderGroupsTable(Array.isArray(bot.groups) ? bot.groups : []);
-  if (bot.is_primary) renderLiveTestGroupSimulator();
 }
 
 function onDefaultGroupChange(source) {
@@ -4212,7 +4623,7 @@ function renderBotProfileReadonly(bot) {
   const wsEl = document.getElementById("ro-bot-ws");
   const capsEl = document.getElementById("ro-bot-caps");
   const hintRo = document.getElementById("cap-routing-hint-ro");
-  if (nEl) nEl.textContent = `${bot.name || bot.bot_id} (${bot.bot_id})`;
+  if (nEl) nEl.textContent = bot.name || bot.bot_id;
   if (wsEl) wsEl.textContent = bot.workspace_root || "~/workspace";
   const caps = [];
   if (bot.enable_read) caps.push('<span class="badge badge-blue">读取</span>');
@@ -4248,50 +4659,56 @@ function toggleAddBotForm(show) {
 }
 
 async function createNewBot() {
-  const bid = (document.getElementById("new-bot-id").value || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+  const isDT = addBotPlatform === "dingtalk";
+  const rawBid = (document.getElementById("new-bot-id")?.value || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
   const name = (document.getElementById("new-bot-name").value || "").trim();
   const ws = (document.getElementById("new-bot-ws").value || "").trim() || "~/workspace";
   const appId = (document.getElementById("new-bot-appid").value || "").trim();
   const appSecret = (document.getElementById("new-bot-secret")?.value || "").trim();
-  const ownerOpenId = (document.getElementById("new-bot-owner-openid")?.value || "").trim();
-  const openId = (document.getElementById("new-bot-openid").value || "").trim();
-  const brand = (document.getElementById("new-bot-brand")?.value || "feishu").trim();
-  if (!bid) { toast("请填写英文/数字 Bot 标识（如 product-qa）"); return; }
-  if (!appId || !appSecret) { toast("请填写飞书 App ID 和 App Secret（或切回「扫码一键创建」）"); return; }
+  const ownerOpenId = isDT
+    ? (document.getElementById("new-bot-dt-owner")?.value || "").trim()
+    : (document.getElementById("new-bot-owner-openid")?.value || "").trim();
+  const openId = isDT ? "" : (document.getElementById("new-bot-openid").value || "").trim();
+  const brand = isDT ? "dingtalk" : (document.getElementById("new-bot-brand")?.value || "feishu").trim();
+  const cardTpl = isDT ? (document.getElementById("new-bot-dt-card-tpl")?.value || "").trim() : "";
+  if (!name) { toast("请填写机器人名称（如 产品答疑助手）"); return; }
+  if (!appId || !appSecret) {
+    toast(isDT ? "请填写钉钉 Client ID 和 Client Secret（或切回「扫码一键创建」）" : "请填写飞书 App ID 和 App Secret（或切回「扫码一键创建」）");
+    return;
+  }
+  const botObj = {
+    name,
+    platform: addBotPlatform,
+    avatar: pickRandomBotAvatar(""),
+    workspace_root: ws,
+    bot_app_id: appId,
+    bot_app_secret: appSecret,
+    robot_code: isDT ? appId : "",
+    card_template_id: cardTpl,
+    owner_open_id: ownerOpenId,
+    bot_open_id: openId,
+    brand,
+    enable_read: true,
+    enable_write: true,
+    enable_casual: false,
+    default_group_role: isDT ? "work_mentions" : "work_follow",
+  };
+  if (rawBid) botObj.bot_id = rawBid;
   try {
     const res = await api("/api/bots/save", {
       method: "POST",
-      body: JSON.stringify({
-        bot: {
-          bot_id: bid,
-          name: name || bid,
-          workspace_root: ws,
-          bot_app_id: appId,
-          bot_app_secret: appSecret,
-          owner_open_id: ownerOpenId,
-          bot_open_id: openId,
-          brand,
-          enable_read: true,
-          enable_write: true,
-          enable_casual: false,
-          default_group_role: "work_follow",
-        },
-      }),
+      body: JSON.stringify({ bot: botObj }),
     });
     if (configCache && Array.isArray(res.bots)) configCache.bots = res.bots;
-    selectedBotId = bid;
-    document.getElementById("new-bot-id").value = "";
-    document.getElementById("new-bot-name").value = "";
-    document.getElementById("new-bot-ws").value = "";
-    document.getElementById("new-bot-appid").value = "";
-    if (document.getElementById("new-bot-secret")) document.getElementById("new-bot-secret").value = "";
-    if (document.getElementById("new-bot-owner-openid")) document.getElementById("new-bot-owner-openid").value = "";
-    document.getElementById("new-bot-openid").value = "";
+    if (res && res.bot && res.bot.bot_id) selectedBotId = res.bot.bot_id;
+    ["new-bot-id","new-bot-name","new-bot-ws","new-bot-appid","new-bot-secret","new-bot-owner-openid","new-bot-openid","new-bot-dt-owner","new-bot-dt-card-tpl"].forEach(id => {
+      const el = document.getElementById(id); if (el) el.value = "";
+    });
     toggleAddBotForm(false);
     renderBotSwitcher();
     applyModelDropdownsFromConfig();
     loadStatus();
-    toast(`已绑定 Bot「${name || bid}」并建立长连接`);
+    toast(`已绑定${isDT ? "钉钉" : "飞书"}机器人「${name}」并建立长连接`);
   } catch (e) {
     toast("绑定失败：" + e.message);
   }
@@ -4418,9 +4835,31 @@ function applyModelDropdownsFromConfig() {
   const agyModels = (modelCatalogCache && modelCatalogCache.antigravity) || [];
   const pickList = a => (a === "antigravity" ? agyModels : (a === "claude" ? claudeModels : codexModels));
 
-  document.getElementById("bot-profile-title").textContent = `${bot.name || bot.bot_id}（${bot.bot_id}）`;
-  const pb = document.getElementById("bot-primary-badge");
-  if (pb) { pb.textContent = bot.is_primary ? "主 Bot" : "扩展 Bot"; pb.className = bot.is_primary ? "badge badge-blue" : "badge badge-green"; }
+  const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
+  document.getElementById("bot-profile-title").textContent = bot.name || bot.bot_id;
+  const avBtn = document.getElementById("bot-profile-avatar-btn");
+  if (avBtn) avBtn.innerHTML = renderBotAvatarSVG(bot.bot_id, 32, bot.avatar);
+  const pBadge = document.getElementById("bot-platform-badge");
+  if (pBadge) {
+    pBadge.textContent = isDT ? "钉钉" : "飞书";
+    pBadge.className = "badge " + (isDT ? "badge-green" : "badge-blue");
+  }
+  const syncGrpBtn = document.getElementById("btn-sync-groups");
+  if (syncGrpBtn) syncGrpBtn.style.display = isDT ? "none" : "inline-flex";
+  const lblId = document.getElementById("lbl-bot-appid");
+  const lblSec = document.getElementById("lbl-bot-secret");
+  if (lblId) lblId.textContent = isDT ? "钉钉 Client ID (AppKey)" : "飞书 App ID";
+  if (lblSec) lblSec.textContent = isDT ? "钉钉 Client Secret" : "飞书 App Secret";
+  const fsEx = document.getElementById("cfg-bot-feishu-extra");
+  const dtEx = document.getElementById("cfg-bot-dingtalk-extra");
+  if (fsEx) fsEx.style.display = isDT ? "none" : "block";
+  if (dtEx) dtEx.style.display = isDT ? "grid" : "none";
+  const dtOwnerEl = document.getElementById("cfg-bot-owner-uid");
+  if (dtOwnerEl) dtOwnerEl.value = bot.owner_open_id || "";
+  const dtTplEl = document.getElementById("cfg-bot-card-tpl");
+  if (dtTplEl) dtTplEl.value = bot.card_template_id || "";
+  const scopeBadge = document.getElementById("bot-scope-badge");
+  if (scopeBadge) scopeBadge.textContent = `当前配置归属：${bot.name || bot.bot_id}（${isDT ? "钉钉" : "飞书"}）`;
   const delBtn = document.getElementById("btn-delete-bot");
   if (delBtn) delBtn.style.display = "inline-flex";
 
@@ -4429,13 +4868,8 @@ function applyModelDropdownsFromConfig() {
   document.getElementById("cfg-bot-appid").value = bot.bot_app_id || "";
   const secEl = document.getElementById("cfg-bot-secret");
   if (secEl) {
-    secEl.value = "";
-    secEl.placeholder = bot.has_app_secret ? "已安全保存在本机（留空保持不变，粘贴新密钥可覆盖）" : "粘贴 App Secret 并保存以建立长连接";
-  }
-  const secBadge = document.getElementById("cfg-bot-secret-badge");
-  if (secBadge) {
-    secBadge.textContent = bot.has_app_secret ? "已配置（安全隐藏）" : "未配置";
-    secBadge.className = "badge " + (bot.has_app_secret ? "badge-green" : "badge-amber");
+    secEl.value = bot.bot_app_secret || "";
+    secEl.type = "password";
   }
   document.getElementById("cfg-bot-openid").value = bot.bot_open_id || "";
   const lpEl = document.getElementById("cfg-bot-lark-profile");
@@ -4500,87 +4934,6 @@ async function loadGroupsView() {
   await loadModelsView();
 }
 
-function renderLiveTestGroupSimulator() {
-  const sel = document.getElementById("live-sim-chat");
-  const emptyEl = document.getElementById("live-sim-empty");
-  const ctrlEl = document.getElementById("live-sim-controls");
-  if (!sel || !configCache) return;
-  const bot = getCurrentBotObj();
-  const srcGroups = (bot && Array.isArray(bot.groups)) ? bot.groups : (configCache.groups || []);
-  const tgs = srcGroups.filter(g => g.role !== "ignore" && /(测试|test)/i.test(g.name || ""));
-  if (!tgs.length) {
-    emptyEl.style.display = "block";
-    ctrlEl.style.display = "none";
-    return;
-  }
-  emptyEl.style.display = "none";
-  ctrlEl.style.display = "grid";
-  const prev = sel.value;
-  sel.innerHTML = tgs.map(g => `<option value="${esc(g.chat_id)}">${esc(g.name || g.chat_id)}</option>`).join("");
-  if (prev && tgs.some(g => g.chat_id === prev)) sel.value = prev;
-}
-
-function onLiveSimRoleChange() {
-  const role = document.getElementById("live-sim-role").value;
-  const senderInput = document.getElementById("live-sim-sender");
-  if (!senderInput) return;
-  senderInput.disabled = (role === "owner");
-  if (role === "owner") senderInput.value = "本人";
-  else if (senderInput.value === "本人" || !senderInput.value.trim()) senderInput.value = "测试同事";
-}
-
-function fillLiveSimPreset(kind) {
-  const roleEl = document.getElementById("live-sim-role");
-  const txtEl = document.getElementById("live-sim-text");
-  if (!txtEl) return;
-  if (kind === "write") {
-    if (roleEl) { roleEl.value = "colleague"; onLiveSimRoleChange(); }
-    txtEl.value = "帮我在 demo-service 新建一个测试分支，在查询订单相关代码处加一行注释";
-  } else if (kind === "read") {
-    if (roleEl) { roleEl.value = "colleague"; onLiveSimRoleChange(); }
-    txtEl.value = "帮我看看 demo-service 最近一次提交改了什么";
-  } else if (kind === "highrisk") {
-    if (roleEl) { roleEl.value = "colleague"; onLiveSimRoleChange(); }
-    txtEl.value = "帮我把 demo-service 的旧测试分支删掉并推送到远端";
-  }
-  txtEl.focus();
-}
-
-async function jumpToTestGroupSimulator() {
-  botSubTab = "groups";
-  switchTab("models");
-  await loadModelsView();
-  const card = document.getElementById("live-sim-card");
-  if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
-  const txtEl = document.getElementById("live-sim-text");
-  if (txtEl) txtEl.focus();
-}
-
-async function runLiveTestGroupSimulate() {
-  const chatEl = document.getElementById("live-sim-chat");
-  const txtEl = document.getElementById("live-sim-text");
-  const btn = document.getElementById("btn-live-sim");
-  const chat_id = chatEl ? chatEl.value.trim() : "";
-  const text = txtEl ? txtEl.value.trim() : "";
-  if (!chat_id) { toast("请先选择测试群"); return; }
-  if (!text) { toast("请输入要模拟发送的消息内容"); return; }
-  const sender_role = document.getElementById("live-sim-role").value;
-  const sender_name = document.getElementById("live-sim-sender").value.trim() || "测试同事";
-  if (btn) { btn.disabled = true; btn.textContent = "发送中…"; }
-  try {
-    const res = await api("/api/simulate-test-group", {
-      method: "POST",
-      body: JSON.stringify({ chat_id, sender_role, sender_name, text }),
-    });
-    toast(`已发往「${res.chat_name}」，可直接在飞书群话题或私聊卡片审批`);
-    setTimeout(() => refreshActiveViews(), 600);
-  } catch (e) {
-    toast("模拟发送失败：" + e.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "发往测试群模拟"; }
-  }
-}
-
 async function loadModelsView() {
   const [cfg, cat, st] = await Promise.all([api("/api/config"), ensureModelCatalog(false), api("/api/status")]);
   configCache = cfg;
@@ -4620,36 +4973,76 @@ async function loadSystemView(forceRefresh = false) {
   renderOnlineMemeProviderStatus((cfg && cfg.memes) || {});
 }
 
+function togglePasswordEye(inputId, btn) {
+  const el = document.getElementById(inputId);
+  if (!el) return;
+  const show = el.type === "password";
+  el.type = show ? "text" : "password";
+  if (btn) {
+    btn.innerHTML = show
+      ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+      : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+  }
+}
+
+function onMemeProviderChange() {
+  const sel = document.getElementById("cfg-meme-provider");
+  const cur = (sel && sel.value) || "memecub";
+  ["memecub", "klipy", "ruseo", "apihz"].forEach(p => {
+    const el = document.getElementById("meme-pane-" + p);
+    if (el) el.style.display = p === cur ? "block" : "none";
+  });
+  updateMemeProviderBadge();
+}
+
+function updateMemeProviderBadge() {
+  const sel = document.getElementById("cfg-meme-provider");
+  const badge = document.getElementById("meme-provider-badge");
+  if (!sel || !badge) return;
+  const p = sel.value || "memecub";
+  if (p === "memecub") {
+    const hasTok = !!(document.getElementById("cfg-meme-memecub-token")?.value || "").trim();
+    badge.textContent = hasTok ? "已配 Token" : "免 Key 可用";
+    badge.className = "badge badge-green";
+  } else if (p === "klipy") {
+    const ok = !!(document.getElementById("cfg-meme-klipy-key")?.value || "").trim();
+    badge.textContent = ok ? "已配置" : "需填 API Key";
+    badge.className = "badge " + (ok ? "badge-green" : "badge-amber");
+  } else if (p === "ruseo") {
+    const ok = !!(document.getElementById("cfg-meme-ruseo-key")?.value || "").trim();
+    badge.textContent = ok ? "已配置" : "需填 API Key";
+    badge.className = "badge " + (ok ? "badge-green" : "badge-amber");
+  } else if (p === "apihz") {
+    const ok = !!(document.getElementById("cfg-meme-apihz-id")?.value || "").trim() && !!(document.getElementById("cfg-meme-apihz-key")?.value || "").trim();
+    badge.textContent = ok ? "已配置" : "需填 ID 与 Key";
+    badge.className = "badge " + (ok ? "badge-green" : "badge-amber");
+  }
+}
+
 function renderOnlineMemeProviderStatus(m) {
-  const setBadge = (id, configured, configuredText, emptyText) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = configured ? configuredText : emptyText;
-    el.className = "badge " + (configured ? "badge-green" : (emptyText === "免 Key 可用" ? "badge-green" : "badge-gray"));
-  };
-  setBadge("meme-st-memecub", !!m.has_memecub_token, "已配 Token", "免 Key 可用");
-  setBadge("meme-st-klipy", !!m.has_klipy_key, "已配置", "未配置");
-  setBadge("meme-st-ruseo", !!m.has_ruseo_key, "已配置", "未配置");
-  setBadge("meme-st-apihz", !!(m.apihz_id && m.has_apihz_key), "已配置", "未配置");
-  const idEl = document.getElementById("cfg-meme-apihz-id");
-  if (idEl) idEl.value = m.apihz_id || "";
+  const sel = document.getElementById("cfg-meme-provider");
+  if (sel) sel.value = m.online_provider || "memecub";
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ""; };
+  setVal("cfg-meme-memecub-token", m.memecub_token);
+  setVal("cfg-meme-klipy-key", m.klipy_api_key);
+  setVal("cfg-meme-ruseo-key", m.ruseo_api_key);
+  setVal("cfg-meme-apihz-id", m.apihz_id);
+  setVal("cfg-meme-apihz-key", m.apihz_key);
+  onMemeProviderChange();
 }
 
 async function saveOnlineMemeProviders() {
   flashSaveStatus("deps", "保存中…", "saving");
   try {
     const body = {
-      memecub_token: (document.getElementById("cfg-meme-memecub-token")?.value || "").trim() || undefined,
-      klipy_api_key: (document.getElementById("cfg-meme-klipy-key")?.value || "").trim() || undefined,
-      ruseo_api_key: (document.getElementById("cfg-meme-ruseo-key")?.value || "").trim() || undefined,
+      online_provider: (document.getElementById("cfg-meme-provider")?.value || "memecub").trim(),
+      memecub_token: (document.getElementById("cfg-meme-memecub-token")?.value || "").trim(),
+      klipy_api_key: (document.getElementById("cfg-meme-klipy-key")?.value || "").trim(),
+      ruseo_api_key: (document.getElementById("cfg-meme-ruseo-key")?.value || "").trim(),
       apihz_id: (document.getElementById("cfg-meme-apihz-id")?.value || "").trim(),
-      apihz_key: (document.getElementById("cfg-meme-apihz-key")?.value || "").trim() || undefined,
+      apihz_key: (document.getElementById("cfg-meme-apihz-key")?.value || "").trim(),
     };
     const res = await api("/api/config/memes", { method: "POST", body: JSON.stringify(body) });
-    ["cfg-meme-memecub-token", "cfg-meme-klipy-key", "cfg-meme-ruseo-key", "cfg-meme-apihz-key"].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.value = "";
-    });
     if (res && res.memes) {
       if (configCache) configCache.memes = res.memes;
       renderOnlineMemeProviderStatus(res.memes);
@@ -4689,8 +5082,9 @@ async function loadWorktreesView() {
 }
 
 async function loadSystemDeps(showToast) {
-  const diagBox = document.getElementById("sys-diag-grid");
-  if (!diagBox) return;
+  const engBox = document.getElementById("sys-diag-engines");
+  const extBox = document.getElementById("sys-diag-extras");
+  if (!engBox) return;
   try {
     const [res, cat] = await Promise.all([
       api("/api/deps/status"),
@@ -4704,7 +5098,7 @@ async function loadSystemDeps(showToast) {
       if (id === "antigravity" || id === "agy") return (cat.antigravity || []).length;
       return 0;
     };
-    diagBox.innerHTML = items.map(it => {
+    const renderDepCard = (it) => {
       let btnHtml = "";
       if (!it.installed) {
         if (it.can_one_click) {
@@ -4714,25 +5108,43 @@ async function loadSystemDeps(showToast) {
         }
       }
       const mCnt = it.installed ? modelCountFor(it.id) : 0;
-      const readyLabel = mCnt > 0 ? `已就绪 · ${mCnt} 个模型` : "已就绪";
-      const sub = it.installed
-        ? `${it.version || "已安装"}${it.path ? " · " + it.path : ""}`
-        : (it.install_hint || "未安装");
-      return `<div style="padding:12px 14px;border:1px solid var(--border-soft);border-radius:10px;background:var(--canvas-bg);display:flex;flex-direction:column;gap:6px">
+      const readyLabel = it.status_label || (mCnt > 0 ? `已就绪 · ${mCnt} 个模型` : "已就绪");
+      const badgeTone = it.installed
+        ? (it.status_tone === "amber" ? "badge-amber" : "badge-green")
+        : "badge-gray";
+      const dotTone = it.installed
+        ? (it.status_tone === "amber" ? "dot-warn" : "dot-ok")
+        : "dot-warn";
+      const verMatch = String(it.version || "").match(/v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.]+)?/);
+      const shortVer = verMatch ? verMatch[0] : (it.version || "");
+      const pathTip = it.path ? `路径：${it.path}` : "";
+      const tipText = it.installed ? (it.detail || "") : (it.install_hint || "");
+      const detailTip = tipText
+        ? `<span class="info-tip tip-left" data-tip="${esc(tipText)}">i</span>`
+        : "";
+      const subHtml = (!it.installed && !it.can_one_click && it.install_hint)
+        ? `<div style="font-size:11.5px;color:var(--ink-3)">${esc(it.install_hint)}</div>`
+        : "";
+      return `<div style="padding:12px 14px;border:1px solid var(--border-soft);border-radius:10px;background:var(--canvas-bg);display:flex;flex-direction:column;gap:6px" title="${esc(pathTip)}">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <div style="display:flex;align-items:center;gap:6px">
-            <span class="dot ${it.installed ? "dot-ok" : "dot-warn"}"></span>
+          <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap">
+            <span class="dot ${dotTone}"></span>
             <span style="font-size:13px;font-weight:600;color:var(--ink)">${esc(it.name)}</span>
+            ${detailTip}
+            ${it.installed && shortVer ? `<span style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono)">${esc(shortVer)}</span>` : ""}
           </div>
-          ${btnHtml || `<span class="badge ${it.installed ? "badge-green" : "badge-gray"}">${it.installed ? readyLabel : "未安装"}</span>`}
+          ${btnHtml || `<span class="badge ${badgeTone}">${it.installed ? readyLabel : "未安装"}</span>`}
         </div>
-        <div style="font-size:11.5px;color:${it.installed ? "var(--ink-2)" : "var(--ink-3)"};font-family:var(--font-mono);word-break:break-all">${esc(sub)}</div>
-        ${it.detail ? `<div style="font-size:11.5px;color:var(--ink-3)">${esc(it.detail)}</div>` : ""}
+        ${subHtml}
       </div>`;
-    }).join("");
+    };
+    const engines = items.filter(it => it.category === "engine");
+    const extras = items.filter(it => it.category !== "engine");
+    engBox.innerHTML = engines.map(renderDepCard).join("");
+    if (extBox) extBox.innerHTML = extras.map(renderDepCard).join("");
     if (showToast) toast("依赖状态已刷新");
   } catch (e) {
-    diagBox.innerHTML = `<div style="color:var(--danger);font-size:12px">检测失败：${esc(e.message)}</div>`;
+    engBox.innerHTML = `<div style="color:var(--danger);font-size:12px">检测失败：${esc(e.message)}</div>`;
   }
 }
 
@@ -5148,27 +5560,32 @@ function syncGroupsFromDOM() {
       social_bot_selector: dsBot,
     };
   });
-  if (bot.is_primary && configCache) configCache.groups = bot.groups;
 }
 
 function renderGroupsTable(groups) {
   const box = document.getElementById("groups-table");
-  if (!groups.length) { box.innerHTML = '<div class="empty">暂未单独配置群，所有群沿用右上角默认策略</div>'; return; }
+  const curBot = getCurrentBotObj();
+  const botLabel = curBot ? (curBot.name || curBot.bot_id) : "当前机器人";
+  if (!groups.length) {
+    box.innerHTML = `<div class="empty">「${esc(botLabel)}」暂未配置独立群聊策略，所有新群沿用右上角默认策略。可点击「同步飞书群」拉取该机器人已加入的群聊。</div>`;
+    return;
+  }
   box.innerHTML = `<table class="groups-table-el">
     <thead><tr>
       <th>群聊</th>
-      <th style="width:240px">监听方式</th>
-      <th style="width:128px;text-align:center">支持闲聊</th>
+      <th style="width:230px">监听方式</th>
+      <th style="width:108px;text-align:center">支持闲聊</th>
+      <th style="width:68px;text-align:center">操作</th>
     </tr></thead>
     <tbody id="groups-tbody">${groups.map((g, idx) => {
       const isNew = !g.chat_id;
       const { listen, casual } = roleToListenAndCasual(g.role);
-      const curBot = String(g.social_bot_selector || "").trim();
+      const curBotSel = String(g.social_bot_selector || "").trim();
       const toneCls = (listen === "ignore") ? "" : (casual ? "tone-lite" : "tone-work");
       const mono = groupMonogram(g.name, g.chat_id);
 
       return `
-      <tr class="g-main-row ${listen === 'ignore' ? 'is-muted' : ''}" data-idx="${idx}" data-social-bot="${esc(curBot)}">
+      <tr class="g-main-row ${listen === 'ignore' ? 'is-muted' : ''}" data-idx="${idx}" data-social-bot="${esc(curBotSel)}">
         <td>
           ${isNew
             ? `<input type="text" class="g-name" value="${esc(g.name)}" placeholder="群名称" style="margin-bottom:5px">
@@ -5200,8 +5617,20 @@ function renderGroupsTable(groups) {
             <span class="slider"></span>
           </label>
         </td>
+        <td style="text-align:center">
+          ${isNew ? '' : `<button type="button" class="btn" style="padding:4px 9px;font-size:11.5px" onclick="removeSavedGroupRow(${idx})">移除</button>`}
+        </td>
       </tr>`;
     }).join("")}</tbody></table>`;
+}
+
+async function removeSavedGroupRow(idx) {
+  const bot = getCurrentBotObj();
+  if (!bot) return;
+  syncGroupsFromDOM();
+  if (Array.isArray(bot.groups)) bot.groups.splice(idx, 1);
+  renderGroupsTable(bot.groups || []);
+  await autoSaveGroups(false);
 }
 
 function addGroupRow() {
@@ -5251,13 +5680,17 @@ async function autoSaveModels() {
     const casualFast = casualAgent === "antigravity" ? false : !!((document.getElementById("cfg-chat-fast") || {}).checked);
     const useLlmRouter = true;
 
+    const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
     const updatedBot = Object.assign({}, bot, {
       name: (document.getElementById("cfg-bot-name").value || "").trim() || bot.name,
       workspace_root: (document.getElementById("cfg-bot-workspace").value || "").trim() || bot.workspace_root,
       runtime_mode: "direct",
       bot_app_id: (document.getElementById("cfg-bot-appid").value || "").trim(),
       bot_app_secret: ((document.getElementById("cfg-bot-secret") || {}).value || "").trim() || undefined,
-      bot_open_id: (document.getElementById("cfg-bot-openid").value || "").trim(),
+      bot_open_id: isDT ? (bot.bot_open_id || "") : (document.getElementById("cfg-bot-openid").value || "").trim(),
+      owner_open_id: isDT ? ((document.getElementById("cfg-bot-owner-uid") || {}).value || "").trim() : bot.owner_open_id,
+      card_template_id: isDT ? ((document.getElementById("cfg-bot-card-tpl") || {}).value || "").trim() : (bot.card_template_id || ""),
+      robot_code: isDT ? ((document.getElementById("cfg-bot-appid").value || "").trim() || bot.robot_code) : (bot.robot_code || ""),
       lark_profile: ((document.getElementById("cfg-bot-lark-profile") || {}).value || "").trim(),
       consult_project: (document.getElementById("cfg-bot-consult-dir").value || "").trim() || bot.consult_project,
       work_exec_project: (document.getElementById("cfg-bot-work-dir").value || "").trim() || bot.work_exec_project,
@@ -5282,36 +5715,13 @@ async function autoSaveModels() {
       casual_fast: casualFast,
     });
 
-    const reqs = [
-      api("/api/bots/save", { method: "POST", body: JSON.stringify({ bot: updatedBot }) }),
-    ];
-    if (bot.is_primary) {
-      reqs.push(
-        api("/api/config/router", {
-          method: "POST",
-          body: JSON.stringify({
-            agent: routerAgent,
-            model: routerModel,
-            effort: routerEffort,
-            fast: routerFast,
-            use_llm_classifier: useLlmRouter,
-          }),
-        })
-      );
+    const saveRes = await api("/api/bots/save", { method: "POST", body: JSON.stringify({ bot: updatedBot }) });
+    if (configCache && saveRes && Array.isArray(saveRes.bots)) {
+      configCache.bots = saveRes.bots;
     }
-    const [saveRes] = await Promise.all(reqs);
-    if (configCache) {
-      if (saveRes && Array.isArray(saveRes.bots)) configCache.bots = saveRes.bots;
-      if (bot.is_primary) {
-        configCache.use_llm_classifier = useLlmRouter;
-        configCache.runtime_mode = updatedBot.runtime_mode;
-        configCache.enable_read = updatedBot.enable_read;
-        configCache.enable_write = updatedBot.enable_write;
-        configCache.casual_enabled = updatedBot.enable_casual;
-      }
-    }
+    const latestBot = getCurrentBotObj() || updatedBot;
     renderBotSwitcher();
-    renderBotProfileReadonly(updatedBot);
+    renderBotProfileReadonly(latestBot);
     updateCapabilityVisualState();
     loadStatus();
     flashSaveStatus("models", "✓ 已自动生效");
@@ -5323,16 +5733,27 @@ async function autoSaveModels() {
 
 async function syncFeishuGroups() {
   const bot = getCurrentBotObj();
+  if (!bot) return;
   const btn = document.getElementById("btn-sync-groups");
   if (btn) { btn.disabled = true; btn.textContent = "同步中..."; }
   try {
     const res = await api("/api/groups/sync", {
       method: "POST",
-      body: JSON.stringify({ bot_id: bot ? bot.bot_id : "" }),
+      body: JSON.stringify({ bot_id: bot.bot_id }),
     });
-    const n = (res.added || []).length;
-    toast(n > 0 ? `已为「${bot ? bot.name : "机器人"}」同步新群 ${n} 个` : "已是最新，没有新加入的群");
-    await loadModelsView();
+    if (configCache && Array.isArray(res.bots)) {
+      configCache.bots = res.bots;
+    }
+    const addedN = (res.added || []).length;
+    const removedN = Number(res.removed || 0);
+    const totalN = Number(res.total || (res.groups || []).length);
+    const botLabel = bot.name || bot.bot_id;
+    if (addedN > 0 || removedN > 0) {
+      toast(`已为「${botLabel}」同步飞书群：共 ${totalN} 个（新增 ${addedN} 个${removedN > 0 ? `，移出 ${removedN} 个` : ""}）`);
+    } else {
+      toast(`「${botLabel}」群列表已是最新（共 ${totalN} 个群）`);
+    }
+    applyBotGroupsFromObj(getCurrentBotObj());
   } catch (e) {
     toast("同步失败：" + e.message);
   } finally {
@@ -5385,40 +5806,12 @@ async function autoSaveGroups(reloadAfter = false) {
     });
     bot.default_group_role = defRole;
     if (configCache && res && Array.isArray(res.bots)) configCache.bots = res.bots;
-    if (bot.is_primary && configCache) {
-      configCache.default_group_role = defRole;
-      configCache.groups = groups;
-    }
     flashSaveStatus("groups", "✓ 已生效");
     if (reloadAfter) await loadModelsView();
   } catch (e) {
     flashSaveStatus("groups", "保存失败", "err");
     toast("保存失败：" + e.message);
     await loadModelsView();
-  }
-}
-
-async function runSimulate() {
-  const text = document.getElementById("sim-text").value.trim();
-  if (!text) return;
-  const sender_role = document.getElementById("sim-role").value;
-  const chat_id = document.getElementById("sim-chat").value.trim() || "oc_sim_work";
-  try {
-    const res = await api("/api/simulate", {
-      method: "POST",
-      body: JSON.stringify({
-        sender_role,
-        chat_id,
-        chat_type: sender_role === "owner" ? "p2p" : "group",
-        chat_name: sender_role === "owner" ? "私聊·模拟" : "模拟工作群",
-        text,
-      }),
-    });
-    document.getElementById("sim-text").value = "";
-    toast("模拟完成：" + (res.status || "已处理"));
-    switchTab("messages");
-  } catch (e) {
-    toast("模拟未执行：" + e.message);
   }
 }
 
@@ -5461,11 +5854,11 @@ function fmtCronCountdown(ts) {
 
 function cronStatusBadge(st) {
   if (st === "running") return '<span class="badge badge-blue">运行中…</span>';
-  if (st === "ok") return '<span class="badge badge-green">成功</span>';
+  if (st === "ok" || st === "succeeded") return '<span class="badge badge-green">成功</span>';
   if (st === "partial_error") return '<span class="badge badge-amber">部分投递失败</span>';
   if (st === "cancelled") return '<span class="badge badge-gray">已取消</span>';
   if (st === "interrupted") return '<span class="badge badge-amber">服务重启中断</span>';
-  if (st === "error") return '<span class="badge badge-rose">失败</span>';
+  if (st === "error" || st === "failed") return '<span class="badge badge-rose">失败</span>';
   return '<span class="badge badge-gray">未运行</span>';
 }
 
@@ -5484,7 +5877,9 @@ function getCronSelectedBotObj() {
 }
 
 function fmtAgentShort(ag) {
-  return (ag === "antigravity" || ag === "agy") ? "AGY" : "Codex";
+  if (ag === "antigravity" || ag === "agy") return "AGY";
+  if (ag === "claude") return "Claude";
+  return "Codex";
 }
 
 function renderCronBotSummary() {
@@ -5546,12 +5941,39 @@ function refreshCronGroupPickerForSelectedBot() {
   const grpPicker = document.getElementById("cron-ed-group-picker");
   if (!grpPicker) return;
   const bot = getCronSelectedBotObj();
-  const groups = (bot && Array.isArray(bot.groups))
-    ? bot.groups
-    : ((configCache && Array.isArray(configCache.groups)) ? configCache.groups : []);
-  grpPicker.innerHTML = '<option value="">从已同步群聊选择…</option>' + groups.map(g =>
+  const botName = bot ? (bot.name || bot.bot_id) : "当前机器人";
+  const groups = (bot && Array.isArray(bot.groups)) ? bot.groups : [];
+  if (!groups.length) {
+    grpPicker.innerHTML = `<option value="">「${esc(botName)}」暂无已同步群聊，点右侧「同步飞书群」或在下方手填</option>`;
+    return;
+  }
+  grpPicker.innerHTML = `<option value="">从「${esc(botName)}」已同步群聊选择…</option>` + groups.map(g =>
     `<option value="${esc(g.chat_id)}" data-name="${esc(g.name || g.chat_id)}">${esc(g.name || g.chat_id)} (${esc(g.chat_id.slice(-8))})</option>`
   ).join("");
+}
+
+async function syncCronBotGroups() {
+  const bot = getCronSelectedBotObj();
+  if (!bot) { toast("请先选择绑定机器人"); return; }
+  const btn = document.getElementById("btn-cron-sync-groups");
+  if (btn) { btn.disabled = true; btn.textContent = "同步中…"; }
+  try {
+    const res = await api("/api/groups/sync", {
+      method: "POST",
+      body: JSON.stringify({ bot_id: bot.bot_id }),
+    });
+    if (configCache && Array.isArray(res.bots)) {
+      configCache.bots = res.bots;
+    }
+    refreshCronGroupPickerForSelectedBot();
+    const addedN = (res.added || []).length;
+    const totalN = Number(res.total || (res.groups || []).length);
+    toast(`已为「${bot.name || bot.bot_id}」同步飞书群：共 ${totalN} 个${addedN > 0 ? `（新增 ${addedN} 个）` : ""}`);
+  } catch (e) {
+    toast("同步飞书群失败：" + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "同步飞书群"; }
+  }
 }
 
 function onCronBotChanged() {
@@ -5589,7 +6011,9 @@ function populateCronOverrideModelSelect(preferredModel = null) {
   const effectiveAgent = agOverride || (bot ? (curAccess === "write" ? bot.write_agent : bot.read_agent) : "codex") || "codex";
 
   const models = modelCatalogCache
-    ? (effectiveAgent === "antigravity" ? (modelCatalogCache.antigravity || []) : (modelCatalogCache.codex || []))
+    ? (effectiveAgent === "antigravity"
+        ? (modelCatalogCache.antigravity || [])
+        : (effectiveAgent === "claude" ? (modelCatalogCache.claude || []) : (modelCatalogCache.codex || [])))
     : [];
   const opts = [`<option value="">跟随所绑 Bot 默认模型</option>`];
   models.forEach(m => {
@@ -5647,7 +6071,7 @@ async function ensureCronConfigLoaded() {
   if (filterSel) {
     const curVal = filterSel.value;
     filterSel.innerHTML = '<option value="">全部机器人</option>' + bots.map(b =>
-      `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)} (${esc(b.bot_id)})</option>`
+      `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)}</option>`
     ).join("");
     filterSel.value = curVal;
   }
@@ -5655,17 +6079,11 @@ async function ensureCronConfigLoaded() {
   if (botSel) {
     const curVal = botSel.value;
     botSel.innerHTML = bots.map(b =>
-      `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)} (${esc(b.bot_id)})${b.is_primary ? " · 主 Bot" : ""}</option>`
+      `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)}</option>`
     ).join("");
     if (curVal) botSel.value = curVal;
   }
-  const grpPicker = document.getElementById("cron-ed-group-picker");
-  if (grpPicker) {
-    const groups = Array.isArray(configCache.groups) ? configCache.groups : [];
-    grpPicker.innerHTML = '<option value="">从已同步群聊添加…</option>' + groups.map(g =>
-      `<option value="${esc(g.chat_id)}" data-name="${esc(g.name || g.chat_id)}">${esc(g.name || g.chat_id)} (${esc(g.chat_id.slice(-8))})</option>`
-    ).join("");
-  }
+  refreshCronGroupPickerForSelectedBot();
 }
 
 async function loadCrons() {
@@ -5696,10 +6114,23 @@ function renderCronJobsList(jobs) {
     return;
   }
   box.innerHTML = jobs.map(j => {
-    const targets = Array.isArray(j.delivery_targets) ? j.delivery_targets : [];
-    const delivText = j.delivery_mode === "none"
+  const targets = Array.isArray(j.delivery_targets) ? j.delivery_targets : [];
+    const validTargets = targets.filter(t => {
+      const k = t.kind || t.type || "";
+      if (k === "owner_dm") return true;
+      if (k === "chat" || k === "group") return !!(t.chat_id);
+      if (k === "user") return !!(t.open_id);
+      return false;
+    });
+    const delivText = (j.delivery_mode === "none" || j.delivery_mode === "record_only")
       ? "仅记录不发送"
-      : (targets.length ? targets.map(t => t.kind === "owner_dm" ? "私聊主人" : ((t.label || t.chat_id || t.open_id) + (t.send_as === "user" ? "（本人发）" : ""))).join(" + ") : "未配推送目标");
+      : (validTargets.length ? validTargets.map(t => {
+          const k = t.kind || t.type;
+          if (k === "owner_dm") return "私聊主人";
+          const lbl = t.label || t.chat_name || t.chat_id || t.open_id || "未知目标";
+          const asUser = (t.send_as === "user" || t.sender_mode === "personal");
+          return lbl + (asUser ? "（本人发）" : "");
+        }).join(" + ") : "未配推送目标");
     const overrideBadge = (j.agent_override || j.model_override || j.fast_override === 1)
       ? `<span class="badge badge-gray">${esc(j.agent_override ? fmtAgentShort(j.agent_override) : "自定义")}${j.model_override ? " · " + esc(j.model_override) : ""}${j.fast_override === 1 ? " · ⚡Fast" : ""}</span>`
       : '';
@@ -5712,7 +6143,7 @@ function renderCronJobsList(jobs) {
       <div class="item-main">
         <div class="item-head">
           <span style="font-size:14.5px;font-weight:600;color:var(--ink)">${esc(j.name)}</span>
-          <span class="badge badge-blue">🤖 ${esc(j.bot_name || j.bot_id)}</span>
+          ${renderBotBadge(j.bot_name || j.bot_id, j.bot_id)}
           ${accessBadge}
           ${overrideBadge}
           ${cronStatusBadge(isRunning ? "running" : j.last_status)}
@@ -5763,7 +6194,7 @@ function renderCronRunsList(runs) {
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <code style="font-size:11.5px;color:var(--ink-3)">${esc(r.run_id)}</code>
           <span style="font-size:13px;font-weight:600;color:var(--ink)">${esc(r.job_name || r.job_id)}</span>
-          <span class="badge badge-blue">🤖 ${esc(r.bot_id)}</span>
+          ${renderBotBadge(r.bot_id, r.bot_id)}
           ${cronStatusBadge(r.status)}
           <span class="badge badge-gray">${esc(triggerKindLabel(r.trigger_kind))}</span>
           <span style="font-size:12px;color:var(--ink-3)">${esc(fmtAgentShort(r.engine))}${r.model ? " · " + esc(r.model) : ""}</span>
@@ -5821,6 +6252,38 @@ function toggleCronChatAdder(forceShow) {
   if (next) toggleCronUserAdder(false);
 }
 
+let cronUserSearchTimer = null;
+
+function debouncedSearchCronUsers() {
+  clearTimeout(cronUserSearchTimer);
+  cronUserSearchTimer = setTimeout(searchCronUsersNow, 300);
+}
+
+async function searchCronUsersNow() {
+  const sel = document.getElementById("cron-ed-user-picker");
+  const q = ((document.getElementById("cron-ed-user-search") || {}).value || "").trim();
+  if (sel) sel.innerHTML = `<option value="">${q ? "正在搜索飞书联系人…" : "正在加载联系人…"}</option>`;
+  try {
+    const qs = new URLSearchParams({ chat_type: "p2p" });
+    if (q) qs.set("q", q);
+    const res = await api("/api/personal/candidates?" + qs.toString());
+    const list = Array.isArray(res.items) ? res.items.filter(x => x.target_open_id) : [];
+    if (sel) {
+      if (!list.length) {
+        sel.innerHTML = `<option value="">${q ? "未搜到匹配联系人，可在下方手填 open_id" : "暂无最近联系人，请在上方输入姓名搜索或下方手填 open_id"}</option>`;
+      } else {
+        sel.innerHTML = '<option value="">选择一位联系人…</option>' + list.map(u =>
+          `<option value="${esc(u.target_open_id)}" data-name="${esc(u.name || u.target_open_id)}">${esc(u.name || u.target_open_id)} (${esc(u.target_open_id.slice(-8))})</option>`
+        ).join("");
+        if (q && list.length === 1) sel.value = list[0].target_open_id;
+      }
+    }
+    cronUserPickerLoaded = true;
+  } catch (e) {
+    if (sel) sel.innerHTML = '<option value="">拉取失败（需先授权个人飞书），可在下方手填 open_id</option>';
+  }
+}
+
 async function toggleCronUserAdder(forceShow) {
   const box = document.getElementById("cron-ed-user-adder");
   const btn = document.getElementById("btn-toggle-cron-user-adder");
@@ -5831,20 +6294,7 @@ async function toggleCronUserAdder(forceShow) {
   if (next) {
     toggleCronChatAdder(false);
     if (!cronUserPickerLoaded) {
-      const sel = document.getElementById("cron-ed-user-picker");
-      if (sel) sel.innerHTML = '<option value="">正在从飞书拉取联系人…</option>';
-      try {
-        const res = await api("/api/personal/candidates?chat_type=p2p");
-        const list = Array.isArray(res.items) ? res.items.filter(x => x.target_open_id) : [];
-        if (sel) {
-          sel.innerHTML = '<option value="">从飞书最近联系人选择…</option>' + list.map(u =>
-            `<option value="${esc(u.target_open_id)}" data-name="${esc(u.name || u.target_open_id)}">${esc(u.name || u.target_open_id)} (${esc(u.target_open_id.slice(-8))})</option>`
-          ).join("");
-        }
-        cronUserPickerLoaded = true;
-      } catch (e) {
-        if (sel) sel.innerHTML = '<option value="">拉取失败，请在下方手填 open_id</option>';
-      }
+      await searchCronUsersNow();
     }
   }
 }
@@ -5979,9 +6429,9 @@ async function previewCronNow() {
   if (!expr) { box.style.color = "var(--ink-3)"; box.textContent = "请填写 Cron 表达式"; return; }
   try {
     const res = await api("/api/crons/preview?cron_expr=" + encodeURIComponent(expr) + "&timezone=" + encodeURIComponent(tz));
-    const list = Array.isArray(res.formatted) ? res.formatted : [];
+    const list = Array.isArray(res.formatted) ? res.formatted : (Array.isArray(res.next_runs) ? res.next_runs : []);
     box.style.color = "var(--ink-2)";
-    box.innerHTML = "未来触发：<b>" + list.slice(0, 3).map(esc).join("</b> · <b>") + "</b>";
+    box.innerHTML = list.length ? ("未来触发：<b>" + list.slice(0, 3).map(esc).join("</b> · <b>") + "</b>") : "表达式有效";
   } catch (e) {
     box.style.color = "var(--rose-ink)";
     box.textContent = "表达式无效：" + e.message;
@@ -5996,7 +6446,11 @@ async function openCronEditor(job) {
   document.getElementById("cron-editor-title").textContent = isEdit ? ("编辑 · " + job.name) : "新建定时任务";
   document.getElementById("cron-ed-id").value = isEdit ? (job.job_id || "") : "";
   document.getElementById("cron-ed-name").value = isEdit ? (job.name || "") : "";
-  document.getElementById("cron-ed-bot").value = isEdit ? (job.bot_id || "xiaoche") : ((configCache && configCache.bot_id) || "xiaoche");
+  const defaultBotId = ((document.getElementById("cron-filter-bot") || {}).value)
+    || selectedBotId
+    || (configCache && Array.isArray(configCache.bots) && configCache.bots[0] && configCache.bots[0].bot_id)
+    || "";
+  document.getElementById("cron-ed-bot").value = isEdit ? (job.bot_id || defaultBotId) : defaultBotId;
   document.getElementById("cron-ed-access").value = isEdit ? (job.access || "read") : "read";
   document.getElementById("cron-ed-expr").value = isEdit ? (job.cron_expr || "0 10 * * *") : "0 10 * * *";
   document.getElementById("cron-ed-tz").value = isEdit ? (job.timezone || "Asia/Shanghai") : "Asia/Shanghai";
@@ -6178,11 +6632,41 @@ function personalDraftStatusBadge(st) {
   return `<span class="badge badge-gray">${esc(st || "-")}</span>`;
 }
 
+let personalPlatform = "feishu";
+
+function switchPersonalPlatform(plat) {
+  personalPlatform = (plat === "dingtalk") ? "dingtalk" : "feishu";
+  document.querySelectorAll("#pc-platform-tabs .bot-filter-tab").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-pc-plat") === personalPlatform);
+  });
+  pcPickerCandidates = { p2p: null, group: null };
+  const fsQR = document.getElementById("pc-oauth-qr-box");
+  const dtQR = document.getElementById("pc-dt-qr-box");
+  if (fsQR) fsQR.style.display = "none";
+  if (dtQR) dtQR.style.display = "none";
+  loadPersonalView();
+}
+
 async function loadPersonalView() {
   await ensureBotsLoaded();
-  const res = await api("/api/personal/state");
+  const plat = personalPlatform || "feishu";
+  const isDT = plat === "dingtalk";
+  document.querySelectorAll("#pc-platform-tabs .bot-filter-tab").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-pc-plat") === plat);
+  });
+  const titleEl = document.getElementById("pc-card-title");
+  if (titleEl) titleEl.textContent = isDT ? "钉钉个人消息托管" : "飞书个人消息托管";
+
+  const res = await api("/api/personal/state?platform=" + encodeURIComponent(plat));
   personalStateCache = res;
   const cfg = res.config || {};
+  const fsCfg = res.feishu_config || {};
+  const dtCfg = res.dingtalk_config || {};
+  const dotFs = document.getElementById("pc-tab-dot-feishu");
+  const dotDt = document.getElementById("pc-tab-dot-dingtalk");
+  if (dotFs) dotFs.className = "dot " + (fsCfg.enabled ? "dot-ok" : "");
+  if (dotDt) dotDt.className = "dot " + (dtCfg.enabled ? "dot-ok" : "");
+
   const bots = (configCache && Array.isArray(configCache.bots))
     ? configCache.bots.filter(b => (b.bot_app_id || "").trim() !== "")
     : [];
@@ -6191,13 +6675,13 @@ async function loadPersonalView() {
   if (botSel) {
     if (bots.length) {
       botSel.innerHTML = bots.map(b =>
-        `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)} (${esc(b.bot_id)})</option>`
+        `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)}（${platformLabel(b.platform)}）</option>`
       ).join("");
       botSel.value = cfg.default_bot_id && bots.some(b => b.bot_id === cfg.default_bot_id)
         ? cfg.default_bot_id
         : bots[0].bot_id;
     } else {
-      botSel.innerHTML = `<option value="">未绑定机器人（请先添加飞书 Bot）</option>`;
+      botSel.innerHTML = `<option value="">未绑定机器人（请先添加机器人）</option>`;
       botSel.value = "";
     }
   }
@@ -6211,6 +6695,91 @@ async function loadPersonalView() {
   const lpEl = document.getElementById("pc-last-poll-txt");
   if (lpEl) {
     lpEl.textContent = cfg.last_poll_at ? ("上次同步 " + fmtTime(cfg.last_poll_at)) : "";
+  }
+  const accEl = document.getElementById("pc-account-strip");
+  if (accEl) {
+    if (isDT) {
+      accEl.style.display = "none";
+    } else {
+      const acc = res.account || {};
+      accEl.style.display = "flex";
+      if (acc.logged_in) {
+        const brandLabel = acc.brand === "lark" ? "Lark 国际" : "飞书中国";
+        const expStr = acc.refresh_expires_at ? acc.refresh_expires_at.slice(0, 16).replace("T", " ") : "";
+        const avatarHtml = acc.avatar_url
+          ? `<img src="${esc(acc.avatar_url)}" alt="" style="width:28px;height:28px;border-radius:50%;object-fit:cover;border:1px solid var(--border)">`
+          : `<span class="dot dot-ok"></span>`;
+        accEl.style.background = "var(--canvas-bg)";
+        accEl.style.borderColor = "var(--border-soft)";
+        accEl.innerHTML = `
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
+            ${avatarHtml}
+            <span style="font-weight:600;color:var(--ink)">${esc(acc.user_name || "已登录个人账号")}</span>
+            ${(acc.en_name && acc.en_name !== acc.user_name) ? `<span style="color:var(--ink-3)">(${esc(acc.en_name)})</span>` : ""}
+            ${acc.open_id ? `<code style="font-size:11.5px;color:var(--ink-2);user-select:all">${esc(acc.open_id)}</code>` : ""}
+            ${acc.email ? `<span style="font-size:12px;color:var(--ink-3)">${esc(acc.email)}</span>` : ""}
+            <span class="badge badge-gray">${esc(brandLabel)}</span>
+            ${acc.app_id ? `<code style="font-size:11px;color:var(--ink-3)">${esc(acc.app_id)}</code>` : ""}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono)">${expStr ? ("有效至 " + esc(expStr)) : "已授权"}</span>
+            <button type="button" class="btn" style="height:26px;font-size:11.5px;padding:0 10px" onclick="startPersonalOAuthLogin()">重新授权</button>
+            <button type="button" class="btn btn-danger" style="height:26px;font-size:11.5px;padding:0 10px" onclick="logoutPersonalOAuth()">退出登录</button>
+          </div>`;
+      } else {
+        accEl.style.background = "var(--amber-soft)";
+        accEl.style.borderColor = "#fde68a";
+        accEl.innerHTML = `
+          <div style="display:flex;align-items:center;gap:8px;color:var(--amber-ink)">
+            <span class="dot dot-warn"></span>
+            <span>尚未登录个人飞书账号，扫码授权后即可启用飞书个人消息托管</span>
+          </div>
+          <button type="button" class="btn btn-primary" style="height:28px;font-size:12px;padding:0 12px" onclick="startPersonalOAuthLogin()">扫码登录个人飞书</button>`;
+      }
+    }
+  }
+  const dtAccEl = document.getElementById("pc-dingtalk-account-strip");
+  if (dtAccEl) {
+    if (!isDT) {
+      dtAccEl.style.display = "none";
+    } else {
+      const dt = res.dingtalk_account || {};
+      dtAccEl.style.display = "flex";
+      if (!dt.installed) {
+        dtAccEl.style.background = "var(--amber-soft)";
+        dtAccEl.style.borderColor = "#fde68a";
+        dtAccEl.innerHTML = `
+          <div style="display:flex;align-items:center;gap:8px;color:var(--amber-ink)">
+            <span class="dot dot-warn"></span>
+            <span>个人钉钉托管需先安装钉钉官方 CLI</span>
+          </div>
+          <button type="button" class="btn btn-primary" style="height:28px;font-size:12px;padding:0 12px" onclick="installDwsFromPersonal(this)">一键安装</button>`;
+      } else if (dt.logged_in) {
+        dtAccEl.style.background = "var(--canvas-bg)";
+        dtAccEl.style.borderColor = "var(--border-soft)";
+        dtAccEl.innerHTML = `
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
+            <span class="dot dot-ok"></span>
+            <span style="font-weight:600;color:var(--ink)">${esc(dt.user_name || "已登录个人钉钉")}</span>
+            ${dt.org_name ? `<span class="badge badge-gray">${esc(dt.org_name)}</span>` : ""}
+            ${dt.user_id ? `<code style="font-size:11.5px;color:var(--ink-2);user-select:all">${esc(dt.user_id)}</code>` : ""}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" style="height:26px;font-size:11.5px;padding:0 10px" onclick="syncDingTalkPersonalChats(this)">同步钉钉会话</button>
+            <button type="button" class="btn" style="height:26px;font-size:11.5px;padding:0 10px" onclick="startDingTalkPersonalLogin()">重新授权</button>
+            <button type="button" class="btn btn-danger" style="height:26px;font-size:11.5px;padding:0 10px" onclick="logoutDingTalkPersonal()">退出登录</button>
+          </div>`;
+      } else {
+        dtAccEl.style.background = "var(--amber-soft)";
+        dtAccEl.style.borderColor = "#fde68a";
+        dtAccEl.innerHTML = `
+          <div style="display:flex;align-items:center;gap:8px;color:var(--amber-ink)">
+            <span class="dot dot-warn"></span>
+            <span>钉钉 CLI 已就绪${dt.version ? `（${esc(dt.version)}）` : ""}，扫码授权后即可启用钉钉个人消息托管</span>
+          </div>
+          <button type="button" class="btn btn-primary" style="height:28px;font-size:12px;padding:0 12px" onclick="startDingTalkPersonalLogin()">扫码登录个人钉钉</button>`;
+      }
+    }
   }
   const intEl = document.getElementById("pc-interval");
   if (intEl) {
@@ -6458,10 +7027,10 @@ async function fetchPersonalPickerCandidates(force) {
     renderPersonalPickerList();
     return;
   }
-  if (listEl) listEl.innerHTML = '<div class="empty" style="padding:30px 16px">正在从飞书拉取列表…</div>';
+  if (listEl) listEl.innerHTML = `<div class="empty" style="padding:30px 16px">正在从${personalPlatform === "dingtalk" ? "钉钉" : "飞书"}拉取列表…</div>`;
   if (btn) { btn.disabled = true; btn.textContent = "拉取中…"; }
   try {
-    const res = await api("/api/personal/candidates?chat_type=" + encodeURIComponent(pcPickerChatType));
+    const res = await api("/api/personal/candidates?platform=" + encodeURIComponent(personalPlatform || "feishu") + "&chat_type=" + encodeURIComponent(pcPickerChatType));
     pcPickerCandidates[pcPickerChatType] = Array.isArray(res.items) ? res.items : [];
     renderPersonalPickerList();
   } catch (e) {
@@ -6569,7 +7138,7 @@ async function autoSavePersonalConfig() {
   try {
     const body = {
       enabled: !!(document.getElementById("pc-enabled") && document.getElementById("pc-enabled").checked),
-      default_bot_id: (document.getElementById("pc-default-bot") || {}).value || "xiaoche",
+      default_bot_id: (document.getElementById("pc-default-bot") || {}).value || "",
       poll_interval_seconds: Number((document.getElementById("pc-interval") || {}).value || 30),
       dm_enabled: !!(document.getElementById("pc-dm-on") && document.getElementById("pc-dm-on").checked),
       group_at_enabled: !!(document.getElementById("pc-group-on") && document.getElementById("pc-group-on").checked),
@@ -6580,7 +7149,7 @@ async function autoSavePersonalConfig() {
       default_group_mode: (document.getElementById("pc-def-group-mode") || {}).value || "ignore",
       group_allow_casual: !!(document.getElementById("pc-def-group-casual") && document.getElementById("pc-def-group-casual").checked),
     };
-    await api("/api/personal/config", { method: "POST", body: JSON.stringify(body) });
+    await api("/api/personal/config?platform=" + encodeURIComponent(personalPlatform || "feishu"), { method: "POST", body: JSON.stringify(body) });
     flashSaveStatus("personal", "✓ 已生效");
     await loadPersonalView();
   } catch (e) {
@@ -6594,8 +7163,9 @@ async function syncPersonalChats(chatType) {
   const prev = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "同步中…"; }
   try {
-    const res = await api("/api/personal/sync-chats", { method: "POST", body: JSON.stringify({ chat_type: chatType }) });
-    toast(`已同步 ${res.fetched || 0} 个${chatType === "group" ? "群聊" : "私聊"}（新增 ${res.added || 0}）`);
+    const plat = personalPlatform || "feishu";
+    const res = await api("/api/personal/sync-chats?platform=" + encodeURIComponent(plat), { method: "POST", body: JSON.stringify({ chat_type: chatType }) });
+    toast(`已同步 ${res.count ?? res.fetched ?? 0} 个${plat === "dingtalk" ? "钉钉" : "飞书"}会话`);
     await loadPersonalView();
   } catch (e) {
     toast("同步失败：" + e.message);
@@ -6639,13 +7209,170 @@ async function savePersonalRuleRow(chatId, chatType) {
   }
 }
 
+async function startPersonalOAuthLogin() {
+  const box = document.getElementById("pc-oauth-qr-box");
+  if (!box) return;
+  box.style.display = "block";
+  box.innerHTML = '<div style="font-size:12.5px;color:var(--ink-2)">正在向飞书申请个人扫码授权二维码…</div>';
+  try {
+    const res = await api("/api/personal/oauth/start", { method: "POST", body: "{}" });
+    const sess = res && res.session;
+    if (!res || !res.ok || !sess || !sess.id) {
+      box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">${esc((res && res.error) || "发起授权失败")}</div>`;
+      return;
+    }
+    box.innerHTML = `
+      ${sess.qr_png_data_uri ? `<img src="${sess.qr_png_data_uri}" alt="飞书扫码登录" style="width:176px;height:176px;border-radius:10px;border:1px solid var(--border);background:#fff;padding:6px">` : ""}
+      <div style="font-size:13px;font-weight:600;color:var(--ink);margin-top:8px">请用飞书 App 扫码确认授权登录个人账号</div>
+      <div style="font-size:12px;color:var(--ink-3);margin-top:4px">
+        <a href="${esc(sess.verify_url)}" target="_blank" rel="noreferrer" style="color:var(--sky-ink)">或在浏览器中直接打开授权 ↗</a>
+        · <a href="#" onclick="document.getElementById('pc-oauth-qr-box').style.display='none';return false;" style="color:var(--ink-3)">取消</a>
+      </div>`;
+    const poll = async () => {
+      if (box.style.display === "none") return;
+      try {
+        const stRes = await api("/api/personal/oauth/status?id=" + encodeURIComponent(sess.id));
+        const st = stRes && stRes.session;
+        if (!st) return;
+        if (st.status === "succeeded") {
+          box.style.display = "none";
+          toast("个人飞书授权登录成功！");
+          await loadPersonalView();
+          loadStatus();
+          return;
+        }
+        if (st.status === "failed") {
+          box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">授权失败：${esc(st.error || "已取消或超时")}</div>`;
+          return;
+        }
+      } catch (_) {}
+      setTimeout(poll, 2500);
+    };
+    setTimeout(poll, 2500);
+  } catch (e) {
+    box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">发起授权失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function logoutPersonalOAuth() {
+  if (!confirm("确认退出个人飞书账号授权并关闭个人消息托管吗？")) return;
+  try {
+    await api("/api/personal/oauth/logout", { method: "POST", body: "{}" });
+    toast("已退出个人飞书授权");
+    await loadPersonalView();
+    loadStatus();
+  } catch (e) {
+    toast("退出失败：" + e.message);
+  }
+}
+
+async function installDwsFromPersonal(btn) {
+  const prev = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "安装中…"; }
+  try {
+    const res = await api("/api/deps/install", { method: "POST", body: JSON.stringify({ id: "dws" }) });
+    if (res && res.ok) {
+      toast("钉钉官方 CLI (dws) 安装成功！");
+      await loadPersonalView();
+    } else {
+      toast("安装失败：" + ((res && res.error) || "未知错误"));
+    }
+  } catch (e) {
+    toast("安装失败：" + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prev; }
+  }
+}
+
+async function startDingTalkPersonalLogin() {
+  const box = document.getElementById("pc-dt-qr-box");
+  if (!box) return;
+  box.style.display = "block";
+  box.innerHTML = '<div style="font-size:12.5px;color:var(--ink-2)">正在启动钉钉 dws 设备码扫码登录…</div>';
+  try {
+    const res = await api("/api/personal/dingtalk/login/start", { method: "POST", body: "{}" });
+    const sess = res && res.session;
+    if (!res || !res.ok || !sess || !sess.id) {
+      box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">${esc((res && res.error) || "启动钉钉扫码失败")}</div>`;
+      return;
+    }
+    const renderS = (st) => {
+      if (st.qr_png_data_uri || st.verify_url) {
+        box.innerHTML = `
+          ${st.qr_png_data_uri ? `<img src="${st.qr_png_data_uri}" alt="钉钉扫码登录" style="width:176px;height:176px;border-radius:10px;border:1px solid var(--border);background:#fff;padding:6px">` : ""}
+          <div style="font-size:13px;font-weight:600;color:var(--ink);margin-top:8px">请用手机钉钉扫码授权个人账号${st.user_code ? `（验证码：<code>${esc(st.user_code)}</code>）` : ""}</div>
+          <div style="font-size:12px;color:var(--ink-3);margin-top:4px">
+            ${st.verify_url ? `<a href="${esc(st.verify_url)}" target="_blank" rel="noreferrer" style="color:var(--sky-ink)">或在浏览器中打开授权 ↗</a> · ` : ""}
+            <a href="#" onclick="document.getElementById('pc-dt-qr-box').style.display='none';return false;" style="color:var(--ink-3)">取消</a>
+          </div>`;
+      }
+    };
+    renderS(sess);
+    const poll = async () => {
+      if (box.style.display === "none") return;
+      try {
+        const stRes = await api("/api/personal/dingtalk/login/status?id=" + encodeURIComponent(sess.id));
+        const st = stRes && stRes.session;
+        if (!st) return;
+        renderS(st);
+        if (st.status === "succeeded") {
+          box.style.display = "none";
+          toast("个人钉钉授权登录成功！");
+          await loadPersonalView();
+          loadStatus();
+          return;
+        }
+        if (st.status === "failed") {
+          box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">授权失败：${esc(st.error || "已取消或超时")}</div>`;
+          return;
+        }
+      } catch (_) {}
+      setTimeout(poll, 2500);
+    };
+    setTimeout(poll, 2500);
+  } catch (e) {
+    box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">发起钉钉登录失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function logoutDingTalkPersonal() {
+  if (!confirm("确认退出个人钉钉账号授权吗？")) return;
+  try {
+    await api("/api/personal/dingtalk/logout", { method: "POST", body: "{}" });
+    toast("已退出个人钉钉授权");
+    await loadPersonalView();
+  } catch (e) {
+    toast("退出失败：" + e.message);
+  }
+}
+
+async function syncDingTalkPersonalChats(btn) {
+  const prev = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "同步中…"; }
+  try {
+    const res = await api("/api/personal/dingtalk/sync-chats", { method: "POST", body: "{}" });
+    toast(`已同步 ${res.count || 0} 个钉钉会话`);
+    await loadPersonalView();
+  } catch (e) {
+    toast("同步钉钉会话失败：" + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prev; }
+  }
+}
+
 async function pollPersonalNow() {
   const btn = document.getElementById("btn-pc-poll");
   if (btn) { btn.disabled = true; btn.textContent = "检查中…"; }
   try {
-    const res = await api("/api/personal/poll-now", { method: "POST", body: "{}" });
-    if (res.skipped) toast("上一轮检查仍在进行中");
-    else toast(`增量扫描 ${res.scanned || 0} 条，派发 ${res.dispatched_chats || 0} 个会话`);
+    const plat = personalPlatform || "feishu";
+    const res = await api("/api/personal/poll-now?platform=" + encodeURIComponent(plat), { method: "POST", body: "{}" });
+    if (res && res.ok === false) {
+      toast(res.error || "检查失败");
+    } else if (res && res.skipped) {
+      toast("上一轮检查仍在进行中");
+    } else {
+      toast(`${plat === "dingtalk" ? "钉钉" : "飞书"}增量扫描完成：检查 ${(res && res.checked) || 0} 条，新生成草稿 ${(res && res.created) || 0} 条`);
+    }
     await loadPersonalView();
   } catch (e) {
     toast("检查失败：" + e.message);
@@ -6709,6 +7436,7 @@ function refreshActiveViews() {
   clearTimeout(refreshCoalesceTimer);
   refreshCoalesceTimer = setTimeout(() => {
     loadStatus().catch(() => {});
+    if (currentTab === "monitor") loadMonitorView(false).catch(() => {});
     if (currentTab === "messages") loadMessages().catch(() => {});
     if (currentTab === "approvals") loadApprovals().catch(() => {});
     if (currentTab === "todos") loadTodos().catch(() => {});
@@ -6769,8 +7497,484 @@ setInterval(() => {
   }
 }, 15000);
 
+// --- Monitor Dashboard ---
+let monitorWindow = "24h";
+let monitorLogFile = "stderr";
+let monitorLastLogsText = "";
+
+function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  if (s < 60) return s + " 秒";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + " 分钟";
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  if (h < 24) return h + "h " + remM + "m";
+  const d = Math.floor(h / 24);
+  return d + "天 " + (h % 24) + "h";
+}
+
+function fmtRelativePast(ts) {
+  if (!ts) return "暂无记录";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts)));
+  if (diff < 60) return diff + " 秒前";
+  if (diff < 3600) return Math.floor(diff / 60) + " 分钟前";
+  if (diff < 86400) return Math.floor(diff / 3600) + " 小时前";
+  return Math.floor(diff / 86400) + " 天前";
+}
+
+function routeDisplayLabel(r) {
+  const map = {
+    work: "工作排查/修改",
+    work_read: "只读排查",
+    work_write: "写入修改",
+    casual: "日常闲聊",
+    todo: "待办记录",
+    approval: "审批拦截",
+    a2a: "机器人协作 (A2A)",
+    ignored: "静默忽略",
+    personal_dm: "个人私聊托管",
+    personal_at: "个人群 @我 托管",
+  };
+  return map[r] || r || "其他";
+}
+
+function setMonitorWindow(win) {
+  monitorWindow = win === "7d" ? "7d" : "24h";
+  document.querySelectorAll("#mon-window-seg .seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-win") === monitorWindow);
+  });
+  loadMonitorView(true);
+}
+
+function switchMonitorLogFile(kind) {
+  monitorLogFile = kind === "stdout" ? "stdout" : "stderr";
+  document.querySelectorAll("#mon-log-seg .seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-file") === monitorLogFile);
+  });
+  loadMonitorLogs();
+}
+
+async function loadMonitorLogs() {
+  const box = document.getElementById("mon-log-box");
+  if (!box) return;
+  try {
+    const res = await api("/api/monitor/logs?file=" + encodeURIComponent(monitorLogFile) + "&lines=120");
+    const lines = Array.isArray(res.lines) ? res.lines : [];
+    monitorLastLogsText = lines.join("\n");
+    box.textContent = lines.length ? monitorLastLogsText : (res.note || "（暂无日志输出）");
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    box.textContent = "加载日志失败：" + e.message;
+  }
+}
+
+function renderConnBadge(b) {
+  const st = b.conn_state || (b.connected ? "connected" : "disconnected");
+  const pName = platformLabel(b.platform);
+  if (st === "connected") {
+    const tip = b.connected_at ? `${pName}长连接已建立（${fmtRelativePast(b.connected_at)}）` : `${pName}长连接在线`;
+    return `<span class="badge badge-green" title="${esc(tip)}">已连接</span>`;
+  }
+  if (st === "connecting") {
+    return `<span class="badge badge-blue" title="正在向${esc(pName)}建立长连接…">连接中</span>`;
+  }
+  if (st === "reconnecting") {
+    return `<span class="badge badge-amber" title="${esc(pName)}长连接中断，正在自动重连…">重连中</span>`;
+  }
+  const errTip = b.conn_error ? ("断开原因：" + b.conn_error) : `未连接到${pName}`;
+  return `<span class="badge badge-rose" title="${esc(errTip)}">已断开</span>`;
+}
+
+function jumpMonitorToBotMessages(botId) {
+  botTabFilter.messages = botId || "";
+  selectedRecordId = null;
+  switchTab("messages");
+}
+
+function jumpMonitorToBotConfig(botId) {
+  if (botId) selectedBotId = botId;
+  switchTab("models");
+}
+function copyMonitorLogs() {
+  if (!monitorLastLogsText) { toast("暂无可复制的日志"); return; }
+  copyTextWithToast(monitorLastLogsText, "已复制最新日志");
+}
+
+async function loadMonitorView(withLogs = false) {
+  const btn = document.getElementById("btn-mon-refresh");
+  if (btn && withLogs) { btn.disabled = true; btn.textContent = "刷新中…"; }
+  try {
+    const foldOpen = !!((document.getElementById("mon-logs-fold") || {}).open);
+    const [ov] = await Promise.all([
+      api("/api/monitor/overview?window=" + encodeURIComponent(monitorWindow)),
+      (withLogs && foldOpen) ? loadMonitorLogs() : Promise.resolve(),
+    ]);
+    renderMonitorOverview(ov);
+  } catch (e) {
+    toast("刷新运行监控失败：" + e.message);
+  } finally {
+    if (btn && withLogs) { btn.disabled = false; btn.textContent = "刷新"; }
+  }
+}
+
+function fmtBytesCompact(n) {
+  const b = Number(n || 0);
+  if (b <= 0) return "0B";
+  if (b < 1024) return b + "B";
+  if (b < 1024 * 1024) return Math.round(b / 1024) + "K";
+  if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(b >= 10 * 1024 * 1024 ? 0 : 1) + "M";
+  return (b / (1024 * 1024 * 1024)).toFixed(1) + "G";
+}
+
+function fmtBytes(n) {
+  const b = Number(n || 0);
+  if (b <= 0) return "0 B";
+  if (b < 1024) return b + " B";
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+  if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " MB";
+  return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+}
+
+function renderMonitorOverview(ov) {
+  if (!ov) return;
+  const svc = ov.service || {};
+  const bots = ov.bots || {};
+  const crons = ov.crons || {};
+  const pc = ov.personal || {};
+  const stats = ov.stats || {};
+  const storage = ov.storage || {};
+  const alerts = Array.isArray(ov.alerts) ? ov.alerts : [];
+  const runCrons = Array.isArray(crons.running_jobs) ? crons.running_jobs : [];
+  const recentRuns = Array.isArray(crons.recent_runs) ? crons.recent_runs : [];
+  const winLabel = monitorWindow === "7d" ? "近 7 天" : "近 24h";
+
+  const upEl = document.getElementById("mon-updated-at");
+  if (upEl) upEl.textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  const livePill = document.getElementById("mon-live-pill");
+  if (livePill) {
+    livePill.textContent = svc.enabled ? "运行正常" : "全局接收已暂停";
+    livePill.className = "badge " + (svc.enabled ? "badge-green" : "badge-rose");
+  }
+
+  // KPI 1: Service
+  document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
+  document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
+  document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
+    ? (svc.version || "v0.1.0")
+    : `已暂停 · ${svc.version || "v0.1.0"}`;
+
+  // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
+  const memDot = document.getElementById("mon-kpi-mem-dot");
+  const memVal = document.getElementById("mon-kpi-mem");
+  const memSub = document.getElementById("mon-kpi-mem-sub");
+  const rssNum = Number(svc.mem_rss_mb || 0);
+  const heapNum = Number(svc.mem_alloc_mb || 0);
+  const displayMB = rssNum > 0 ? rssNum : heapNum;
+  memDot.className = "dot " + (displayMB >= 512 ? "dot-err" : (displayMB >= 256 ? "dot-warn" : "dot-ok"));
+  memVal.textContent = displayMB > 0 ? `${displayMB.toFixed(1)} MB` : "—";
+  memSub.textContent = `Go 堆分配 ${heapNum.toFixed(1)} MB · 协程数 ${svc.goroutines || 0}`;
+
+  // KPI 3: Local Storage Usage (single-line compact summary, no parenthetical counts)
+  const stDot = document.getElementById("mon-kpi-storage-dot");
+  const stVal = document.getElementById("mon-kpi-storage");
+  const stDet = document.getElementById("mon-kpi-storage-detail");
+  const stCard = document.getElementById("mon-kpi-storage-card");
+  const totBytes = Number(storage.total_bytes || 0);
+  if (stDot) stDot.className = "dot " + (totBytes >= 2 * 1024 ** 3 ? "dot-err" : (totBytes >= 500 * 1024 ** 2 ? "dot-warn" : "dot-ok"));
+  if (stVal) stVal.textContent = fmtBytes(totBytes);
+  if (stDet) {
+    stDet.textContent = `数据库 ${fmtBytesCompact(storage.db_bytes)} · 附件 ${fmtBytesCompact(storage.attachments_bytes)} · 日志 ${fmtBytesCompact(storage.logs_bytes)} · 分支 ${fmtBytesCompact(storage.worktrees_bytes)}`;
+  }
+  if (stCard) {
+    stCard.title = `数据库 ${fmtBytes(storage.db_bytes)} · 附件 ${fmtBytes(storage.attachments_bytes)} · 日志 ${fmtBytes(storage.logs_bytes)} · 隔离分支 ${fmtBytes(storage.worktrees_bytes)}`;
+  }
+
+  // Tier 2: Running cron banner
+  const runBanner = document.getElementById("mon-running-banner");
+  if (runBanner) {
+    runBanner.innerHTML = runCrons.map(j =>
+      `<span class="badge badge-blue">定时执行中：${esc(j.name)}</span>
+       <button type="button" class="btn btn-danger" style="padding:2px 8px;font-size:11px" onclick="cancelCronJob('${esc(j.job_id)}').then(()=>loadMonitorView(false))">停止</button>`
+    ).join("");
+  }
+
+  // Tier 2: Per-bot runtime status table (pure metrics, dedicated platform column)
+  const bWrap = document.getElementById("mon-bots-table-wrap");
+  if (bWrap) {
+    const bList = Array.isArray(bots.items) ? bots.items : [];
+    if (!bList.length) {
+      bWrap.innerHTML = `<div class="empty">尚未绑定机器人</div>`;
+    } else {
+      bWrap.innerHTML = `<table class="mon-table">
+        <thead><tr>
+          <th>机器人</th>
+          <th>平台</th>
+          <th>长连接</th>
+          <th>当前负载</th>
+          <th>定时任务</th>
+          <th>消息与成功率（${monitorWindow === "7d" ? "7天" : "24h"}）</th>
+          <th>耗时（均值 / 峰值）</th>
+          <th>最近活跃</th>
+        </tr></thead>
+        <tbody>${bList.map(b => {
+          const runN = Number(b.active_works || 0) + Number(b.running_crons || 0);
+          const apprN = Number(b.pending_approvals || 0);
+          const loadParts = [];
+          if (runN > 0) loadParts.push(`<span class="badge badge-blue">${runN} 运行中</span>`);
+          if (apprN > 0) loadParts.push(`<span class="badge badge-amber">${apprN} 待审批</span>`);
+          const loadHtml = loadParts.length ? loadParts.join(" ") : `<span style="color:var(--ink-3)">空闲</span>`;
+
+          const enCron = Number(b.enabled_crons || 0);
+          const totCron = Number(b.total_crons != null ? b.total_crons : enCron);
+          const cOkB = Number(b.cron_24h_ok || 0), cFailB = Number(b.cron_24h_failed || 0);
+          const cronTip = (cOkB + cFailB) > 0
+            ? `已启用 ${enCron} / 共 ${totCron} 个 · 近 24 小时执行 ${cOkB + cFailB} 次（成功 ${cOkB}，失败 ${cFailB}）`
+            : `已启用 ${enCron} / 共 ${totCron} 个定时任务`;
+          const cronLabel = `${enCron} / ${totCron}`;
+          const cronHtml = totCron > 0
+            ? `<span style="font-family:var(--font-mono)" title="${esc(cronTip)}">${cronLabel}</span>${cFailB > 0 ? ` <span class="badge badge-rose">${cFailB} 失败</span>` : ""}`
+            : `<span style="color:var(--ink-3)">—</span>`;
+
+          const mCnt = Number(b.msg_count || 0), eCnt = Number(b.error_count || 0);
+          const rate = mCnt > 0 ? Math.round(((mCnt - eCnt) / mCnt) * 100) : null;
+          const msgHtml = mCnt > 0
+            ? `<span style="font-family:var(--font-mono)">${mCnt} 条</span> · <span style="color:${eCnt > 0 ? "var(--rose-ink)" : "var(--emerald-ink)"};font-weight:500">${rate}%</span>${eCnt > 0 ? ` <span class="badge badge-rose">${eCnt} 失败</span>` : ""}`
+            : `<span style="color:var(--ink-3);font-family:var(--font-mono)">0 条</span>`;
+
+          const avgD = fmtCronDuration(b.avg_duration_ms);
+          const maxD = fmtCronDuration(b.max_duration_ms);
+          const durHtml = Number(b.avg_duration_ms || 0) > 0
+            ? `<span style="font-family:var(--font-mono)">${avgD}</span> <span style="color:var(--ink-3);font-family:var(--font-mono);font-size:11.5px">/ ${maxD}</span>`
+            : `<span style="color:var(--ink-3)">—</span>`;
+
+          return `
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:9px">
+                ${renderBotAvatarSVG(b.bot_id, 26, b.avatar)}
+                <div style="font-weight:600;color:var(--ink)">${esc(b.name || b.bot_id)}</div>
+              </div>
+            </td>
+            <td>${platformBadgeHTML(b.platform)}</td>
+            <td>${renderConnBadge(b)}</td>
+            <td>${loadHtml}</td>
+            <td>${cronHtml}</td>
+            <td>${msgHtml}</td>
+            <td>${durHtml}</td>
+            <td style="font-size:12px;color:var(--ink-3)">${fmtRelativePast(b.last_message_at)}</td>
+          </tr>`;
+        }).join("")}
+        </tbody>
+      </table>`;
+    }
+  }
+
+  // Tier 3 Left: Timeline chart & route breakdown
+  const totM = Number(stats.total_messages || 0), errM = Number(stats.error_messages || 0);
+  const okRate = totM > 0 ? Math.round(((totM - errM) / totM) * 100) : 100;
+  document.getElementById("mon-stats-summary").textContent =
+    `共 ${totM} 条 · 成功率 ${okRate}% · 平均耗时 ${fmtCronDuration(stats.avg_duration_ms)}`;
+
+  const tl = Array.isArray(stats.timeline) ? stats.timeline : [];
+  const maxVal = Math.max(1, ...tl.map(x => Number(x.total || 0)));
+  const chartEl = document.getElementById("mon-timeline-chart");
+  if (chartEl) {
+    chartEl.innerHTML = tl.map((b, idx) => {
+      const t = Number(b.total || 0), er = Number(b.errors || 0), ok = Math.max(0, t - er);
+      const okPct = Math.round((ok / maxVal) * 100);
+      const erPct = Math.round((er / maxVal) * 100);
+      const showLbl = tl.length <= 10 || idx % 4 === 0 || idx === tl.length - 1;
+      return `<div class="mon-bar-col" title="${esc(b.label)}：共 ${t} 条（正常 ${ok} / 异常 ${er}）">
+        <div class="mon-bar-track">
+          ${er > 0 ? `<div class="mon-bar-err" style="height:${Math.max(4, erPct)}%"></div>` : ""}
+          ${ok > 0 ? `<div class="mon-bar-ok" style="height:${Math.max(4, okPct)}%"></div>` : (er === 0 ? `<div style="height:2px;background:var(--border-soft);border-radius:2px"></div>` : "")}
+        </div>
+        <div class="mon-bar-lbl">${showLbl ? esc(b.label) : ""}</div>
+      </div>`;
+    }).join("");
+  }
+
+  const routes = Array.isArray(stats.by_route) ? stats.by_route : [];
+  const rbEl = document.getElementById("mon-route-breakdown");
+  if (rbEl) {
+    if (!routes.length) {
+      rbEl.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:6px 0">所选时间窗口内暂无消息流转记录</div>`;
+    } else {
+      rbEl.innerHTML = routes.map(r => {
+        const pct = totM > 0 ? Math.max(3, Math.round((Number(r.total || 0) / totM) * 100)) : 0;
+        return `<div style="display:flex;flex-direction:column;gap:3px">
+          <div style="display:flex;justify-content:space-between;font-size:12px">
+            <span style="color:var(--ink);font-weight:500">${esc(routeDisplayLabel(r.route))}</span>
+            <span style="color:var(--ink-3);font-family:var(--font-mono)">${r.total} 条${r.errors > 0 ? ` · <span style="color:var(--rose-ink)">${r.errors} 失败</span>` : ""} · 均耗时 ${fmtCronDuration(r.avg_duration_ms)}</span>
+          </div>
+          <div class="mon-slot-bar" style="height:5px;margin-top:0"><div class="mon-slot-fill" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join("");
+    }
+  }
+
+  // Tier 6: Alerts (compact inline when 0, capped list with scroll when non-empty)
+  const aCnt = document.getElementById("mon-alerts-cnt");
+  if (aCnt) {
+    aCnt.textContent = alerts.length + " 条";
+    aCnt.className = "badge " + (alerts.length > 0 ? "badge-rose" : "badge-green");
+  }
+  const aOk = document.getElementById("mon-alerts-ok-inline");
+  const aList = document.getElementById("mon-alerts-list");
+  if (aList) {
+    if (!alerts.length) {
+      aList.style.display = "none";
+      aList.innerHTML = "";
+      if (aOk) {
+        aOk.style.display = "inline";
+        aOk.textContent = `✓ ${winLabel}内运行平稳，无异常或报错`;
+      }
+    } else {
+      if (aOk) aOk.style.display = "none";
+      aList.style.display = "flex";
+      const visible = alerts.slice(0, 3);
+      const rest = alerts.slice(3);
+      const renderAlertCard = a => `
+        <div class="mon-alert-item">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              ${a.platform ? platformBadgeHTML(a.platform) : ""}
+              <span style="font-size:12px;font-weight:600;color:var(--rose-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.title || "运行异常")}${a.bot_name ? `（${esc(a.bot_name)}）` : ""}</span>
+            </div>
+            <span style="font-size:11px;color:var(--ink-3);flex-shrink:0">${fmtRelativePast(a.timestamp)}</span>
+          </div>
+          <div class="mon-alert-detail" title="${esc(a.detail || "")}">${esc(a.detail || "")}</div>
+        </div>`;
+      aList.innerHTML = visible.map(renderAlertCard).join("") + (rest.length
+        ? `<details style="margin-top:2px"><summary style="cursor:pointer;font-size:11.5px;color:var(--ink-3);padding:3px 2px">展开其余 ${rest.length} 条异常</summary><div style="display:flex;flex-direction:column;gap:7px;margin-top:6px">${rest.map(renderAlertCard).join("")}</div></details>`
+        : "");
+    }
+  }
+
+  // Tier 3 Right: Model invocation & latency ranking
+  const mwEl = document.getElementById("mon-models-win");
+  if (mwEl) mwEl.textContent = winLabel;
+  const mWrap = document.getElementById("mon-models-table-wrap");
+  if (mWrap) {
+    const models = Array.isArray(stats.by_model) ? stats.by_model : [];
+    if (!models.length) {
+      mWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:16px 0;text-align:center">${winLabel}内暂无模型调用记录</div>`;
+    } else {
+      mWrap.innerHTML = `<table class="mon-table">
+        <thead><tr>
+          <th>模型</th>
+          <th style="text-align:right">调用</th>
+          <th style="text-align:right">均耗时</th>
+          <th style="text-align:right">峰值</th>
+        </tr></thead>
+        <tbody>${models.map(m => `
+          <tr>
+            <td style="font-family:var(--font-mono);font-size:12px;color:var(--ink);word-break:break-all">${esc(m.model)}</td>
+            <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap">${m.calls}${m.errors > 0 ? ` <span class="badge badge-rose">${m.errors} 失败</span>` : ""}</td>
+            <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap">${fmtCronDuration(m.avg_duration_ms)}</td>
+            <td style="text-align:right;font-family:var(--font-mono);color:var(--ink-3);white-space:nowrap">${fmtCronDuration(m.max_duration_ms)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>`;
+    }
+  }
+
+  // Tier 4: Top 5 most active chats (compact card grid matching personal funnel style)
+  const cwEl = document.getElementById("mon-chats-win");
+  if (cwEl) cwEl.textContent = winLabel;
+  const cWrap = document.getElementById("mon-chats-table-wrap");
+  if (cWrap) {
+    const chats = Array.isArray(stats.top_chats) ? stats.top_chats : [];
+    if (!chats.length) {
+      cWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:12px 0;text-align:center">${winLabel}内暂无群聊消息记录</div>`;
+    } else {
+      cWrap.innerHTML = `<div class="mon-chats-grid">${chats.map(c => `
+        <div class="mon-mini-stat" title="${esc(c.chat_name)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <span class="mon-mini-lbl" style="color:var(--ink);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.chat_name)}</span>
+            ${platformBadgeHTML(c.platform)}
+          </div>
+          <span class="mon-mini-val">${c.total} <span style="font-size:11.5px;font-weight:500;color:var(--ink-3)">条</span></span>
+          <span class="mon-mini-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.bot_name || c.bot_id)} · 回复 ${c.active} · 均耗时 ${fmtCronDuration(c.avg_duration_ms)}</span>
+        </div>`).join("")}</div>`;
+    }
+  }
+
+  // Tier 5: Personal custody conversion funnel (per-platform: expanded 7-col strip when logged in/has data, compact status bar when unauthorized)
+  const fwEl = document.getElementById("mon-funnel-win");
+  if (fwEl) fwEl.textContent = winLabel;
+  const pfEl = document.getElementById("mon-personal-funnel");
+  if (pfEl) {
+    const platList = Array.isArray(pc.platforms) && pc.platforms.length
+      ? pc.platforms
+      : [{
+          platform: "feishu",
+          enabled: !!pc.enabled,
+          logged_in: !!pc.logged_in,
+          installed: true,
+          user_name: pc.user_name,
+          last_poll_at: pc.last_poll_at,
+          last_error: pc.last_error,
+          funnel: pc.funnel || {},
+        }];
+    pfEl.innerHTML = platList.map((p, idx) => {
+      const pOn = !!p.enabled, pIn = !!p.logged_in;
+      const f = p.funnel || {};
+      const stText = p.last_error ? "轮询异常" : (pOn ? "托管中" : (pIn ? "已暂停" : "未授权"));
+      const stCls = p.last_error ? "badge-rose" : (pOn ? "badge-green" : (pIn ? "badge-amber" : "badge-gray"));
+      const expanded = pIn || Number(f.total || 0) > 0 || !!p.last_error;
+
+      let metaText = "";
+      let metaColor = "var(--ink-3)";
+      if (p.last_error) {
+        metaText = "异常：" + p.last_error;
+        metaColor = "var(--rose-ink)";
+      } else if (pIn) {
+        const who = p.user_name || (platformLabel(p.platform) + "账号");
+        const pollStr = p.last_poll_at ? ("上次检查 " + fmtRelativePast(p.last_poll_at)) : (pOn ? "等待首次检查" : "未开启托管");
+        metaText = `${who} · ${pollStr}`;
+      } else if (p.platform === "dingtalk" && p.installed === false) {
+        metaText = "尚未安装钉钉 CLI（dws）并授权";
+      } else {
+        metaText = `尚未扫码授权个人${platformLabel(p.platform)}账号`;
+      }
+
+      if (!expanded) {
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 13px;border-radius:10px;background:var(--canvas-bg);border:1px solid var(--border-soft)">
+          <div style="display:flex;align-items:center;gap:7px">
+            ${platformBadgeHTML(p.platform)}
+            <span class="badge ${stCls}">${stText}</span>
+          </div>
+          <span style="font-size:12px;color:${metaColor}">${esc(metaText)}</span>
+        </div>`;
+      }
+
+      const sepStyle = idx > 0 ? "padding-top:12px;border-top:1px solid var(--border-soft);" : "";
+      return `<div style="display:flex;flex-direction:column;gap:8px;${sepStyle}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:7px">
+            ${platformBadgeHTML(p.platform)}
+            <span class="badge ${stCls}">${stText}</span>
+          </div>
+          <span style="font-size:12px;color:${metaColor}">${esc(metaText)}</span>
+        </div>
+        <div class="mon-funnel-grid">
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">窗口捕获</span><span class="mon-mini-val">${Number(f.total || 0)}</span><span class="mon-mini-sub">${winLabel}</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">自动发出</span><span class="mon-mini-val" style="color:var(--emerald-ink)">${Number(f.auto_sent || 0)}</span><span class="mon-mini-sub">全自动回复</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">人工发出</span><span class="mon-mini-val" style="color:var(--sky-ink)">${Number(f.manual_sent || 0)}</span><span class="mon-mini-sub">审批后代发</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">待审核</span><span class="mon-mini-val" style="color:${Number(f.pending || 0) > 0 ? "var(--amber-ink)" : "var(--ink)"}">${Number(f.pending || 0)}</span><span class="mon-mini-sub">当前草稿</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">转待跟进</span><span class="mon-mini-val">${Number(f.todo || 0)}</span><span class="mon-mini-sub">收入待办</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">已忽略</span><span class="mon-mini-val" style="color:var(--ink-2)">${Number(f.ignored || 0)}</span><span class="mon-mini-sub">正常跳过</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">发送失败</span><span class="mon-mini-val" style="color:${Number(f.failed || 0) > 0 ? "var(--rose-ink)" : "var(--ink-2)"}">${Number(f.failed || 0)}</span><span class="mon-mini-sub">代发异常</span></div>
+        </div>
+      </div>`;
+    }).join("");
+  }
+}
+
 const initPath = location.pathname.replace(/^\//, "");
-const initTab = initPath === "settings" ? "groups" : (["messages", "approvals", "todos", "works", "crons", "personal", "groups", "models", "prefs", "system", "deps", "worktrees"].includes(initPath) ? initPath : "models");
+const initTab = initPath === "settings" ? "groups" : (["monitor", "messages", "approvals", "todos", "works", "crons", "personal", "groups", "models", "prefs", "system", "deps", "worktrees"].includes(initPath) ? initPath : "models");
 switchTab(initTab, false);
 loadStatus();
 loadWorks();

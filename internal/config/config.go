@@ -22,6 +22,11 @@ const (
 )
 
 var (
+	BotAvatarPresets = []string{
+		"orange-diamond", "emerald-square", "violet-cloud", "sky-diamond",
+		"coral-cloud", "amber-square", "teal-hex", "indigo-pill",
+		"rose-clover", "lime-cloud", "cobalt-square", "peach-hex",
+	}
 	ValidEngines = []string{EngineCodex, EngineAntigravity, EngineClaude}
 	GroupRoles   = []string{"work_mentions", "work_follow", "casual_mention", "casual_follow", "casual_active", "ignore"}
 	sanRe        = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -100,6 +105,7 @@ type BinariesConfig struct {
 	Claude      string `toml:"claude" json:"claude"`
 	Orca        string `toml:"orca" json:"orca"` // Optional: only used for on-demand desktop takeover
 	LarkCLI     string `toml:"lark_cli" json:"lark_cli"`
+	Dws         string `toml:"dws" json:"dws"` // Optional: official DingTalk Workspace CLI (dws) for personal custody
 }
 
 type ProxyConfig struct {
@@ -109,15 +115,16 @@ type ProxyConfig struct {
 }
 
 type MemesConfig struct {
-	Enabled      bool   `toml:"enabled" json:"enabled"`
-	Strategy     string `toml:"strategy" json:"strategy"` // "weighted" | "round_robin" | "fallback"
-	LocalWeight  int    `toml:"local_weight" json:"local_weight"`
-	OnlineWeight int    `toml:"online_weight" json:"online_weight"`
-	MemeCubToken string `toml:"memecub_token" json:"-"`
-	KlipyAPIKey  string `toml:"klipy_api_key" json:"-"`
-	RuseoAPIKey  string `toml:"ruseo_api_key" json:"-"`
-	ApiHZID      string `toml:"apihz_id" json:"apihz_id"`
-	ApiHZKey     string `toml:"apihz_key" json:"-"`
+	Enabled        bool   `toml:"enabled" json:"enabled"`
+	Strategy       string `toml:"strategy" json:"strategy"` // "weighted" | "round_robin" | "fallback"
+	LocalWeight    int    `toml:"local_weight" json:"local_weight"`
+	OnlineWeight   int    `toml:"online_weight" json:"online_weight"`
+	OnlineProvider string `toml:"online_provider" json:"online_provider"` // "memecub" | "klipy" | "ruseo" | "apihz"
+	MemeCubToken   string `toml:"memecub_token" json:"-"`
+	KlipyAPIKey    string `toml:"klipy_api_key" json:"-"`
+	RuseoAPIKey    string `toml:"ruseo_api_key" json:"-"`
+	ApiHZID        string `toml:"apihz_id" json:"apihz_id"`
+	ApiHZKey       string `toml:"apihz_key" json:"-"`
 }
 
 type PolicyConfig struct {
@@ -149,43 +156,59 @@ type GroupRule struct {
 	AllowA2ABots     bool   `toml:"allow_a2a_bots" json:"allow_a2a_bots"`
 }
 
-type BotConfig struct {
-	BotID           string      `toml:"bot_id" json:"bot_id"`
-	Name            string      `toml:"name" json:"name"`
-	IsPrimary       bool        `toml:"is_primary" json:"is_primary"`
-	AppID            string      `toml:"app_id" json:"bot_app_id"`
-	AppSecret        string      `toml:"app_secret" json:"bot_app_secret,omitempty"`
-	HasAppSecret     bool        `toml:"-" json:"has_app_secret"`
-	Brand           string      `toml:"brand" json:"brand"`
-	BotOpenID       string      `toml:"bot_open_id" json:"bot_open_id"`
-	OwnerOpenID     string      `toml:"owner_open_id" json:"owner_open_id"`
-	OwnerName       string      `toml:"owner_name" json:"owner_name"`
-	WorkspaceRoot   string      `toml:"workspace_root" json:"workspace_root"`
-	ConsultProject  string      `toml:"consult_project" json:"consult_project"`
-	WorkExecProject string      `toml:"work_exec_project" json:"work_exec_project"`
-	LarkProfile     string      `toml:"lark_profile" json:"lark_profile"`
-	EnableRead       bool        `toml:"enable_read" json:"enable_read"`
-	EnableWrite      bool        `toml:"enable_write" json:"enable_write"`
-	EnableCasual     bool        `toml:"enable_casual" json:"enable_casual"`
-	DefaultGroupRole string      `toml:"default_group_role" json:"default_group_role"`
-	RouterAgent      string      `toml:"router_agent" json:"router_agent"`
-	RouterModel     string      `toml:"router_model" json:"router_model"`
-	RouterEffort    string      `toml:"router_effort" json:"router_effort"`
-	RouterFast      bool        `toml:"router_fast" json:"router_fast"`
-	ReadAgent       string      `toml:"read_agent" json:"read_agent"`
-	ReadModel       string      `toml:"read_model" json:"read_model"`
-	ReadEffort      string      `toml:"read_effort" json:"read_effort"`
-	ReadFast        bool        `toml:"read_fast" json:"read_fast"`
-	WriteAgent      string      `toml:"write_agent" json:"write_agent"`
-	WriteModel      string      `toml:"write_model" json:"write_model"`
-	WriteEffort     string      `toml:"write_effort" json:"write_effort"`
-	WriteFast       bool        `toml:"write_fast" json:"write_fast"`
-	CasualAgent     string      `toml:"casual_agent" json:"casual_agent"`
-	CasualModel     string      `toml:"casual_model" json:"casual_model"`
-	CasualEffort    string      `toml:"casual_effort" json:"casual_effort"`
-	CasualFast      bool        `toml:"casual_fast" json:"casual_fast"`
-	Groups          []GroupRule `toml:"groups" json:"groups"`
+type MemeWeights struct {
+	Local   int `toml:"local" json:"local"`
+	Memecub int `toml:"memecub" json:"memecub"`
 }
+
+type BotConfig struct {
+	BotID            string       `toml:"bot_id" json:"bot_id"`
+	Name             string       `toml:"name" json:"name"`
+	Platform         string       `toml:"platform" json:"platform"` // "feishu" (default) | "dingtalk"
+	Avatar           string       `toml:"avatar" json:"avatar"`
+	IsPrimary        bool         `toml:"is_primary" json:"is_primary"`
+	AppID            string       `toml:"app_id" json:"bot_app_id"`
+	AppSecret        string       `toml:"app_secret" json:"bot_app_secret,omitempty"`
+	HasAppSecret     bool         `toml:"-" json:"has_app_secret"`
+	Brand            string       `toml:"brand" json:"brand"`
+	BotOpenID        string       `toml:"bot_open_id" json:"bot_open_id"`
+	RobotCode        string       `toml:"robot_code" json:"robot_code"`
+	CardTemplateID   string       `toml:"card_template_id" json:"card_template_id"`
+	OwnerOpenID      string       `toml:"owner_open_id" json:"owner_open_id"`
+	OwnerName        string       `toml:"owner_name" json:"owner_name"`
+	WorkspaceRoot    string       `toml:"workspace_root" json:"workspace_root"`
+	ConsultProject   string       `toml:"consult_project" json:"consult_project"`
+	WorkExecProject  string       `toml:"work_exec_project" json:"work_exec_project"`
+	EnableRead       bool         `toml:"enable_read" json:"enable_read"`
+	EnableWrite      bool         `toml:"enable_write" json:"enable_write"`
+	EnableCasual     bool         `toml:"enable_casual" json:"enable_casual"`
+	DefaultGroupRole string       `toml:"default_group_role" json:"default_group_role"`
+	RouterAgent      string       `toml:"router_agent" json:"router_agent"`
+	RouterModel      string       `toml:"router_model" json:"router_model"`
+	RouterEffort     string       `toml:"router_effort" json:"router_effort"`
+	RouterFast       bool         `toml:"router_fast" json:"router_fast"`
+	ReadAgent        string       `toml:"read_agent" json:"read_agent"`
+	ReadModel        string       `toml:"read_model" json:"read_model"`
+	ReadEffort       string       `toml:"read_effort" json:"read_effort"`
+	ReadFast         bool         `toml:"read_fast" json:"read_fast"`
+	WriteAgent       string       `toml:"write_agent" json:"write_agent"`
+	WriteModel       string       `toml:"write_model" json:"write_model"`
+	WriteEffort      string       `toml:"write_effort" json:"write_effort"`
+	WriteFast        bool         `toml:"write_fast" json:"write_fast"`
+	CasualAgent      string       `toml:"casual_agent" json:"casual_agent"`
+	CasualModel      string       `toml:"casual_model" json:"casual_model"`
+	CasualEffort     string       `toml:"casual_effort" json:"casual_effort"`
+	CasualFast       bool         `toml:"casual_fast" json:"casual_fast"`
+	WorkFooterScopes []string     `toml:"work_footer_scopes" json:"work_footer_scopes"`
+	NotifyOwnerDM    *bool        `toml:"notify_owner_dm" json:"notify_owner_dm"`
+	ActionTTLSeconds int          `toml:"action_ttl_seconds" json:"action_ttl_seconds"`
+	MemesEnabled     *bool        `toml:"memes_enabled" json:"memes_enabled"`
+	MemeStrategy     string       `toml:"meme_strategy" json:"meme_strategy"`
+	MemeWeights      *MemeWeights `toml:"meme_weights" json:"meme_weights"`
+	Groups           []GroupRule  `toml:"groups" json:"groups"`
+}
+
+func boolPtr(v bool) *bool { return &v }
 
 func HomeDir() string {
 	h, err := os.UserHomeDir()
@@ -367,10 +390,11 @@ func DefaultConfig() *Config {
 			WriteConcurrency:   1,
 		},
 		Memes: MemesConfig{
-			Enabled:      true,
-			Strategy:     "weighted",
-			LocalWeight:  3,
-			OnlineWeight: 1,
+			Enabled:        true,
+			Strategy:       "weighted",
+			LocalWeight:    3,
+			OnlineWeight:   1,
+			OnlineProvider: "memecub",
 		},
 	}
 	cfg.Normalize()
@@ -484,6 +508,9 @@ func (c *Config) Normalize() {
 	if c.Memes.OnlineWeight <= 0 {
 		c.Memes.OnlineWeight = 1
 	}
+	if strings.TrimSpace(c.Memes.OnlineProvider) == "" {
+		c.Memes.OnlineProvider = "memecub"
+	}
 
 	c.Engines.RouterAgent = NormalizeEngine(c.Engines.RouterAgent, EngineCodex)
 	c.Engines.ReadAgent = NormalizeEngine(c.Engines.ReadAgent, c.Engines.RouterAgent)
@@ -540,11 +567,18 @@ func (c *Config) Normalize() {
 		if strings.TrimSpace(b.Name) == "" {
 			b.Name = b.BotID
 		}
-		if b.Brand == "" {
-			b.Brand = c.Feishu.Brand
+		if strings.ToLower(strings.TrimSpace(b.Platform)) == "dingtalk" {
+			b.Platform = "dingtalk"
+		} else {
+			b.Platform = "feishu"
 		}
-		if b.OwnerOpenID == "" {
-			b.OwnerOpenID = c.Owner.OpenID
+		if b.Platform == "feishu" {
+			if b.Brand == "" {
+				b.Brand = c.Feishu.Brand
+			}
+			if b.OwnerOpenID == "" {
+				b.OwnerOpenID = c.Owner.OpenID
+			}
 		}
 		if b.OwnerName == "" {
 			b.OwnerName = c.Owner.Name
@@ -562,22 +596,64 @@ func (c *Config) Normalize() {
 		}
 		b.WorkExecProject = ExpandPath(b.WorkExecProject)
 		b.RouterAgent = NormalizeEngine(b.RouterAgent, c.Engines.RouterAgent)
+		if strings.TrimSpace(b.RouterModel) == "" {
+			b.RouterModel = DefaultModelForEngine(b.RouterAgent)
+		}
 		b.ReadAgent = NormalizeEngine(b.ReadAgent, c.Engines.ReadAgent)
+		if strings.TrimSpace(b.ReadModel) == "" {
+			b.ReadModel = DefaultModelForEngine(b.ReadAgent)
+		}
 		b.WriteAgent = NormalizeEngine(b.WriteAgent, c.Engines.WriteAgent)
+		if strings.TrimSpace(b.WriteModel) == "" {
+			b.WriteModel = DefaultModelForEngine(b.WriteAgent)
+		}
 		b.CasualAgent = NormalizeEngine(b.CasualAgent, c.Engines.CasualAgent)
+		if strings.TrimSpace(b.CasualModel) == "" {
+			b.CasualModel = DefaultModelForEngine(b.CasualAgent)
+		}
 		if strings.TrimSpace(b.DefaultGroupRole) == "" {
 			b.DefaultGroupRole = c.Policy.DefaultGroupRole
 		}
+		if b.WorkFooterScopes == nil {
+			b.WorkFooterScopes = append([]string(nil), c.Policy.WorkFooterScopes...)
+		}
+		if b.NotifyOwnerDM == nil {
+			b.NotifyOwnerDM = boolPtr(c.Policy.ApprovalNotifyMode != "off")
+		}
+		if b.ActionTTLSeconds <= 0 {
+			if c.Policy.ApprovalTTLSeconds > 0 {
+				b.ActionTTLSeconds = c.Policy.ApprovalTTLSeconds
+			} else {
+				b.ActionTTLSeconds = 86400
+			}
+		}
+		if b.MemesEnabled == nil {
+			b.MemesEnabled = boolPtr(c.Memes.Enabled)
+		}
+		if strings.TrimSpace(b.MemeStrategy) == "" {
+			b.MemeStrategy = c.Memes.Strategy
+		}
+		if b.MemeWeights == nil {
+			b.MemeWeights = &MemeWeights{
+				Local:   c.Memes.LocalWeight,
+				Memecub: c.Memes.OnlineWeight,
+			}
+		}
+		if b.Groups == nil {
+			b.Groups = []GroupRule{}
+		}
 		if b.IsPrimary {
 			hasPrimary = true
-			if b.AppID == "" && c.Feishu.AppID != "" {
-				b.AppID = c.Feishu.AppID
-			}
-			if b.AppSecret == "" && c.Feishu.AppSecret != "" {
-				b.AppSecret = c.Feishu.AppSecret
-			}
-			if b.BotOpenID == "" && c.Feishu.BotOpenID != "" {
-				b.BotOpenID = c.Feishu.BotOpenID
+			if b.Platform == "feishu" {
+				if b.AppID == "" && c.Feishu.AppID != "" {
+					b.AppID = c.Feishu.AppID
+				}
+				if b.AppSecret == "" && c.Feishu.AppSecret != "" {
+					b.AppSecret = c.Feishu.AppSecret
+				}
+				if b.BotOpenID == "" && c.Feishu.BotOpenID != "" {
+					b.BotOpenID = c.Feishu.BotOpenID
+				}
 			}
 		}
 	}
@@ -640,12 +716,173 @@ func (c *Config) BotByID(botID string) (BotConfig, bool) {
 	return c.PrimaryBot(), false
 }
 
+func (c *Config) pickUnusedAvatar(seed string) string {
+	used := map[string]bool{}
+	for _, b := range c.Bots {
+		if b.Avatar != "" {
+			used[b.Avatar] = true
+		}
+	}
+	var h uint32 = 2166136261
+	for i := 0; i < len(seed); i++ {
+		h ^= uint32(seed[i])
+		h *= 16777619
+	}
+	start := int(h) % len(BotAvatarPresets)
+	for i := 0; i < len(BotAvatarPresets); i++ {
+		cand := BotAvatarPresets[(start+i)%len(BotAvatarPresets)]
+		if !used[cand] {
+			return cand
+		}
+	}
+	return BotAvatarPresets[start]
+}
+
+// NewBotDefaults constructs a clean, isolated BotConfig for a newly added bot.
+// It deliberately starts with empty Groups and empty BotOpenID so it never inherits
+// another bot's group policies or Feishu identity.
+func (c *Config) NewBotDefaults(botID, name string) BotConfig {
+	id := SanitizeBotID(botID)
+	if id == "" {
+		id = "bot"
+	}
+	if strings.TrimSpace(name) == "" {
+		name = id
+	}
+	defRole := strings.TrimSpace(c.Policy.DefaultGroupRole)
+	if defRole == "" {
+		defRole = "work_follow"
+	}
+	return BotConfig{
+		BotID:            id,
+		Name:             strings.TrimSpace(name),
+		Platform:         "feishu",
+		Avatar:           c.pickUnusedAvatar(id + ":" + name),
+		Brand:            c.Feishu.Brand,
+		OwnerOpenID:      c.Owner.OpenID,
+		OwnerName:        c.Owner.Name,
+		WorkspaceRoot:    c.Service.DefaultWorkspace,
+		ConsultProject:   filepath.Join(c.Service.BotHubRoot, "bots", id, "consult"),
+		WorkExecProject:  filepath.Join(c.Service.BotHubRoot, "bots", id, "work"),
+		EnableRead:       true,
+		EnableWrite:      true,
+		EnableCasual:     false,
+		DefaultGroupRole: defRole,
+		RouterAgent:      c.Engines.RouterAgent,
+		RouterModel:      c.Engines.RouterModel,
+		RouterEffort:     c.Engines.RouterEffort,
+		RouterFast:       c.Engines.RouterFast,
+		ReadAgent:        c.Engines.ReadAgent,
+		ReadModel:        c.Engines.ReadModel,
+		ReadEffort:       c.Engines.ReadEffort,
+		ReadFast:         c.Engines.ReadFast,
+		WriteAgent:       c.Engines.WriteAgent,
+		WriteModel:       c.Engines.WriteModel,
+		WriteEffort:      c.Engines.WriteEffort,
+		WriteFast:        c.Engines.WriteFast,
+		CasualAgent:      c.Engines.CasualAgent,
+		CasualModel:      c.Engines.CasualModel,
+		CasualEffort:     c.Engines.CasualEffort,
+		CasualFast:       c.Engines.CasualFast,
+		WorkFooterScopes: []string{"approval", "error"},
+		NotifyOwnerDM:    boolPtr(true),
+		ActionTTLSeconds: 86400,
+		MemesEnabled:     boolPtr(c.Memes.Enabled),
+		MemeStrategy:     c.Memes.Strategy,
+		MemeWeights: &MemeWeights{
+			Local:   c.Memes.LocalWeight,
+			Memecub: c.Memes.OnlineWeight,
+		},
+		Groups: []GroupRule{},
+	}
+}
+
+// AllocateBotID generates a guaranteed-unique internal bot_id for a new bot.
+// Pure-Chinese names or colliding slugs fall back to app_id suffix (bot-<last6>)
+// or numeric suffixes so adding a new bot never overwrites an existing one.
+func (c *Config) AllocateBotID(name, appID string) string {
+	appID = strings.TrimSpace(appID)
+	if appID != "" {
+		for _, b := range c.Bots {
+			if strings.TrimSpace(b.AppID) == appID {
+				return b.BotID
+			}
+		}
+	}
+	exists := func(id string) bool {
+		for _, b := range c.Bots {
+			if b.BotID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	raw := strings.ToLower(strings.TrimSpace(name))
+	slug := strings.Trim(sanRe.ReplaceAllString(raw, "-"), "-_")
+	if len(slug) > 32 {
+		slug = strings.Trim(slug[:32], "-_")
+	}
+	if slug == "" {
+		cleanApp := strings.ToLower(strings.TrimPrefix(appID, "cli_"))
+		cleanApp = strings.Trim(sanRe.ReplaceAllString(cleanApp, ""), "-_")
+		if len(cleanApp) >= 6 {
+			slug = "bot-" + cleanApp[len(cleanApp)-6:]
+		} else if cleanApp != "" {
+			slug = "bot-" + cleanApp
+		} else {
+			slug = "bot"
+		}
+	}
+	if !exists(slug) {
+		return slug
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s-%d", slug, i)
+		if !exists(cand) {
+			return cand
+		}
+	}
+	return fmt.Sprintf("bot-%d", len(c.Bots)+1)
+}
+
 func (c *Config) UpsertBot(bot BotConfig) {
 	bot.BotID = SanitizeBotID(bot.BotID)
 	for i := range c.Bots {
 		if c.Bots[i].BotID == bot.BotID {
+			prev := c.Bots[i]
 			if bot.AppSecret == "" {
-				bot.AppSecret = c.Bots[i].AppSecret
+				bot.AppSecret = prev.AppSecret
+			}
+			if strings.TrimSpace(bot.Platform) == "" {
+				bot.Platform = prev.Platform
+			}
+			if strings.TrimSpace(bot.RobotCode) == "" {
+				bot.RobotCode = prev.RobotCode
+			}
+			if strings.TrimSpace(bot.Avatar) == "" {
+				bot.Avatar = prev.Avatar
+			}
+			if bot.Groups == nil {
+				bot.Groups = prev.Groups
+			}
+			if bot.WorkFooterScopes == nil {
+				bot.WorkFooterScopes = prev.WorkFooterScopes
+			}
+			if bot.NotifyOwnerDM == nil {
+				bot.NotifyOwnerDM = prev.NotifyOwnerDM
+			}
+			if bot.ActionTTLSeconds <= 0 {
+				bot.ActionTTLSeconds = prev.ActionTTLSeconds
+			}
+			if bot.MemesEnabled == nil {
+				bot.MemesEnabled = prev.MemesEnabled
+			}
+			if strings.TrimSpace(bot.MemeStrategy) == "" {
+				bot.MemeStrategy = prev.MemeStrategy
+			}
+			if bot.MemeWeights == nil {
+				bot.MemeWeights = prev.MemeWeights
 			}
 			c.Bots[i] = bot
 			c.Normalize()

@@ -10,20 +10,23 @@ import (
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/agent-bridge/bot-hub/internal/dingtalk"
 )
 
 type DepStatus struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Category       string `json:"category"` // "engine" | "custody" | "takeover"
-	Required       bool   `json:"required"`
-	Installed      bool   `json:"installed"`
-	Path           string `json:"path"`
-	Version        string `json:"version"`
-	CanOneClick    bool   `json:"can_one_click"`
-	InstallHint    string `json:"install_hint"`
-	DownloadURL    string `json:"download_url,omitempty"`
-	Detail         string `json:"detail,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Category    string `json:"category"` // "engine" | "custody" | "takeover"
+	Required    bool   `json:"required"`
+	Installed   bool   `json:"installed"`
+	Path        string `json:"path"`
+	Version     string `json:"version"`
+	CanOneClick bool   `json:"can_one_click"`
+	InstallHint string `json:"install_hint"`
+	DownloadURL string `json:"download_url,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+	StatusLabel string `json:"status_label,omitempty"`
+	StatusTone  string `json:"status_tone,omitempty"` // "green" | "amber" | "gray"
 }
 
 func probeBinVersion(bin string, args ...string) string {
@@ -58,19 +61,12 @@ func (s *Server) collectDepStatuses() []DepStatus {
 	if agyPath == "" {
 		agyPath = config.DetectBinary("agy")
 	}
-	larkPath := s.cfg.Binaries.LarkCLI
-	if larkPath == "" {
-		larkPath = config.DetectBinary("lark-cli")
-	}
 	orcaPath := s.cfg.Binaries.Orca
 	if orcaPath == "" {
 		orcaPath = config.DetectBinary("orca", "/Applications/Orca.app/Contents/Resources/bin/orca")
 	}
-
-	larkDetail := ""
-	if larkPath != "" {
-		larkDetail = "已安装（启用个人托管前请确认已执行 lark-cli auth login）"
-	}
+	dwsPath := dingtalk.DetectDWSBinary(s.cfg)
+	hasCurl := config.DetectBinary("curl") != ""
 
 	return []DepStatus{
 		{
@@ -105,15 +101,15 @@ func (s *Server) collectDepStatuses() []DepStatus {
 			DownloadURL: "https://antigravity.google/",
 		},
 		{
-			ID:          "lark-cli",
-			Name:        "飞书 lark-cli（个人消息托管）",
+			ID:          "dws",
+			Name:        "钉钉 CLI (dws)",
 			Category:    "custody",
-			Installed:   larkPath != "",
-			Path:        larkPath,
-			Version:     probeBinVersion(larkPath, "--version"),
-			CanOneClick: hasNpm,
-			InstallHint: "npm install -g @larksuite/cli",
-			Detail:      larkDetail,
+			Installed:   dwsPath != "",
+			Path:        dwsPath,
+			Version:     probeBinVersion(dwsPath, "--version"),
+			CanOneClick: hasCurl,
+			InstallHint: "curl -fsSL https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/main/scripts/install.sh | sh",
+			DownloadURL: "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli",
 		},
 		{
 			ID:          "orca",
@@ -156,12 +152,42 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pkgByID := map[string]string{
-		"codex":    "@openai/codex",
-		"claude":   "@anthropic-ai/claude-code",
-		"lark-cli": "@larksuite/cli",
+	id := strings.TrimSpace(body.ID)
+	if id == "dws" {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "curl -fsSL https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/main/scripts/install.sh | sh")
+		out, err := cmd.CombinedOutput()
+		outputStr := strings.TrimSpace(string(out))
+		if len(outputStr) > 1500 {
+			outputStr = outputStr[len(outputStr)-1500:]
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":     false,
+				"error":  fmt.Sprintf("安装 dws 失败: %v", err),
+				"output": outputStr,
+			})
+			return
+		}
+		if p := dingtalk.DetectDWSBinary(s.cfg); p != "" {
+			s.cfg.Binaries.Dws = p
+			_ = s.cfg.Save()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"id":     id,
+			"output": outputStr,
+			"items":  s.collectDepStatuses(),
+		})
+		return
 	}
-	pkg, allowed := pkgByID[strings.TrimSpace(body.ID)]
+
+	pkgByID := map[string]string{
+		"codex":  "@openai/codex",
+		"claude": "@anthropic-ai/claude-code",
+	}
+	pkg, allowed := pkgByID[id]
 	if !allowed {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"ok":    false,

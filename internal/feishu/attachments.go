@@ -10,17 +10,13 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/agent-bridge/bot-hub/internal/im"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
 const maxAttachmentBytes = 20 << 20 // 20 MB safety cap
 
-type Attachment struct {
-	Type      string `json:"type"` // "image" | "file"
-	Key       string `json:"key"`
-	Name      string `json:"name"`
-	LocalPath string `json:"local_path"`
-}
+type Attachment = im.Attachment
 
 var safeFileRe = regexp.MustCompile(`[^a-zA-Z0-9._\-\p{Han}]+`)
 

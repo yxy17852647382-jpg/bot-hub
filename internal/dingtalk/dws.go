@@ -1,0 +1,465 @@
+package dingtalk
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/google/uuid"
+	qrcode "github.com/skip2/go-qrcode"
+)
+
+type DWSAccountStatus struct {
+	Installed bool   `json:"installed"`
+	BinPath   string `json:"bin_path,omitempty"`
+	Version   string `json:"version,omitempty"`
+	LoggedIn  bool   `json:"logged_in"`
+	UserName  string `json:"user_name,omitempty"`
+	OrgName   string `json:"org_name,omitempty"`
+	UserID    string `json:"user_id,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+type DWSLoginSession struct {
+	ID           string            `json:"id"`
+	Status       string            `json:"status"` // "pending" | "qr_ready" | "succeeded" | "failed"
+	VerifyURL    string            `json:"verify_url,omitempty"`
+	UserCode     string            `json:"user_code,omitempty"`
+	QRPNGDataURI string            `json:"qr_png_data_uri,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	Account      *DWSAccountStatus `json:"account,omitempty"`
+}
+
+type DWSChatItem struct {
+	ChatID   string `json:"chat_id"`
+	ChatType string `json:"chat_type"` // "p2p" | "group"
+	Name     string `json:"name"`
+	Muted    bool   `json:"muted,omitempty"`
+}
+
+type DWSMessage struct {
+	MessageID  string
+	ChatID     string
+	ChatType   string // "p2p" | "group"
+	ChatName   string
+	SenderID   string
+	SenderName string
+	Text       string
+	CreateMs   int64
+}
+
+var (
+	urlExtractRe  = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	codeExtractRe = regexp.MustCompile(`\b([A-Z0-9]{4}-[A-Z0-9]{4}|[A-Z0-9]{6,10})\b`)
+)
+
+func DetectDWSBinary(cfg *config.Config) string {
+	if cfg != nil && strings.TrimSpace(cfg.Binaries.Dws) != "" {
+		p := config.ExpandPath(cfg.Binaries.Dws)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	home, _ := os.UserHomeDir()
+	return config.DetectBinary(
+		"dws",
+		filepath.Join(home, ".local", "bin", "dws"),
+		"/opt/homebrew/bin/dws",
+		"/usr/local/bin/dws",
+	)
+}
+
+func runDWS(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	if bin == "" {
+		return nil, fmt.Errorf("未安装钉钉官方 CLI (dws)，请在「环境依赖」点击一键安装")
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return out, fmt.Errorf("%s", msg)
+	}
+	return out, nil
+}
+
+// QueryDWSStatus probes local dws installation and logged-in DingTalk account info.
+func QueryDWSStatus(ctx context.Context, bin string) DWSAccountStatus {
+	st := DWSAccountStatus{
+		Installed: bin != "",
+		BinPath:   bin,
+	}
+	if bin == "" {
+		return st
+	}
+	vCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(vCtx, bin, "--version").CombinedOutput(); err == nil {
+		st.Version = strings.TrimSpace(strings.Split(strings.TrimSpace(string(out)), "\n")[0])
+	}
+
+	sCtx, sCancel := context.WithTimeout(ctx, 6*time.Second)
+	defer sCancel()
+	raw, err := runDWS(sCtx, bin, "auth", "status", "--format", "json")
+	if err != nil {
+		return st
+	}
+	var obj map[string]any
+	if json.Unmarshal(extractJSONPayload(raw), &obj) != nil {
+		return st
+	}
+	logged := boolField(obj, "authenticated") || boolField(obj, "logged_in") || boolField(obj, "loggedIn")
+	if !logged {
+		if strField(obj, "status") == "authenticated" || strField(obj, "status") == "logged_in" {
+			logged = true
+		}
+	}
+	// Check nested profile / user / data structures used across dws versions
+	userObj := firstMap(obj, "user", "profile", "account", "data")
+	name := firstNonEmpty(strField(obj, "userName"), strField(obj, "name"), strField(userObj, "name"), strField(userObj, "nick"), strField(userObj, "userName"))
+	uid := firstNonEmpty(strField(obj, "userId"), strField(obj, "unionId"), strField(userObj, "userId"), strField(userObj, "staffId"), strField(userObj, "openId"))
+	org := firstNonEmpty(strField(obj, "orgName"), strField(obj, "corpName"), strField(userObj, "orgName"), strField(userObj, "corpName"))
+	if name != "" || uid != "" {
+		logged = true
+	}
+	st.LoggedIn = logged
+	st.UserName = name
+	st.UserID = uid
+	st.OrgName = org
+	return st
+}
+
+// DWSLoginManager manages concurrent `dws auth login --device` QR sessions.
+type DWSLoginManager struct {
+	mu       sync.RWMutex
+	sessions map[string]*DWSLoginSession
+}
+
+func NewDWSLoginManager() *DWSLoginManager {
+	return &DWSLoginManager{sessions: make(map[string]*DWSLoginSession)}
+}
+
+func (lm *DWSLoginManager) StartLogin(bin string) (*DWSLoginSession, error) {
+	if bin == "" {
+		return nil, fmt.Errorf("未安装钉钉官方 CLI (dws)，请先在「环境依赖」点击一键安装")
+	}
+	id := "dws-" + strings.ReplaceAll(uuid.New().String(), "-", "")[:10]
+	sess := &DWSLoginSession{ID: id, Status: "pending"}
+	lm.mu.Lock()
+	lm.sessions[id] = sess
+	lm.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	cmd := exec.CommandContext(ctx, bin, "auth", "login", "--device")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("启动 dws 登录失败: %w", err)
+	}
+
+	readyCh := make(chan struct{}, 1)
+	go func() {
+		defer cancel()
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+		var lines []string
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			lines = append(lines, line)
+			if u := urlExtractRe.FindString(line); u != "" && strings.Contains(u, "dingtalk") {
+				var qrURI string
+				if pngBytes, qErr := qrcode.Encode(u, qrcode.Medium, 260); qErr == nil {
+					qrURI = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+				}
+				lm.mu.Lock()
+				if sess.VerifyURL == "" {
+					sess.VerifyURL = u
+					sess.QRPNGDataURI = qrURI
+					sess.Status = "qr_ready"
+					select {
+					case readyCh <- struct{}{}:
+					default:
+					}
+				}
+				lm.mu.Unlock()
+			}
+			if m := codeExtractRe.FindString(line); m != "" && (strings.Contains(strings.ToLower(line), "code") || strings.Contains(line, "验证码")) {
+				lm.mu.Lock()
+				if sess.UserCode == "" {
+					sess.UserCode = m
+				}
+				lm.mu.Unlock()
+			}
+		}
+		waitErr := cmd.Wait()
+		acc := QueryDWSStatus(context.Background(), bin)
+		lm.mu.Lock()
+		if waitErr == nil || acc.LoggedIn {
+			sess.Status = "succeeded"
+			sess.Account = &acc
+		} else {
+			sess.Status = "failed"
+			tail := ""
+			if len(lines) > 0 {
+				tail = lines[len(lines)-1]
+			}
+			if tail != "" {
+				sess.Error = tail
+			} else {
+				sess.Error = waitErr.Error()
+			}
+		}
+		lm.mu.Unlock()
+		select {
+		case readyCh <- struct{}{}:
+		default:
+		}
+	}()
+
+	select {
+	case <-readyCh:
+	case <-time.After(10 * time.Second):
+	}
+	cp, _ := lm.GetSession(id)
+	return cp, nil
+}
+
+func (lm *DWSLoginManager) GetSession(id string) (*DWSLoginSession, bool) {
+	lm.mu.RLock()
+	defer lm.mu.RUnlock()
+	s, ok := lm.sessions[id]
+	if !ok {
+		return nil, false
+	}
+	cp := *s
+	return &cp, true
+}
+
+func DWSLogout(ctx context.Context, bin string) error {
+	if bin == "" {
+		return nil
+	}
+	_, err := runDWS(ctx, bin, "auth", "logout")
+	return err
+}
+
+func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error) {
+	raw, err := runDWS(ctx, bin, "chat", "+conversation-list", "--page-all", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	items := extractArrayPayload(raw)
+	out := make([]DWSChatItem, 0, len(items))
+	seen := map[string]bool{}
+	for _, it := range items {
+		cid := firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"), strField(it, "id"))
+		if cid == "" || seen[cid] {
+			continue
+		}
+		seen[cid] = true
+		name := firstNonEmpty(strField(it, "title"), strField(it, "name"), strField(it, "conversationTitle"), cid)
+		ct := "group"
+		rawType := strings.ToLower(firstNonEmpty(strField(it, "conversationType"), strField(it, "chatType"), strField(it, "type")))
+		if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" {
+			ct = "p2p"
+		}
+		out = append(out, DWSChatItem{
+			ChatID:   cid,
+			ChatType: ct,
+			Name:     name,
+			Muted:    boolField(it, "muted") || boolField(it, "isMuted") || boolField(it, "doNotDisturb"),
+		})
+	}
+	return out, nil
+}
+
+func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM, includeAtMe bool) ([]DWSMessage, error) {
+	var out []DWSMessage
+	seen := map[string]bool{}
+	startISO := since.Format(time.RFC3339)
+
+	parseItems := func(raw []byte, defaultType string) {
+		for _, it := range extractArrayPayload(raw) {
+			mid := firstNonEmpty(strField(it, "openMessageId"), strField(it, "messageId"), strField(it, "msgId"), strField(it, "id"))
+			if mid == "" || seen[mid] {
+				continue
+			}
+			txt := firstNonEmpty(strField(it, "text"), strField(it, "content"), strField(it, "summary"), strField(firstMap(it, "content"), "text"))
+			if strings.TrimSpace(txt) == "" {
+				continue
+			}
+			seen[mid] = true
+			cid := firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
+			ct := defaultType
+			rawType := strings.ToLower(firstNonEmpty(strField(it, "conversationType"), strField(it, "chatType")))
+			if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" {
+				ct = "p2p"
+			} else if rawType == "2" || rawType == "group" {
+				ct = "group"
+			}
+			senderID := firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenId"))
+			senderName := firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), senderID)
+			chatName := firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), cid)
+			out = append(out, DWSMessage{
+				MessageID:  mid,
+				ChatID:     cid,
+				ChatType:   ct,
+				ChatName:   chatName,
+				SenderID:   senderID,
+				SenderName: senderName,
+				Text:       strings.TrimSpace(txt),
+			})
+		}
+	}
+
+	var firstErr error
+	if includeDM {
+		if raw, err := runDWS(ctx, bin, "chat", "message", "list-all", "--start", startISO, "--page-all", "--no-reactions", "--format", "json"); err != nil {
+			firstErr = err
+		} else {
+			parseItems(raw, "p2p")
+		}
+	}
+	if includeAtMe {
+		if raw, err := runDWS(ctx, bin, "chat", "+at-me", "--page-all", "--no-reactions", "--format", "json"); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			parseItems(raw, "group")
+		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+func DWSSendMessage(ctx context.Context, bin, chatID, replyMsgID, text string) (string, error) {
+	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("chat_id and text required")
+	}
+	var args []string
+	if replyMsgID != "" {
+		args = []string{"chat", "+messages-reply", "--conversation-id", chatID, "--message-id", replyMsgID, "--content", text, "--yes", "--format", "json"}
+	} else {
+		args = []string{"chat", "+messages-send", "--conversation-id", chatID, "--content", text, "--yes", "--format", "json"}
+	}
+	raw, err := runDWS(ctx, bin, args...)
+	if err != nil {
+		return "", err
+	}
+	var obj map[string]any
+	if json.Unmarshal(extractJSONPayload(raw), &obj) == nil {
+		if mid := firstNonEmpty(strField(obj, "openMessageId"), strField(obj, "messageId"), strField(obj, "id")); mid != "" {
+			return mid, nil
+		}
+	}
+	return fmt.Sprintf("dws_%d", time.Now().UnixNano()), nil
+}
+
+func extractJSONPayload(raw []byte) []byte {
+	s := strings.TrimSpace(string(raw))
+	if idx := strings.IndexAny(s, "{["); idx >= 0 {
+		return []byte(s[idx:])
+	}
+	return raw
+}
+
+func extractArrayPayload(raw []byte) []map[string]any {
+	data := extractJSONPayload(raw)
+	var arr []map[string]any
+	if json.Unmarshal(data, &arr) == nil {
+		return arr
+	}
+	var obj map[string]any
+	if json.Unmarshal(data, &obj) != nil {
+		return nil
+	}
+	for _, k := range []string{"items", "messages", "conversations", "data", "list", "results"} {
+		if rawList, ok := obj[k].([]any); ok {
+			out := make([]map[string]any, 0, len(rawList))
+			for _, elem := range rawList {
+				if m, ok := elem.(map[string]any); ok {
+					out = append(out, m)
+				}
+			}
+			return out
+		}
+		if sub, ok := obj[k].(map[string]any); ok {
+			for _, sk := range []string{"items", "messages", "conversations", "list"} {
+				if rawList, ok := sub[sk].([]any); ok {
+					out := make([]map[string]any, 0, len(rawList))
+					for _, elem := range rawList {
+						if m, ok := elem.(map[string]any); ok {
+							out = append(out, m)
+						}
+					}
+					return out
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func firstMap(m map[string]any, keys ...string) map[string]any {
+	for _, k := range keys {
+		if sub, ok := m[k].(map[string]any); ok {
+			return sub
+		}
+	}
+	return nil
+}
+
+func strField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func boolField(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	if b, ok := m[key].(bool); ok {
+		return b
+	}
+	return false
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

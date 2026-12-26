@@ -16,7 +16,6 @@ type pendingBatch struct {
 
 // messageDebouncer merges rapid consecutive messages from the same (bot, chat, sender, thread)
 // within `window` into one combined turn so chat bursts don't trigger duplicate LLM runs.
-// @author xiuyu.yi
 type messageDebouncer struct {
 	mu      sync.Mutex
 	batches map[string]*pendingBatch

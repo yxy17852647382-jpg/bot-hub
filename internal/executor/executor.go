@@ -236,6 +236,9 @@ func buildCLIArgs(eng string, req RunRequest) []string {
 		if req.Effort != "" {
 			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", req.Effort))
 		}
+		if req.Fast {
+			args = append(args, "-c", `service_tier="fast"`)
+		}
 		for _, img := range req.Images {
 			if strings.TrimSpace(img) != "" {
 				args = append(args, "--image", img)

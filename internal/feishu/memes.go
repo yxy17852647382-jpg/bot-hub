@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,18 +122,37 @@ func PickMemeSmart(ctx context.Context, cfg *config.Config, memeDir, cacheDir, q
 
 func buildMemeHTTPClient(cfg *config.Config, timeout time.Duration) *http.Client {
 	tr := &http.Transport{}
+	px := ""
 	if cfg != nil {
-		px := strings.TrimSpace(cfg.Proxy.HTTPSProxy)
+		px = strings.TrimSpace(cfg.Proxy.HTTPSProxy)
 		if px == "" {
 			px = strings.TrimSpace(cfg.Proxy.HTTPProxy)
 		}
-		if px != "" {
-			if u, err := url.Parse(px); err == nil {
-				tr.Proxy = http.ProxyURL(u)
+	}
+	if px == "" {
+		for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				px = v
+				break
 			}
-		} else {
-			tr.Proxy = http.ProxyFromEnvironment
 		}
+	}
+	if px == "" {
+		for _, port := range []int{7901, 7890, 7897, 1087} {
+			addr := fmt.Sprintf("127.0.0.1:%d", port)
+			if c, err := net.DialTimeout("tcp", addr, 150*time.Millisecond); err == nil {
+				_ = c.Close()
+				px = "http://" + addr
+				break
+			}
+		}
+	}
+	if px != "" {
+		if u, err := url.Parse(px); err == nil {
+			tr.Proxy = http.ProxyURL(u)
+		}
+	} else {
+		tr.Proxy = http.ProxyFromEnvironment
 	}
 	return &http.Client{Timeout: timeout, Transport: tr}
 }
@@ -147,41 +167,32 @@ func pickOnlineMeme(ctx context.Context, cfg *config.Config, cacheDir, query str
 	}
 	client := buildMemeHTTPClient(cfg, 8*time.Second)
 
-	type providerFn func() []onlineMemeHit
-	var providers []providerFn
-	// Priority: user-configured keyed providers first, then free public MemeCub search
-	if strings.TrimSpace(cfg.Memes.KlipyAPIKey) != "" {
-		providers = append(providers, func() []onlineMemeHit {
-			return searchKlipy(ctx, client, q, strings.TrimSpace(cfg.Memes.KlipyAPIKey))
-		})
-	}
-	if strings.TrimSpace(cfg.Memes.RuseoAPIKey) != "" {
-		providers = append(providers, func() []onlineMemeHit {
-			return searchRuseo(ctx, client, q, strings.TrimSpace(cfg.Memes.RuseoAPIKey))
-		})
-	}
-	if strings.TrimSpace(cfg.Memes.ApiHZID) != "" && strings.TrimSpace(cfg.Memes.ApiHZKey) != "" {
-		providers = append(providers, func() []onlineMemeHit {
-			return searchApiHZ(ctx, client, q, strings.TrimSpace(cfg.Memes.ApiHZID), strings.TrimSpace(cfg.Memes.ApiHZKey))
-		})
-	}
-	// MemeCub works publicly without a token (and accepts an optional Bearer token)
-	providers = append(providers, func() []onlineMemeHit {
-		return searchMemeCub(ctx, client, q, strings.TrimSpace(cfg.Memes.MemeCubToken))
-	})
-
-	for _, fn := range providers {
-		hits := fn()
-		if len(hits) == 0 {
-			continue
+	var hits []onlineMemeHit
+	switch strings.ToLower(strings.TrimSpace(cfg.Memes.OnlineProvider)) {
+	case "klipy":
+		if k := strings.TrimSpace(cfg.Memes.KlipyAPIKey); k != "" {
+			hits = searchKlipy(ctx, client, q, k)
 		}
-		hit := hits[rand.Intn(len(hits))]
-		if localPath, err := downloadMemeImage(ctx, client, cacheDir, hit.URL); err == nil && localPath != "" {
-			return &MemeEntry{
-				Name:   hit.Title,
-				Path:   localPath,
-				Source: hit.Source,
-			}
+	case "ruseo":
+		if k := strings.TrimSpace(cfg.Memes.RuseoAPIKey); k != "" {
+			hits = searchRuseo(ctx, client, q, k)
+		}
+	case "apihz":
+		if id, k := strings.TrimSpace(cfg.Memes.ApiHZID), strings.TrimSpace(cfg.Memes.ApiHZKey); id != "" && k != "" {
+			hits = searchApiHZ(ctx, client, q, id, k)
+		}
+	default: // "memecub" (free public search + optional Bearer token)
+		hits = searchMemeCub(ctx, client, q, strings.TrimSpace(cfg.Memes.MemeCubToken))
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	hit := hits[rand.Intn(len(hits))]
+	if localPath, err := downloadMemeImage(ctx, client, cacheDir, hit.URL); err == nil && localPath != "" {
+		return &MemeEntry{
+			Name:   hit.Title,
+			Path:   localPath,
+			Source: hit.Source,
 		}
 	}
 	return nil

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/agent-bridge/bot-hub/internal/im"
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
@@ -18,41 +20,10 @@ import (
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
 
-type IncomingMessage struct {
-	BotID         string
-	MessageID     string
-	RootID        string
-	ParentID      string
-	ChatID        string
-	ChatType      string // "p2p" | "group"
-	MessageType   string // "text" | "post" | "image" | ...
-	ContentRaw    string
-	Text          string
-	SenderOpenID  string
-	SenderType    string // "user" | "app"
-	Mentions      []Mention
-	CreateTimeMs  int64
-}
-
-type Mention struct {
-	Key    string
-	OpenID string
-	Name   string
-}
-
-type CardAction struct {
-	BotID          string
-	OperatorOpenID string
-	MessageID      string
-	ActionValue    map[string]any
-}
-
-type ChatSummary struct {
-	ChatID      string `json:"chat_id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	ChatMode    string `json:"chat_mode"`
-}
+type IncomingMessage = im.IncomingMessage
+type Mention = im.Mention
+type CardAction = im.CardAction
+type ChatSummary = im.ChatSummary
 
 type BotClient struct {
 	BotID     string
@@ -64,6 +35,11 @@ type BotClient struct {
 	ws  *larkws.Client
 
 	connected atomic.Bool
+	connMu    sync.RWMutex
+	connState string // "disconnected" | "connecting" | "connected" | "reconnecting"
+	connSince int64
+	connErr   string
+
 	nameCache sync.Map // open_id -> display name
 	chatCache sync.Map // chat_id -> chat name
 
@@ -89,8 +65,35 @@ func NewBotClient(botID, appID, appSecret, brand string) *BotClient {
 	}
 }
 
+func (c *BotClient) Platform() string {
+	return im.PlatformFeishu
+}
+
 func (c *BotClient) IsConnected() bool {
 	return c.connected.Load()
+}
+
+func (c *BotClient) ConnectionInfo() (state string, connected bool, connectedAt int64, lastErr string) {
+	c.connMu.RLock()
+	defer c.connMu.RUnlock()
+	st := c.connState
+	if st == "" {
+		st = "disconnected"
+	}
+	return st, c.connected.Load(), c.connSince, c.connErr
+}
+
+func (c *BotClient) setConnState(state string, isConn bool, errMsg string) {
+	c.connected.Store(isConn)
+	c.connMu.Lock()
+	c.connState = state
+	if isConn {
+		c.connSince = time.Now().Unix()
+		c.connErr = ""
+	} else if errMsg != "" {
+		c.connErr = errMsg
+	}
+	c.connMu.Unlock()
 }
 
 func (c *BotClient) SetHandlers(
@@ -154,14 +157,31 @@ func (c *BotClient) StartWS(ctx context.Context) error {
 	wsOpts := []larkws.ClientOption{
 		larkws.WithEventHandler(disp),
 		larkws.WithLogLevel(larkcore.LogLevelWarn),
+		larkws.WithOnReady(func() {
+			c.setConnState("connected", true, "")
+		}),
+		larkws.WithOnReconnected(func() {
+			c.setConnState("connected", true, "")
+		}),
+		larkws.WithOnReconnecting(func() {
+			c.setConnState("reconnecting", false, "")
+		}),
+		larkws.WithOnDisconnected(func() {
+			c.setConnState("disconnected", false, "")
+		}),
 	}
 	if strings.EqualFold(c.Brand, "lark") {
 		wsOpts = append(wsOpts, larkws.WithDomain(lark.LarkBaseUrl))
 	}
 	c.ws = larkws.NewClient(c.AppID, c.AppSecret, wsOpts...)
-	c.connected.Store(true)
-	defer c.connected.Store(false)
-	return c.ws.Start(ctx)
+	c.setConnState("connecting", false, "")
+	err := c.ws.Start(ctx)
+	if err != nil {
+		c.setConnState("disconnected", false, err.Error())
+	} else {
+		c.setConnState("disconnected", false, "")
+	}
+	return err
 }
 
 func parseIncoming(botID string, ev *larkim.P2MessageReceiveV1Data) IncomingMessage {
@@ -317,11 +337,25 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, reply
 	return "", nil
 }
 
+func stripInternalCardMeta(card map[string]any) map[string]any {
+	if _, has := card["_meta"]; !has {
+		return card
+	}
+	clean := make(map[string]any, len(card))
+	for k, v := range card {
+		if k == "_meta" {
+			continue
+		}
+		clean[k] = v
+	}
+	return clean
+}
+
 func (c *BotClient) SendCard(ctx context.Context, receiveIDType, receiveID string, card map[string]any) (string, error) {
 	if c.api == nil {
 		return "", fmt.Errorf("feishu api client not initialized")
 	}
-	cb, _ := json.Marshal(card)
+	cb, _ := json.Marshal(stripInternalCardMeta(card))
 	req := larkim.NewCreateMessageReqBuilder().
 		ReceiveIdType(receiveIDType).
 		Body(larkim.NewCreateMessageReqBodyBuilder().
@@ -347,7 +381,7 @@ func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[s
 	if c.api == nil || messageID == "" {
 		return nil
 	}
-	cb, _ := json.Marshal(card)
+	cb, _ := json.Marshal(stripInternalCardMeta(card))
 	req := larkim.NewPatchMessageReqBuilder().
 		MessageId(messageID).
 		Body(larkim.NewPatchMessageReqBodyBuilder().
@@ -406,6 +440,68 @@ func (c *BotClient) DeleteReaction(ctx context.Context, messageID, reactionID st
 		return fmt.Errorf("feishu delete reaction failed (%d): %s", resp.Code, resp.Msg)
 	}
 	return nil
+}
+
+// FetchBotOpenID calls Feishu /open-apis/bot/v3/info using this bot's own AppID/AppSecret
+// to resolve its real bot open_id and prevent cross-bot identity collisions.
+func (c *BotClient) FetchBotOpenID(ctx context.Context) (string, string, error) {
+	if c.AppID == "" || c.AppSecret == "" {
+		return "", "", fmt.Errorf("missing app credentials")
+	}
+	_, openBase := oauthDomains(c.Brand)
+	hc := &http.Client{Timeout: 10 * time.Second}
+
+	tokBody, _ := json.Marshal(map[string]string{
+		"app_id":     c.AppID,
+		"app_secret": c.AppSecret,
+	})
+	tokReq, err := http.NewRequestWithContext(ctx, http.MethodPost, openBase+"/open-apis/auth/v3/tenant_access_token/internal", strings.NewReader(string(tokBody)))
+	if err != nil {
+		return "", "", err
+	}
+	tokReq.Header.Set("Content-Type", "application/json; charset=utf-8")
+	tokResp, err := hc.Do(tokReq)
+	if err != nil {
+		return "", "", err
+	}
+	defer tokResp.Body.Close()
+	var tokOut struct {
+		Code              int    `json:"code"`
+		Msg               string `json:"msg"`
+		TenantAccessToken string `json:"tenant_access_token"`
+	}
+	if err := json.NewDecoder(tokResp.Body).Decode(&tokOut); err != nil {
+		return "", "", err
+	}
+	if tokOut.Code != 0 || tokOut.TenantAccessToken == "" {
+		return "", "", fmt.Errorf("tenant token error (%d): %s", tokOut.Code, tokOut.Msg)
+	}
+
+	infoReq, err := http.NewRequestWithContext(ctx, http.MethodGet, openBase+"/open-apis/bot/v3/info", nil)
+	if err != nil {
+		return "", "", err
+	}
+	infoReq.Header.Set("Authorization", "Bearer "+tokOut.TenantAccessToken)
+	infoResp, err := hc.Do(infoReq)
+	if err != nil {
+		return "", "", err
+	}
+	defer infoResp.Body.Close()
+	var infoOut struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Bot  struct {
+			OpenID  string `json:"open_id"`
+			AppName string `json:"app_name"`
+		} `json:"bot"`
+	}
+	if err := json.NewDecoder(infoResp.Body).Decode(&infoOut); err != nil {
+		return "", "", err
+	}
+	if infoOut.Code != 0 {
+		return "", "", fmt.Errorf("bot info error (%d): %s", infoOut.Code, infoOut.Msg)
+	}
+	return strings.TrimSpace(infoOut.Bot.OpenID), strings.TrimSpace(infoOut.Bot.AppName), nil
 }
 
 func (c *BotClient) ListChats(ctx context.Context) ([]ChatSummary, error) {

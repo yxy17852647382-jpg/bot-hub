@@ -1,23 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
   <defs>
-    <linearGradient id="bh-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1E2421"/>
-      <stop offset="100%" stop-color="#0F1412"/>
+    <linearGradient id="bh-bg" x1="8" y1="0" x2="56" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22252D"/>
+      <stop offset="100%" stop-color="#111318"/>
     </linearGradient>
-    <linearGradient id="bh-accent" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#34D399"/>
-      <stop offset="100%" stop-color="#059669"/>
+    <linearGradient id="bh-rim" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bh-bg)"/>
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.5"/>
-  <!-- Hub connection rails -->
-  <path d="M20 21L32 32M44 21L32 32M32 32V46" stroke="url(#bh-accent)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Satellite engine/bot nodes -->
-  <circle cx="20" cy="21" r="4.5" fill="#F5F3EE"/>
-  <circle cx="44" cy="21" r="4.5" fill="#F5F3EE"/>
-  <circle cx="32" cy="46" r="4.5" fill="#F5F3EE"/>
-  <!-- Central active hub core -->
-  <circle cx="32" cy="32" r="7" fill="url(#bh-accent)"/>
-  <circle cx="32" cy="32" r="2.8" fill="#0F1412"/>
+  <rect width="64" height="64" rx="16" fill="url(#bh-bg)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="url(#bh-rim)" stroke-width="1.5"/>
+  <!-- Minimal organic cat-bot silhouette -->
+  <path d="M16.5 20.5C16.5 16.4 20.5 14.3 23.8 16.6L26.8 18.7C28.4 18.2 30.2 18 32 18C33.8 18 35.6 18.2 37.2 18.7L40.2 16.6C43.5 14.3 47.5 16.4 47.5 20.5V26.2C49.5 28.8 50.5 31.8 50.5 35C50.5 43.2 43 48.5 32 48.5C21 48.5 13.5 43.2 13.5 35C13.5 31.8 14.5 28.8 16.5 26.2V20.5Z" fill="#FFFFFF"/>
+  <!-- Expressive asymmetric eyes -->
+  <rect x="22.4" y="29.5" width="5.6" height="8.4" rx="2.8" fill="#14161B"/>
+  <rect x="35.6" y="31.5" width="6.6" height="4.8" rx="2.4" transform="rotate(-10 38.9 33.9)" fill="#14161B"/>
 </svg>

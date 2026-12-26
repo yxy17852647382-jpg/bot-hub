@@ -18,8 +18,10 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/assets"
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/custody"
+	"github.com/agent-bridge/bot-hub/internal/dingtalk"
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/router"
 	"github.com/agent-bridge/bot-hub/internal/sandbox"
 	"github.com/agent-bridge/bot-hub/internal/scheduler"
@@ -28,13 +30,14 @@ import (
 )
 
 type qrSetupSession struct {
-	ID         string                     `json:"id"`
-	Status     string                     `json:"status"` // "initializing" | "qr_ready" | "polling" | "succeeded" | "failed"
-	QR         *feishu.QRReadyInfo        `json:"qr,omitempty"`
+	ID         string                       `json:"id"`
+	Platform   string                       `json:"platform"` // "feishu" | "dingtalk"
+	Status     string                       `json:"status"`   // "initializing" | "qr_ready" | "polling" | "succeeded" | "failed"
+	QR         *feishu.QRReadyInfo          `json:"qr,omitempty"`
 	Result     *feishu.QRRegistrationResult `json:"result,omitempty"`
-	Error      string                     `json:"error,omitempty"`
-	BotName    string                     `json:"bot_name"`
-	UpdatedAt  int64                      `json:"updated_at"`
+	Error      string                       `json:"error,omitempty"`
+	BotName    string                       `json:"bot_name"`
+	UpdatedAt  int64                        `json:"updated_at"`
 }
 
 type Server struct {
@@ -45,6 +48,7 @@ type Server struct {
 	scheduler *scheduler.Scheduler
 
 	version    string
+	startedAt  time.Time
 	adminToken string
 	csrfToken  string
 
@@ -77,6 +81,7 @@ func NewServer(
 		router:     rt,
 		custody:    cm,
 		scheduler:  sc,
+		startedAt:  time.Now(),
 		adminToken: adminTok,
 		csrfToken:  csrfTok,
 		qrSessions: make(map[string]*qrSetupSession),
@@ -160,12 +165,31 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 
-	// Serve embedded Console UI HTML and BotHub SVG brand mark
+	// Serve embedded Console UI HTML, BotHub brand icon, and plush bot avatars
 	if r.Method == http.MethodGet && !strings.HasPrefix(path, "/api/") {
-		if path == "/favicon.svg" || path == "/favicon.png" || path == "/favicon.ico" {
+		if path == "/favicon.png" || path == "/favicon.ico" {
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			_, _ = w.Write(assets.FaviconPNG)
+			return
+		}
+		if path == "/favicon.svg" {
 			w.Header().Set("Content-Type", "image/svg+xml")
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 			_, _ = w.Write(assets.FaviconSVG)
+			return
+		}
+		if strings.HasPrefix(path, "/avatars/") && strings.HasSuffix(path, ".png") {
+			name := strings.TrimPrefix(path, "/avatars/")
+			if !strings.Contains(name, "/") && !strings.Contains(name, "..") {
+				if data, err := assets.AvatarsFS.ReadFile("avatars/" + name); err == nil {
+					w.Header().Set("Content-Type", "image/png")
+					w.Header().Set("Cache-Control", "public, max-age=86400")
+					_, _ = w.Write(data)
+					return
+				}
+			}
+			http.NotFound(w, r)
 			return
 		}
 		html := strings.ReplaceAll(string(assets.ConsoleUIHTML), "__FOB_CSRF_TOKEN__", s.csrfToken)
@@ -246,15 +270,27 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		if jobs == nil {
 			jobs = []store.ScheduledJob{}
 		}
+		enabledCnt := 0
+		for i := range jobs {
+			if b, ok := s.cfg.BotByID(jobs[i].BotID); ok {
+				jobs[i].BotName = b.Name
+			}
+			jobs[i].Running = s.scheduler.IsRunning(jobs[i].JobID)
+			if jobs[i].Enabled {
+				enabledCnt++
+				if jobs[i].NextRunAt == nil || *jobs[i].NextRunAt <= float64(time.Now().Unix()) {
+					if next := scheduler.NextRunTimestamp(jobs[i].CronExpr, jobs[i].Timezone); next != nil {
+						jobs[i].NextRunAt = next
+						_ = s.store.UpdateScheduledJobNextRun(jobs[i].JobID, next)
+					}
+				}
+			} else {
+				jobs[i].NextRunAt = nil
+			}
+		}
 		runs, _ := s.store.ListScheduledJobRuns(jobID, 30)
 		if runs == nil {
 			runs = []store.ScheduledJobRun{}
-		}
-		enabledCnt := 0
-		for _, j := range jobs {
-			if j.Enabled {
-				enabledCnt++
-			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"items":         jobs,
@@ -268,7 +304,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "next_runs": next})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "formatted": next, "next_runs": next})
 	case path == "/api/crons/save" && r.Method == http.MethodPost:
 		s.handleCronSave(w, r)
 	case path == "/api/crons/toggle" && r.Method == http.MethodPost:
@@ -277,22 +313,84 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleCronDelete(w, r)
 	case path == "/api/crons/run" && r.Method == http.MethodPost:
 		s.handleCronRun(w, r)
+	case path == "/api/crons/cancel" && r.Method == http.MethodPost:
+		s.handleCronCancel(w, r)
+	case path == "/api/crons/run-detail" && r.Method == http.MethodGet:
+		s.handleCronRunDetail(w, r)
 	case path == "/api/personal/state" && r.Method == http.MethodGet:
 		s.handlePersonalState(w, r)
-	case path == "/api/personal/candidates" && r.Method == http.MethodGet:
-		items, err := s.custody.ListCandidates(r.Context(), r.URL.Query().Get("q"))
+	case path == "/api/personal/oauth/start" && r.Method == http.MethodPost:
+		sess, err := s.custody.StartOAuthLogin()
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
-	case path == "/api/personal/sync-chats" && r.Method == http.MethodPost:
-		items, err := s.custody.SyncChats(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+	case path == "/api/personal/oauth/status" && r.Method == http.MethodGet:
+		sess, ok := s.custody.GetOAuthSession(r.URL.Query().Get("id"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "session_not_found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+	case path == "/api/personal/oauth/logout" && r.Method == http.MethodPost:
+		_ = s.custody.Logout()
+		pc := s.store.GetPersonalConfigFor("feishu")
+		pc.Enabled = false
+		_ = s.store.SavePersonalConfigFor("feishu", pc)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case path == "/api/personal/dingtalk/login/start" && r.Method == http.MethodPost:
+		sess, err := s.custody.StartDingTalkLogin()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+	case path == "/api/personal/dingtalk/login/status" && r.Method == http.MethodGet:
+		sess, ok := s.custody.GetDingTalkLoginSession(r.URL.Query().Get("id"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "session_not_found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+	case path == "/api/personal/dingtalk/logout" && r.Method == http.MethodPost:
+		_ = s.custody.LogoutDingTalk(r.Context())
+		pc := s.store.GetPersonalConfigFor("dingtalk")
+		pc.Enabled = false
+		_ = s.store.SavePersonalConfigFor("dingtalk", pc)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case path == "/api/personal/dingtalk/sync-chats" && r.Method == http.MethodPost:
+		items, err := s.custody.SyncDingTalkChats(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(items), "items": items})
+	case path == "/api/personal/dingtalk/poll-now" && r.Method == http.MethodPost:
+		res, _ := s.custody.PollDingTalkOnce(r.Context())
+		writeJSON(w, http.StatusOK, res)
+	case path == "/api/personal/candidates" && r.Method == http.MethodGet:
+		plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
+		items, err := s.custody.ListCandidatesFor(r.Context(), plat, r.URL.Query().Get("q"), r.URL.Query().Get("chat_type"))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "platform": plat, "items": items})
+	case path == "/api/personal/sync-chats" && r.Method == http.MethodPost:
+		plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
+		var items []custody.CandidateItem
+		var err error
+		if plat == im.PlatformDingTalk {
+			items, err = s.custody.SyncDingTalkChats(r.Context())
+		} else {
+			items, err = s.custody.SyncChats(r.Context())
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "platform": plat, "count": len(items), "items": items})
 	case path == "/api/message-image" && r.Method == http.MethodGet:
 		s.serveSafeLocalImage(w, r, filepath.Join(s.store.StateDir, "attachments"), r.URL.Query().Get("path"))
 	case path == "/api/meme-image" && r.Method == http.MethodGet:
@@ -304,8 +402,14 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/personal/rules/delete" && r.Method == http.MethodPost:
 		s.handlePersonalRuleDelete(w, r)
 	case path == "/api/personal/poll-now" && r.Method == http.MethodPost:
-		res, _ := s.custody.PollOnce(r.Context())
-		writeJSON(w, http.StatusOK, res)
+		plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
+		if plat == im.PlatformDingTalk {
+			res, _ := s.custody.PollDingTalkOnce(r.Context())
+			writeJSON(w, http.StatusOK, res)
+		} else {
+			res, _ := s.custody.PollOnce(r.Context())
+			writeJSON(w, http.StatusOK, res)
+		}
 	case path == "/api/personal/drafts/send" && r.Method == http.MethodPost:
 		s.handleDraftAction(w, r, "send")
 	case path == "/api/personal/drafts/todo" && r.Method == http.MethodPost:
@@ -332,12 +436,20 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleQRSetupStart(w, r)
 	case path == "/api/setup/feishu-qr/status" && r.Method == http.MethodGet:
 		s.handleQRSetupStatus(w, r)
+	case path == "/api/setup/dingtalk-qr/start" && r.Method == http.MethodPost:
+		s.handleDingTalkQRSetupStart(w, r)
+	case path == "/api/setup/dingtalk-qr/status" && r.Method == http.MethodGet:
+		s.handleQRSetupStatus(w, r)
 	case path == "/api/setup/feishu-permissions-json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"json": feishu.BulkPermissionsJSON()})
 	case path == "/api/deps/status" && r.Method == http.MethodGet:
 		s.handleDepsStatus(w, r)
 	case path == "/api/deps/install" && r.Method == http.MethodPost:
 		s.handleDepsInstall(w, r)
+	case path == "/api/monitor/overview" && r.Method == http.MethodGet:
+		s.handleMonitorOverview(w, r)
+	case path == "/api/monitor/logs" && r.Method == http.MethodGet:
+		s.handleMonitorLogs(w, r)
 	case path == "/api/system/version" && r.Method == http.MethodGet:
 		ver := s.version
 		if ver == "" {
@@ -401,7 +513,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, authed boo
 		resp["total_messages"] = s.store.CountMessages("")
 		resp["enabled_crons"] = s.store.CountEnabledCrons("")
 		resp["pending_personal_drafts"] = s.store.CountPendingPersonalDrafts()
-		resp["personal_custody_enabled"] = s.hasBoundBot() && s.store.GetPersonalConfig().Enabled
+		resp["personal_custody_enabled"] = s.hasBoundBot() && s.custody.AccountStatus().LoggedIn && s.store.GetPersonalConfig().Enabled
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -512,10 +624,15 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 			"strategy":          s.cfg.Memes.Strategy,
 			"local_weight":      s.cfg.Memes.LocalWeight,
 			"online_weight":     s.cfg.Memes.OnlineWeight,
+			"online_provider":   s.cfg.Memes.OnlineProvider,
+			"memecub_token":     s.cfg.Memes.MemeCubToken,
+			"klipy_api_key":     s.cfg.Memes.KlipyAPIKey,
+			"ruseo_api_key":     s.cfg.Memes.RuseoAPIKey,
+			"apihz_id":          s.cfg.Memes.ApiHZID,
+			"apihz_key":         s.cfg.Memes.ApiHZKey,
 			"has_memecub_token": strings.TrimSpace(s.cfg.Memes.MemeCubToken) != "",
 			"has_klipy_key":     strings.TrimSpace(s.cfg.Memes.KlipyAPIKey) != "",
 			"has_ruseo_key":     strings.TrimSpace(s.cfg.Memes.RuseoAPIKey) != "",
-			"apihz_id":          s.cfg.Memes.ApiHZID,
 			"has_apihz_key":     strings.TrimSpace(s.cfg.Memes.ApiHZKey) != "",
 		},
 		"orca_available":       s.router.OrcaAvailable(),
@@ -526,9 +643,18 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ActionID string `json:"action_id"`
 		Decision string `json:"decision"`
+		Approve  *bool  `json:"approve"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	appr, ok, err := s.router.DecideApproval(r.Context(), body.ActionID, body.Decision, "console")
+	dec := strings.TrimSpace(body.Decision)
+	if dec == "" && body.Approve != nil {
+		if *body.Approve {
+			dec = "approve"
+		} else {
+			dec = "reject"
+		}
+	}
+	appr, ok, err := s.router.DecideApproval(r.Context(), body.ActionID, dec, "console")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -632,10 +758,36 @@ func (s *Server) handleTodoDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCronSave(w http.ResponseWriter, r *http.Request) {
-	var job store.ScheduledJob
-	if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	var job store.ScheduledJob
+	if wrapped, ok := raw["job"]; ok && len(wrapped) > 0 {
+		if err := json.Unmarshal(wrapped, &job); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	} else {
+		b, _ := json.Marshal(raw)
+		if err := json.Unmarshal(b, &job); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	if strings.TrimSpace(job.Name) == "" || strings.TrimSpace(job.CronExpr) == "" || strings.TrimSpace(job.Prompt) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "任务名称、Cron 表达式与提示词不能为空"})
+		return
+	}
+	if _, err := scheduler.PreviewCron(job.CronExpr, job.Timezone, 1); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Cron 表达式无效：" + err.Error()})
+		return
+	}
+	if job.Enabled {
+		job.NextRunAt = scheduler.NextRunTimestamp(job.CronExpr, job.Timezone)
+	} else {
+		job.NextRunAt = nil
 	}
 	saved, err := s.store.UpsertScheduledJob(job)
 	if err != nil {
@@ -644,6 +796,18 @@ func (s *Server) handleCronSave(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.scheduler.Reload()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": saved})
+}
+
+func (s *Server) handleCronRunDetail(w http.ResponseWriter, r *http.Request) {
+	runID := strings.TrimSpace(r.URL.Query().Get("run_id"))
+	runs, _ := s.store.ListScheduledJobRuns("", 100)
+	for _, run := range runs {
+		if run.RunID == runID {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run": run})
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "run_not_found"})
 }
 
 func (s *Server) handleCronToggle(w http.ResponseWriter, r *http.Request) {
@@ -669,13 +833,34 @@ func (s *Server) handleCronDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCronRun(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		JobID          string `json:"job_id"`
+		DryRunDelivery bool   `json:"dry_run_delivery"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if strings.TrimSpace(body.JobID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "job_id_required"})
+		return
+	}
+	if s.scheduler.IsRunning(body.JobID) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "该定时任务正在执行中"})
+		return
+	}
+	go func() {
+		_, _ = s.scheduler.RunJob(context.Background(), body.JobID, "manual", body.DryRunDelivery)
+	}()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "dry_run": body.DryRunDelivery})
+}
+
+func (s *Server) handleCronCancel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
 		JobID string `json:"job_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	go func() {
-		_, _ = s.scheduler.RunJob(context.Background(), body.JobID, "manual")
-	}()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
+	if s.scheduler.CancelJob(body.JobID) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已发送停止信号"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "任务当前未在运行中"})
 }
 
 func (s *Server) hasBoundBot() bool {
@@ -687,37 +872,83 @@ func (s *Server) hasBoundBot() bool {
 	return false
 }
 
-func (s *Server) handlePersonalState(w http.ResponseWriter, _ *http.Request) {
-	cfg := s.store.GetPersonalConfig()
-	if !s.hasBoundBot() {
-		cfg.Enabled = false
+func (s *Server) handlePersonalState(w http.ResponseWriter, r *http.Request) {
+	plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
+	fsCfg := s.store.GetPersonalConfigFor("feishu")
+	dtCfg := s.store.GetPersonalConfigFor("dingtalk")
+	acc := s.custody.AccountStatus()
+	dtAcc := s.custody.DingTalkAccountStatus(r.Context())
+	if !s.hasBoundBot() || !acc.LoggedIn {
+		fsCfg.Enabled = false
 	}
-	rules, _ := s.store.ListPersonalRules()
+	if !dtAcc.Installed || !dtAcc.LoggedIn {
+		dtCfg.Enabled = false
+	}
+
+	activeCfg := fsCfg
+	if plat == im.PlatformDingTalk {
+		activeCfg = dtCfg
+	}
+	rules, _ := s.store.ListPersonalRulesFor(plat)
 	drafts, _ := s.store.ListPersonalDrafts("all", 80)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"config": cfg,
-		"rules":  rules,
-		"drafts": drafts,
+		"platform":         plat,
+		"config":           activeCfg,
+		"feishu_config":    fsCfg,
+		"dingtalk_config":  dtCfg,
+		"account":          acc,
+		"dingtalk_account": dtAcc,
+		"rules":            rules,
+		"drafts":           drafts,
 	})
 }
 
 func (s *Server) handlePersonalConfigSave(w http.ResponseWriter, r *http.Request) {
-	cur := s.store.GetPersonalConfig()
+	plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
+	cur := s.store.GetPersonalConfigFor(plat)
 	_ = json.NewDecoder(r.Body).Decode(&cur)
-	if cur.Enabled && !s.hasBoundBot() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先绑定至少一个飞书机器人后再开启个人消息托管"})
-		return
+	if cur.Enabled {
+		if plat == im.PlatformDingTalk {
+			st := s.custody.DingTalkAccountStatus(r.Context())
+			if !st.Installed {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先安装钉钉官方 CLI (dws) 并扫码登录个人钉钉后再开启托管"})
+				return
+			}
+			if !st.LoggedIn {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先点击「扫码登录个人钉钉」完成授权后再开启托管"})
+				return
+			}
+		} else {
+			if !s.hasBoundBot() {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先绑定至少一个飞书机器人后再开启个人飞书托管"})
+				return
+			}
+			if !s.custody.AccountStatus().LoggedIn {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先点击「扫码登录个人飞书」完成授权后再开启托管"})
+				return
+			}
+		}
 	}
-	if err := s.store.SavePersonalConfig(cur); err != nil {
+	if err := s.store.SavePersonalConfigFor(plat, cur); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": s.store.GetPersonalConfig()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "platform": plat, "config": s.store.GetPersonalConfigFor(plat)})
 }
 
 func (s *Server) handlePersonalRuleSave(w http.ResponseWriter, r *http.Request) {
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	var rule store.PersonalCustodyRule
-	_ = json.NewDecoder(r.Body).Decode(&rule)
+	if wrapped, ok := raw["rule"]; ok && len(wrapped) > 0 {
+		_ = json.Unmarshal(wrapped, &rule)
+	} else {
+		b, _ := json.Marshal(raw)
+		_ = json.Unmarshal(b, &rule)
+	}
 	if rule.ChatID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "chat_id_required"})
 		return
@@ -787,7 +1018,6 @@ func (s *Server) safeBoundBots() []config.BotConfig {
 			continue
 		}
 		b.HasAppSecret = strings.TrimSpace(b.AppSecret) != ""
-		b.AppSecret = ""
 		out = append(out, b)
 	}
 	return out
@@ -801,13 +1031,27 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if strings.TrimSpace(body.Bot.BotID) == "" {
+		body.Bot.BotID = s.cfg.AllocateBotID(body.Bot.Name, body.Bot.AppID)
+	}
+	prev, existed := s.cfg.BotByID(body.Bot.BotID)
 	s.cfg.UpsertBot(body.Bot)
+	saved, _ := s.cfg.BotByID(body.Bot.BotID)
 	_ = s.cfg.EnsureDirs()
 	_ = s.cfg.Save()
-	if s.onBotAdded != nil && body.Bot.AppID != "" && body.Bot.AppSecret != "" {
-		s.onBotAdded(body.Bot)
+
+	needReconnect := !existed ||
+		prev.Platform != saved.Platform ||
+		prev.AppID != saved.AppID ||
+		(body.Bot.AppSecret != "" && prev.AppSecret != saved.AppSecret) ||
+		prev.Brand != saved.Brand ||
+		prev.RobotCode != saved.RobotCode ||
+		prev.CardTemplateID != saved.CardTemplateID ||
+		s.router.BotClient(saved.BotID) == nil
+	if needReconnect && s.onBotAdded != nil && saved.AppID != "" && saved.AppSecret != "" {
+		s.onBotAdded(saved)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bots": s.safeBoundBots()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot": saved, "bots": s.safeBoundBots()})
 }
 
 func (s *Server) handleBotDelete(w http.ResponseWriter, r *http.Request) {
@@ -831,10 +1075,14 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 		BotID string `json:"bot_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	bot, _ := s.cfg.BotByID(body.BotID)
+	bot, ok := s.cfg.BotByID(body.BotID)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
+		return
+	}
 	client := s.router.BotClient(bot.BotID)
 	if client == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_connected"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("机器人「%s」尚未建立飞书连接，请先核对凭证", bot.Name)})
 		return
 	}
 	chats, err := client.ListChats(r.Context())
@@ -842,7 +1090,66 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "chats": chats})
+
+	existingByID := make(map[string]config.GroupRule, len(bot.Groups))
+	for _, g := range bot.Groups {
+		if g.ChatID != "" {
+			existingByID[g.ChatID] = g
+		}
+	}
+	defRole := strings.TrimSpace(bot.DefaultGroupRole)
+	if defRole == "" {
+		defRole = "work_follow"
+	}
+
+	merged := make([]config.GroupRule, 0, len(chats))
+	added := make([]config.GroupRule, 0)
+	seen := make(map[string]struct{}, len(chats))
+	for _, c := range chats {
+		cid := strings.TrimSpace(c.ChatID)
+		if cid == "" {
+			continue
+		}
+		seen[cid] = struct{}{}
+		if old, exists := existingByID[cid]; exists {
+			if strings.TrimSpace(c.Name) != "" {
+				old.Name = strings.TrimSpace(c.Name)
+			}
+			merged = append(merged, old)
+		} else {
+			ng := config.GroupRule{
+				ChatID:         cid,
+				Name:           strings.TrimSpace(c.Name),
+				Role:           defRole,
+				ReplyPlacement: "auto",
+				AllowA2ABots:   false,
+			}
+			merged = append(merged, ng)
+			added = append(added, ng)
+		}
+	}
+	// Preserve any manually added groups that weren't in ListChats? Keep only active ones from Feishu + report removed count
+	removed := 0
+	for cid := range existingByID {
+		if _, ok := seen[cid]; !ok {
+			removed++
+		}
+	}
+
+	bot.Groups = merged
+	s.cfg.UpsertBot(bot)
+	_ = s.cfg.Save()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"bot_id":  bot.BotID,
+		"chats":   chats,
+		"groups":  bot.Groups,
+		"added":   added,
+		"removed": removed,
+		"total":   len(bot.Groups),
+		"bots":    s.safeBoundBots(),
+	})
 }
 
 func (s *Server) handleConfigGroups(w http.ResponseWriter, r *http.Request) {
@@ -852,18 +1159,22 @@ func (s *Server) handleConfigGroups(w http.ResponseWriter, r *http.Request) {
 		Groups           []config.GroupRule `json:"groups"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	bot, _ := s.cfg.BotByID(body.BotID)
+	bot, ok := s.cfg.BotByID(body.BotID)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
+		return
+	}
+	if body.Groups == nil {
+		body.Groups = []config.GroupRule{}
+	}
 	bot.Groups = body.Groups
 	if strings.TrimSpace(body.DefaultGroupRole) != "" {
 		bot.DefaultGroupRole = strings.TrimSpace(body.DefaultGroupRole)
-		if bot.IsPrimary {
-			s.cfg.Policy.DefaultGroupRole = bot.DefaultGroupRole
-		}
 	}
 	s.cfg.UpsertBot(bot)
 	_ = s.cfg.Save()
 	safeBots := s.safeBoundBots()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "groups": bot.Groups, "default_group_role": bot.DefaultGroupRole, "bots": safeBots})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot_id": bot.BotID, "groups": bot.Groups, "default_group_role": bot.DefaultGroupRole, "bots": safeBots})
 }
 
 func (s *Server) handleConfigRouter(w http.ResponseWriter, r *http.Request) {
@@ -888,9 +1199,10 @@ func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Enabled      *bool   `json:"enabled"`
 		Strategy     *string `json:"strategy"`
-		LocalWeight  *int    `json:"local_weight"`
-		OnlineWeight *int    `json:"online_weight"`
-		Weights      *struct {
+		LocalWeight    *int    `json:"local_weight"`
+		OnlineWeight   *int    `json:"online_weight"`
+		OnlineProvider *string `json:"online_provider"`
+		Weights        *struct {
 			Local   int `json:"local"`
 			Memecub int `json:"memecub"`
 		} `json:"weights"`
@@ -913,6 +1225,9 @@ func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 	if body.OnlineWeight != nil && *body.OnlineWeight > 0 {
 		s.cfg.Memes.OnlineWeight = *body.OnlineWeight
 	}
+	if body.OnlineProvider != nil && strings.TrimSpace(*body.OnlineProvider) != "" {
+		s.cfg.Memes.OnlineProvider = strings.ToLower(strings.TrimSpace(*body.OnlineProvider))
+	}
 	if body.Weights != nil {
 		if body.Weights.Local > 0 {
 			s.cfg.Memes.LocalWeight = body.Weights.Local
@@ -921,24 +1236,21 @@ func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 			s.cfg.Memes.OnlineWeight = body.Weights.Memecub
 		}
 	}
-	applySecret := func(dst *string, val *string) {
-		if val == nil {
-			return
-		}
-		v := strings.TrimSpace(*val)
-		if v == "__CLEAR__" {
-			*dst = ""
-		} else if v != "" {
-			*dst = v
-		}
+	if body.MemeCubToken != nil {
+		s.cfg.Memes.MemeCubToken = strings.TrimSpace(*body.MemeCubToken)
 	}
-	applySecret(&s.cfg.Memes.MemeCubToken, body.MemeCubToken)
-	applySecret(&s.cfg.Memes.KlipyAPIKey, body.KlipyAPIKey)
-	applySecret(&s.cfg.Memes.RuseoAPIKey, body.RuseoAPIKey)
+	if body.KlipyAPIKey != nil {
+		s.cfg.Memes.KlipyAPIKey = strings.TrimSpace(*body.KlipyAPIKey)
+	}
+	if body.RuseoAPIKey != nil {
+		s.cfg.Memes.RuseoAPIKey = strings.TrimSpace(*body.RuseoAPIKey)
+	}
 	if body.ApiHZID != nil {
 		s.cfg.Memes.ApiHZID = strings.TrimSpace(*body.ApiHZID)
 	}
-	applySecret(&s.cfg.Memes.ApiHZKey, body.ApiHZKey)
+	if body.ApiHZKey != nil {
+		s.cfg.Memes.ApiHZKey = strings.TrimSpace(*body.ApiHZKey)
+	}
 	_ = s.cfg.Save()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
@@ -947,10 +1259,15 @@ func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 			"strategy":          s.cfg.Memes.Strategy,
 			"local_weight":      s.cfg.Memes.LocalWeight,
 			"online_weight":     s.cfg.Memes.OnlineWeight,
+			"online_provider":   s.cfg.Memes.OnlineProvider,
+			"memecub_token":     s.cfg.Memes.MemeCubToken,
+			"klipy_api_key":     s.cfg.Memes.KlipyAPIKey,
+			"ruseo_api_key":     s.cfg.Memes.RuseoAPIKey,
+			"apihz_id":          s.cfg.Memes.ApiHZID,
+			"apihz_key":         s.cfg.Memes.ApiHZKey,
 			"has_memecub_token": strings.TrimSpace(s.cfg.Memes.MemeCubToken) != "",
 			"has_klipy_key":     strings.TrimSpace(s.cfg.Memes.KlipyAPIKey) != "",
 			"has_ruseo_key":     strings.TrimSpace(s.cfg.Memes.RuseoAPIKey) != "",
-			"apihz_id":          s.cfg.Memes.ApiHZID,
 			"has_apihz_key":     strings.TrimSpace(s.cfg.Memes.ApiHZKey) != "",
 		},
 	})
@@ -1088,8 +1405,8 @@ func (s *Server) handleQRSetupStart(w http.ResponseWriter, r *http.Request) {
 			if name == "" {
 				name = "BotHub"
 			}
-			botID := config.SanitizeBotID(name)
-			isPrimary := s.cfg.Feishu.AppID == ""
+			botID := s.cfg.AllocateBotID(name, res.AppID)
+			isPrimary := len(s.cfg.Bots) == 0 || s.cfg.Feishu.AppID == ""
 			if isPrimary {
 				s.cfg.Feishu.AppID = res.AppID
 				s.cfg.Feishu.AppSecret = res.AppSecret
@@ -1122,19 +1439,11 @@ func (s *Server) handleQRSetupStart(w http.ResponseWriter, r *http.Request) {
 					s.onBotAdded(pb)
 				}
 			} else {
-				nb := s.cfg.PrimaryBot()
-				nb.BotID = botID
-				nb.Name = name
+				nb := s.cfg.NewBotDefaults(botID, name)
 				nb.IsPrimary = false
 				nb.AppID = res.AppID
 				nb.AppSecret = res.AppSecret
 				nb.Brand = res.Brand
-				nb.EnableRead = true
-				nb.EnableWrite = true
-				nb.EnableCasual = false
-				nb.DefaultGroupRole = "work_follow"
-				nb.ConsultProject = filepath.Join(s.cfg.Service.BotHubRoot, "bots", botID, "consult")
-				nb.WorkExecProject = filepath.Join(s.cfg.Service.BotHubRoot, "bots", botID, "work")
 				if res.OwnerOpenID != "" {
 					nb.OwnerOpenID = res.OwnerOpenID
 				}
@@ -1144,6 +1453,105 @@ func (s *Server) handleQRSetupStart(w http.ResponseWriter, r *http.Request) {
 				if s.onBotAdded != nil {
 					s.onBotAdded(nb)
 				}
+			}
+		}
+		sess.UpdatedAt = time.Now().Unix()
+		s.qrMu.Unlock()
+		select {
+		case qrReadyCh <- struct{}{}:
+		default:
+		}
+	}()
+
+	select {
+	case <-qrReadyCh:
+	case <-time.After(10 * time.Second):
+	}
+	s.qrMu.RLock()
+	out := *sess
+	s.qrMu.RUnlock()
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDingTalkQRSetupStart(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BotName string `json:"bot_name"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if strings.TrimSpace(body.BotName) == "" {
+		body.BotName = "钉钉助手"
+	}
+
+	sessID := fmt.Sprintf("dtqr-%d", time.Now().UnixNano())
+	sess := &qrSetupSession{
+		ID:        sessID,
+		Platform:  im.PlatformDingTalk,
+		Status:    "initializing",
+		BotName:   body.BotName,
+		UpdatedAt: time.Now().Unix(),
+	}
+	s.qrMu.Lock()
+	s.qrSessions[sessID] = sess
+	s.qrMu.Unlock()
+
+	qrReadyCh := make(chan struct{}, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		res, err := dingtalk.RegisterBotViaQR(ctx, dingtalk.QRRegistrationParams{
+			OnQRCode: func(info dingtalk.QRReadyInfo) {
+				s.qrMu.Lock()
+				sess.Status = "qr_ready"
+				sess.QR = &feishu.QRReadyInfo{
+					URL:        info.VerificationURL,
+					ExpireIn:   info.ExpiresIn,
+					ASCII:      info.ASCII,
+					PNGDataURI: info.QRDataURI,
+				}
+				sess.UpdatedAt = time.Now().Unix()
+				s.qrMu.Unlock()
+				select {
+				case qrReadyCh <- struct{}{}:
+				default:
+				}
+			},
+			OnStatus: func(_ string) {
+				s.qrMu.Lock()
+				if sess.Status == "qr_ready" {
+					sess.Status = "polling"
+				}
+				sess.UpdatedAt = time.Now().Unix()
+				s.qrMu.Unlock()
+			},
+		})
+		s.qrMu.Lock()
+		if err != nil {
+			sess.Status = "failed"
+			sess.Error = err.Error()
+		} else {
+			sess.Status = "succeeded"
+			sess.Result = &feishu.QRRegistrationResult{
+				AppID:     res.ClientID,
+				AppSecret: res.ClientSecret,
+				Brand:     "dingtalk",
+			}
+			name := strings.TrimSpace(body.BotName)
+			if name == "" {
+				name = "钉钉助手"
+			}
+			botID := s.cfg.AllocateBotID(name, res.ClientID)
+			nb := s.cfg.NewBotDefaults(botID, name)
+			nb.Platform = im.PlatformDingTalk
+			nb.IsPrimary = len(s.cfg.Bots) == 0
+			nb.AppID = res.ClientID
+			nb.AppSecret = res.ClientSecret
+			nb.RobotCode = res.ClientID
+			nb.DefaultGroupRole = "work_mentions"
+			s.cfg.UpsertBot(nb)
+			_ = s.cfg.EnsureDirs()
+			_ = s.cfg.Save()
+			if s.onBotAdded != nil {
+				s.onBotAdded(nb)
 			}
 		}
 		sess.UpdatedAt = time.Now().Unix()

@@ -1,0 +1,440 @@
+package console
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/agent-bridge/bot-hub/internal/im"
+	"github.com/agent-bridge/bot-hub/internal/sandbox"
+	"github.com/agent-bridge/bot-hub/internal/scheduler"
+	"github.com/agent-bridge/bot-hub/internal/service"
+	"github.com/agent-bridge/bot-hub/internal/store"
+)
+
+// Monitor endpoints for the BotHub real-time monitoring dashboard.
+
+func processRSSMB() float64 {
+	out, err := exec.Command("ps", "-o", "rss=", "-p", strconv.Itoa(os.Getpid())).Output()
+	if err != nil {
+		return 0
+	}
+	kb, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil || kb <= 0 {
+		return 0
+	}
+	return kb / 1024.0
+}
+
+func dirSizeAndCount(root string) (int64, int) {
+	var total int64
+	var files int
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d == nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			total += info.Size()
+			files++
+		}
+		return nil
+	})
+	return total, files
+}
+
+func (s *Server) computeStorageUsage() map[string]any {
+	var dbBytes int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if info, err := os.Stat(s.store.DBPath + suffix); err == nil {
+			dbBytes += info.Size()
+		}
+	}
+	attBytes, attCount := dirSizeAndCount(filepath.Join(s.store.StateDir, "attachments"))
+	logBytes, logCount := dirSizeAndCount(s.cfg.LogsDir())
+
+	var wtBytes int64
+	var wtCount int
+	for _, b := range s.cfg.Bots {
+		if strings.TrimSpace(b.AppID) == "" {
+			continue
+		}
+		wtDir := s.cfg.BotWorktreesDir(b.BotID)
+		wts := sandbox.ListWorktrees(wtDir)
+		wtCount += len(wts)
+		sz, _ := dirSizeAndCount(wtDir)
+		wtBytes += sz
+	}
+
+	return map[string]any{
+		"root":              s.cfg.Service.BotHubRoot,
+		"db_bytes":          dbBytes,
+		"attachments_bytes": attBytes,
+		"attachments_count": attCount,
+		"logs_bytes":        logBytes,
+		"logs_count":        logCount,
+		"worktrees_bytes":   wtBytes,
+		"worktrees_count":   wtCount,
+		"total_bytes":       dbBytes + attBytes + logBytes + wtBytes,
+	}
+}
+
+func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
+	window := strings.TrimSpace(r.URL.Query().Get("window"))
+	if window != "7d" {
+		window = "24h"
+	}
+
+	stats := s.store.QueryMonitorStats(window)
+	byBotMap := make(map[string]store.BotMetricRow, len(stats.ByBot))
+	for _, m := range stats.ByBot {
+		byBotMap[config.SanitizeBotID(m.BotID)] = m
+	}
+
+	activeWorks := s.store.ListActiveWorkItems(24)
+	activeWorksByBot := map[string]int{}
+	for _, w := range activeWorks {
+		activeWorksByBot[config.SanitizeBotID(w.BotID)]++
+	}
+
+	// Scheduled jobs live summary (also count per-bot enabled/running crons)
+	jobs, _ := s.store.ListScheduledJobs("")
+	enabledCrons := 0
+	runningJobs := make([]map[string]any, 0)
+	runningCronsByBot := map[string]int{}
+	enabledCronsByBot := map[string]int{}
+	totalCronsByBot := map[string]int{}
+	var nextRunAt *float64
+	nextJobName := ""
+	nowUnix := float64(time.Now().Unix())
+	for _, j := range jobs {
+		bid := config.SanitizeBotID(j.BotID)
+		totalCronsByBot[bid]++
+		if s.scheduler.IsRunning(j.JobID) {
+			runningCronsByBot[bid]++
+			runningJobs = append(runningJobs, map[string]any{
+				"job_id": j.JobID,
+				"name":   j.Name,
+				"bot_id": j.BotID,
+			})
+		}
+		if j.Enabled {
+			enabledCrons++
+			enabledCronsByBot[bid]++
+			nr := j.NextRunAt
+			if nr == nil || *nr <= nowUnix {
+				nr = scheduler.NextRunTimestamp(j.CronExpr, j.Timezone)
+			}
+			if nr != nil && (nextRunAt == nil || *nr < *nextRunAt) {
+				v := *nr
+				nextRunAt = &v
+				nextJobName = j.Name
+			}
+		}
+	}
+
+	// Per-bot live status & metrics
+	botNames := map[string]string{}
+	botPlatforms := map[string]string{}
+	byPlatform := map[string]map[string]int{}
+	botsOut := make([]map[string]any, 0, len(s.cfg.Bots))
+	connectedCount := 0
+	hasFeishuBot := false
+	for _, b := range s.cfg.Bots {
+		if strings.TrimSpace(b.AppID) == "" {
+			continue
+		}
+		bid := config.SanitizeBotID(b.BotID)
+		plat := im.NormalizePlatform(b.Platform)
+		botNames[bid] = b.Name
+		botPlatforms[bid] = plat
+		if plat == im.PlatformFeishu && strings.TrimSpace(b.AppSecret) != "" {
+			hasFeishuBot = true
+		}
+		connState, conn, connAt, connErr := s.router.BotConnectionInfo(b.BotID)
+		if conn {
+			connectedCount++
+		}
+		pm := byPlatform[plat]
+		if pm == nil {
+			pm = map[string]int{"total": 0, "connected": 0}
+			byPlatform[plat] = pm
+		}
+		pm["total"]++
+		if conn {
+			pm["connected"]++
+		}
+		bm := byBotMap[bid]
+		cb := stats.CronByBot[bid]
+		botsOut = append(botsOut, map[string]any{
+			"bot_id":            b.BotID,
+			"name":              b.Name,
+			"platform":          plat,
+			"avatar":            b.Avatar,
+			"app_id":            b.AppID,
+			"brand":             b.Brand,
+			"connected":         conn,
+			"conn_state":        connState,
+			"connected_at":      connAt,
+			"conn_error":        connErr,
+			"group_count":       len(b.Groups),
+			"active_works":      activeWorksByBot[bid],
+			"running_crons":     runningCronsByBot[bid],
+			"enabled_crons":     enabledCronsByBot[bid],
+			"total_crons":       totalCronsByBot[bid],
+			"cron_24h_ok":       cb[0],
+			"cron_24h_failed":   cb[1],
+			"pending_approvals": s.store.CountPendingApprovals(b.BotID),
+			"msg_count":         bm.Total,
+			"ignored_count":     bm.Ignored,
+			"error_count":       bm.Errors,
+			"avg_duration_ms":   bm.AvgDurationMs,
+			"max_duration_ms":   bm.MaxDurationMs,
+			"last_message_at":   bm.LastMessageAt,
+		})
+	}
+
+	// Enrich top_chats with friendly bot_name and platform
+	topChats := make([]map[string]any, 0, len(stats.TopChats))
+	for _, c := range stats.TopChats {
+		bid := config.SanitizeBotID(c.BotID)
+		bname := botNames[bid]
+		if bname == "" {
+			bname = c.BotID
+		}
+		plat := botPlatforms[bid]
+		if plat == "" {
+			if strings.HasPrefix(c.ChatID, "dt:") {
+				plat = im.PlatformDingTalk
+			} else {
+				plat = im.PlatformFeishu
+			}
+		}
+		topChats = append(topChats, map[string]any{
+			"chat_id":         c.ChatID,
+			"chat_name":       c.ChatName,
+			"chat_type":       c.ChatType,
+			"bot_id":          c.BotID,
+			"bot_name":        bname,
+			"platform":        plat,
+			"total":           c.Total,
+			"active":          c.Active,
+			"ignored":         c.Ignored,
+			"avg_duration_ms": c.AvgDurationMs,
+		})
+	}
+
+	// Personal custody live summary (independent per-platform config & polling for Feishu and DingTalk)
+	fsPC := s.store.GetPersonalConfigFor("feishu")
+	dtPC := s.store.GetPersonalConfigFor("dingtalk")
+	acc := s.custody.AccountStatus()
+	dtCtx, dtCancel := context.WithTimeout(r.Context(), 2*time.Second)
+	dtAcc := s.custody.DingTalkAccountStatus(dtCtx)
+	dtCancel()
+	pendingDrafts := s.store.CountPendingPersonalDrafts()
+
+	feishuLoggedIn := acc.LoggedIn
+	dingtalkLoggedIn := dtAcc.LoggedIn
+	feishuActive := fsPC.Enabled && hasFeishuBot && feishuLoggedIn
+	dingtalkActive := dtPC.Enabled && dingtalkLoggedIn
+	anyPersonalLoggedIn := feishuLoggedIn || dingtalkLoggedIn
+	personalActive := feishuActive || dingtalkActive
+
+	personalPlatforms := []map[string]any{
+		{
+			"platform":              im.PlatformFeishu,
+			"enabled":               feishuActive,
+			"config_enabled":        fsPC.Enabled,
+			"logged_in":             feishuLoggedIn,
+			"installed":             true,
+			"user_name":             acc.UserName,
+			"open_id":               acc.OpenID,
+			"expires_at":            acc.ExpiresAt,
+			"poll_interval_seconds": fsPC.PollIntervalSeconds,
+			"last_poll_at":          fsPC.LastPollAt,
+			"last_error":            fsPC.LastError,
+			"funnel":                stats.PersonalFunnelByPlatform[im.PlatformFeishu],
+		},
+		{
+			"platform":              im.PlatformDingTalk,
+			"enabled":               dingtalkActive,
+			"config_enabled":        dtPC.Enabled,
+			"logged_in":             dingtalkLoggedIn,
+			"installed":             dtAcc.Installed,
+			"user_name":             dtAcc.UserName,
+			"org_name":              dtAcc.OrgName,
+			"poll_interval_seconds": dtPC.PollIntervalSeconds,
+			"last_poll_at":          dtPC.LastPollAt,
+			"last_error":            dtPC.LastError,
+			"funnel":                stats.PersonalFunnelByPlatform[im.PlatformDingTalk],
+		},
+	}
+
+	alerts := make([]store.MonitorAlert, 0, len(stats.RecentErrors)+2)
+	for _, a := range stats.RecentErrors {
+		if a.BotID != "" {
+			bid := config.SanitizeBotID(a.BotID)
+			if bn := botNames[bid]; bn != "" {
+				a.BotName = bn
+			}
+			if pl := botPlatforms[bid]; pl != "" {
+				a.Platform = pl
+			}
+		}
+		alerts = append(alerts, a)
+	}
+	if strings.TrimSpace(dtPC.LastError) != "" {
+		alerts = append([]store.MonitorAlert{{
+			Kind:      "personal",
+			BotID:     dtPC.DefaultBotID,
+			Platform:  im.PlatformDingTalk,
+			Title:     "个人托管轮询异常",
+			Detail:    dtPC.LastError,
+			Timestamp: dtPC.LastPollAt,
+		}}, alerts...)
+	}
+	if strings.TrimSpace(fsPC.LastError) != "" {
+		alerts = append([]store.MonitorAlert{{
+			Kind:      "personal",
+			BotID:     fsPC.DefaultBotID,
+			Platform:  im.PlatformFeishu,
+			Title:     "个人托管轮询异常",
+			Detail:    fsPC.LastError,
+			Timestamp: fsPC.LastPollAt,
+		}}, alerts...)
+	}
+
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	rssMB := processRSSMB()
+	heapMB := float64(ms.Alloc) / (1024 * 1024)
+	if rssMB <= 0 {
+		rssMB = float64(ms.Sys) / (1024 * 1024)
+	}
+	ver := s.version
+	if ver == "" {
+		ver = "v0.1.0"
+	}
+
+	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)
+	if recentCronRuns == nil {
+		recentCronRuns = []store.ScheduledJobRun{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generated_at": float64(time.Now().Unix()),
+		"service": map[string]any{
+			"version":        ver,
+			"started_at":     float64(s.startedAt.Unix()),
+			"uptime_seconds": int64(time.Since(s.startedAt).Seconds()),
+			"enabled":        s.cfg.Policy.Enabled,
+			"service_loaded": service.IsLoaded(),
+			"host":           s.cfg.Console.Host,
+			"port":           s.cfg.Console.Port,
+			"goroutines":     runtime.NumGoroutine(),
+			"mem_rss_mb":     fmt.Sprintf("%.1f", rssMB),
+			"mem_alloc_mb":   fmt.Sprintf("%.1f", heapMB),
+			"go_version":     runtime.Version(),
+		},
+		"bots": map[string]any{
+			"total":       len(botsOut),
+			"connected":   connectedCount,
+			"by_platform": byPlatform,
+			"items":       botsOut,
+		},
+		"personal": map[string]any{
+			"enabled":               personalActive,
+			"config_enabled":        fsPC.Enabled || dtPC.Enabled,
+			"logged_in":             anyPersonalLoggedIn,
+			"feishu_logged_in":      feishuLoggedIn,
+			"dingtalk_logged_in":    dingtalkLoggedIn,
+			"dingtalk_installed":    dtAcc.Installed,
+			"dingtalk_user_name":    dtAcc.UserName,
+			"user_name":             acc.UserName,
+			"open_id":               acc.OpenID,
+			"expires_at":            acc.ExpiresAt,
+			"poll_interval_seconds": fsPC.PollIntervalSeconds,
+			"last_poll_at":          fsPC.LastPollAt,
+			"last_error":            fsPC.LastError,
+			"pending_drafts":        pendingDrafts,
+			"funnel":                stats.PersonalFunnel,
+			"platforms":             personalPlatforms,
+		},
+		"crons": map[string]any{
+			"total":         len(jobs),
+			"enabled":       enabledCrons,
+			"running":       len(runningJobs),
+			"running_jobs":  runningJobs,
+			"ok_24h":        stats.Cron24hOK,
+			"failed_24h":    stats.Cron24hFailed,
+			"next_job_name": nextJobName,
+			"next_run_at":   nextRunAt,
+			"recent_runs":   recentCronRuns,
+		},
+		"stats": map[string]any{
+			"window":           stats.Window,
+			"total_messages":   stats.TotalMessages,
+			"success_messages": stats.SuccessMessages,
+			"error_messages":   stats.ErrorMessages,
+			"avg_duration_ms":  stats.AvgDurationMs,
+			"by_route":         stats.ByRoute,
+			"by_model":         stats.ByModel,
+			"top_chats":        topChats,
+			"timeline":         stats.Timeline,
+		},
+		"storage": s.computeStorageUsage(),
+		"alerts":  alerts,
+	})
+}
+
+func (s *Server) handleMonitorLogs(w http.ResponseWriter, r *http.Request) {
+	fileKind := strings.TrimSpace(r.URL.Query().Get("file"))
+	fname := "daemon.stderr.log"
+	if fileKind == "stdout" {
+		fname = "daemon.stdout.log"
+	}
+	maxLines := 120
+	if n, err := strconv.Atoi(r.URL.Query().Get("lines")); err == nil && n > 0 && n <= 400 {
+		maxLines = n
+	}
+
+	fullPath := filepath.Join(s.cfg.LogsDir(), fname)
+	data, err := os.ReadFile(fullPath)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"file":       fname,
+			"path":       fullPath,
+			"lines":      []string{},
+			"updated_at": 0,
+			"note":       "日志文件暂未生成",
+		})
+		return
+	}
+	info, _ := os.Stat(fullPath)
+	var modTs float64
+	if info != nil {
+		modTs = float64(info.ModTime().Unix())
+	}
+	rawLines := strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
+	if len(rawLines) > maxLines {
+		rawLines = rawLines[len(rawLines)-maxLines:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"file":       fname,
+		"path":       fullPath,
+		"lines":      rawLines,
+		"updated_at": modTs,
+	})
+}

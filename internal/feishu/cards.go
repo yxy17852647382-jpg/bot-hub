@@ -113,5 +113,14 @@ func BuildApprovalCard(
 			},
 		},
 		"elements": elements,
+		"_meta": map[string]any{
+			"action_id":      actionID,
+			"action_type":    actionType,
+			"requester_name": requesterName,
+			"chat_name":      chatName,
+			"summary":        summary,
+			"detail":         detail,
+			"status":         status,
+		},
 	}
 }

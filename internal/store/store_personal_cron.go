@@ -9,61 +9,178 @@ import (
 // --- Scheduled Jobs (Cron) ---
 
 type DeliveryTarget struct {
-	Type        string `json:"type"`                  // "owner_dm" | "group"
-	ChatID      string `json:"chat_id,omitempty"`
-	ChatName    string `json:"chat_name,omitempty"`
-	SenderMode  string `json:"sender_mode,omitempty"` // "bot" | "personal"
+	Kind   string `json:"kind"`              // "owner_dm" | "chat" | "user"
+	ChatID string `json:"chat_id,omitempty"` // when kind == "chat"
+	OpenID string `json:"open_id,omitempty"` // when kind == "user"
+	Label  string `json:"label,omitempty"`
+	SendAs string `json:"send_as,omitempty"` // "bot" | "user"
+}
+
+// UnmarshalJSON accepts both the canonical frontend schema (kind/chat_id/open_id/label/send_as)
+// and legacy Go fields (type/chat_name/sender_mode) so historical rows migrate seamlessly.
+func (d *DeliveryTarget) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Kind       string `json:"kind"`
+		Type       string `json:"type"`
+		ChatID     string `json:"chat_id"`
+		OpenID     string `json:"open_id"`
+		Target     string `json:"target"`
+		Label      string `json:"label"`
+		ChatName   string `json:"chat_name"`
+		SendAs     string `json:"send_as"`
+		SenderMode string `json:"sender_mode"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	kind := strings.TrimSpace(raw.Kind)
+	if kind == "" {
+		kind = strings.TrimSpace(raw.Type)
+	}
+	switch kind {
+	case "group":
+		kind = "chat"
+	}
+	d.Kind = kind
+	d.ChatID = strings.TrimSpace(raw.ChatID)
+	d.OpenID = strings.TrimSpace(raw.OpenID)
+	if d.Kind == "chat" && d.ChatID == "" {
+		d.ChatID = strings.TrimSpace(raw.Target)
+	}
+	if d.Kind == "user" && d.OpenID == "" {
+		d.OpenID = strings.TrimSpace(raw.Target)
+	}
+	d.Label = strings.TrimSpace(raw.Label)
+	if d.Label == "" {
+		d.Label = strings.TrimSpace(raw.ChatName)
+	}
+	sendAs := strings.TrimSpace(raw.SendAs)
+	if sendAs == "" {
+		sendAs = strings.TrimSpace(raw.SenderMode)
+	}
+	if sendAs == "personal" {
+		sendAs = "user"
+	}
+	d.SendAs = sendAs
+	return nil
+}
+
+func NormalizeDeliveryTargets(in []DeliveryTarget) []DeliveryTarget {
+	out := make([]DeliveryTarget, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, t := range in {
+		switch t.Kind {
+		case "owner_dm":
+			if t.Label == "" {
+				t.Label = "私聊主人"
+			}
+			t.ChatID = ""
+			t.OpenID = ""
+			t.SendAs = "bot"
+			if _, ok := seen["owner_dm"]; !ok {
+				seen["owner_dm"] = struct{}{}
+				out = append(out, t)
+			}
+		case "chat":
+			if t.ChatID == "" {
+				continue
+			}
+			if t.Label == "" {
+				t.Label = t.ChatID
+			}
+			if t.SendAs != "user" {
+				t.SendAs = "bot"
+			}
+			t.OpenID = ""
+			k := "chat:" + t.ChatID
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				out = append(out, t)
+			}
+		case "user":
+			if t.OpenID == "" {
+				continue
+			}
+			if t.Label == "" {
+				t.Label = t.OpenID
+			}
+			if t.SendAs != "bot" {
+				t.SendAs = "user"
+			}
+			t.ChatID = ""
+			k := "user:" + t.OpenID
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+type DeliveryReceipt struct {
+	Kind      string `json:"kind"`
+	Target    string `json:"target"`
+	Label     string `json:"label"`
+	SendAs    string `json:"send_as,omitempty"`
+	OK        bool   `json:"ok"`
+	MessageID string `json:"message_id,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 type ScheduledJob struct {
-	JobID           string           `json:"job_id"`
-	Name            string           `json:"name"`
-	Enabled         bool             `json:"enabled"`
-	BotID           string           `json:"bot_id"`
-	CronExpr        string           `json:"cron_expr"`
-	Timezone        string           `json:"timezone"`
-	Prompt          string           `json:"prompt"`
-	Access          string           `json:"access"`
-	AgentOverride   string           `json:"agent_override"`
-	ModelOverride   string           `json:"model_override"`
-	EffortOverride  string           `json:"effort_override"`
-	FastOverride    int              `json:"fast_override"`
-	DeliveryMode    string           `json:"delivery_mode"`
-	DeliveryTargets []DeliveryTarget `json:"delivery_targets"`
-	NotifyOnFailure bool             `json:"notify_on_failure"`
-	TimeoutSeconds  int              `json:"timeout_seconds"`
-	LastScheduledAt *float64         `json:"last_scheduled_at"`
-	LastRunAt       *float64         `json:"last_run_at"`
-	LastStatus      string           `json:"last_status"`
-	LastError       string           `json:"last_error"`
-	LastRunID       string           `json:"last_run_id"`
-	NextRunAt       *float64         `json:"next_run_at"`
-	CreatedAt       float64          `json:"created_at"`
-	UpdatedAt       float64          `json:"updated_at"`
+	JobID              string           `json:"job_id"`
+	Name               string           `json:"name"`
+	Enabled            bool             `json:"enabled"`
+	BotID              string           `json:"bot_id"`
+	BotName            string           `json:"bot_name,omitempty"`
+	Running            bool             `json:"running,omitempty"`
+	CronExpr           string           `json:"cron_expr"`
+	Timezone           string           `json:"timezone"`
+	Prompt             string           `json:"prompt"`
+	Access             string           `json:"access"`
+	AgentOverride      string           `json:"agent_override"`
+	ModelOverride      string           `json:"model_override"`
+	EffortOverride     string           `json:"effort_override"`
+	FastOverride       int              `json:"fast_override"`
+	DeliveryMode       string           `json:"delivery_mode"`
+	DeliveryTargets    []DeliveryTarget `json:"delivery_targets"`
+	NotifyOnFailure    bool             `json:"notify_on_failure"`
+	TimeoutSeconds     int              `json:"timeout_seconds"`
+	MissedGraceMinutes int              `json:"missed_grace_minutes"`
+	LastScheduledAt    *float64         `json:"last_scheduled_at"`
+	LastRunAt          *float64         `json:"last_run_at"`
+	LastStatus         string           `json:"last_status"`
+	LastError          string           `json:"last_error"`
+	LastRunID          string           `json:"last_run_id"`
+	NextRunAt          *float64         `json:"next_run_at"`
+	CreatedAt          float64          `json:"created_at"`
+	UpdatedAt          float64          `json:"updated_at"`
 }
 
 type ScheduledJobRun struct {
-	RunID           string   `json:"run_id"`
-	JobID           string   `json:"job_id"`
-	JobName         string   `json:"job_name"`
-	BotID           string   `json:"bot_id"`
-	TriggerKind     string   `json:"trigger_kind"`
-	Status          string   `json:"status"`
-	Engine          string   `json:"engine"`
-	Model           string   `json:"model"`
-	Access          string   `json:"access"`
-	SessionID       string   `json:"session_id"`
-	OutputText      string   `json:"output_text"`
-	ErrorText       string   `json:"error_text"`
-	DeliverySummary string   `json:"delivery_summary"`
-	StartedAt       float64  `json:"started_at"`
-	FinishedAt      *float64 `json:"finished_at"`
-	DurationMs      int64    `json:"duration_ms"`
+	RunID           string            `json:"run_id"`
+	JobID           string            `json:"job_id"`
+	JobName         string            `json:"job_name"`
+	BotID           string            `json:"bot_id"`
+	TriggerKind     string            `json:"trigger_kind"`
+	Status          string            `json:"status"`
+	Engine          string            `json:"engine"`
+	Model           string            `json:"model"`
+	Access          string            `json:"access"`
+	SessionID       string            `json:"session_id"`
+	OutputText      string            `json:"output_text"`
+	ErrorText       string            `json:"error_text"`
+	DeliverySummary string            `json:"delivery_summary"`
+	Delivered       []DeliveryReceipt `json:"delivered"`
+	StartedAt       float64           `json:"started_at"`
+	FinishedAt      *float64          `json:"finished_at"`
+	DurationMs      int64             `json:"duration_ms"`
 }
 
 func (s *Store) UpsertScheduledJob(j ScheduledJob) (ScheduledJob, error) {
 	if j.JobID == "" {
-		j.JobID = newShortID("J")
+		j.JobID = newShortID("CRON")
 	}
 	if j.BotID == "" {
 		j.BotID = "main"
@@ -74,12 +191,19 @@ func (s *Store) UpsertScheduledJob(j ScheduledJob) (ScheduledJob, error) {
 	if j.Access == "" {
 		j.Access = "read"
 	}
+	if j.DeliveryMode == "record_only" {
+		j.DeliveryMode = "none"
+	}
 	if j.DeliveryMode == "" {
 		j.DeliveryMode = "targets"
 	}
 	if j.TimeoutSeconds <= 0 {
 		j.TimeoutSeconds = 1800
 	}
+	if j.MissedGraceMinutes < 0 {
+		j.MissedGraceMinutes = 720
+	}
+	j.DeliveryTargets = NormalizeDeliveryTargets(j.DeliveryTargets)
 	now := nowFloat()
 	if j.CreatedAt == 0 {
 		j.CreatedAt = now
@@ -96,10 +220,10 @@ func (s *Store) UpsertScheduledJob(j ScheduledJob) (ScheduledJob, error) {
 	_, err := s.db.Exec(`INSERT INTO scheduled_jobs (
 		job_id, name, enabled, bot_id, cron_expr, timezone, prompt, access,
 		agent_override, model_override, effort_override, fast_override,
-		delivery_mode, delivery_targets_json, notify_on_failure, timeout_seconds,
+		delivery_mode, delivery_targets_json, notify_on_failure, timeout_seconds, missed_grace_minutes,
 		last_scheduled_at, last_run_at, last_status, last_error, last_run_id, next_run_at,
 		created_at, updated_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(job_id) DO UPDATE SET
 		name=excluded.name, enabled=excluded.enabled, bot_id=excluded.bot_id,
 		cron_expr=excluded.cron_expr, timezone=excluded.timezone, prompt=excluded.prompt,
@@ -108,10 +232,11 @@ func (s *Store) UpsertScheduledJob(j ScheduledJob) (ScheduledJob, error) {
 		fast_override=excluded.fast_override, delivery_mode=excluded.delivery_mode,
 		delivery_targets_json=excluded.delivery_targets_json,
 		notify_on_failure=excluded.notify_on_failure, timeout_seconds=excluded.timeout_seconds,
+		missed_grace_minutes=excluded.missed_grace_minutes,
 		next_run_at=excluded.next_run_at, updated_at=excluded.updated_at`,
 		j.JobID, j.Name, en, j.BotID, j.CronExpr, j.Timezone, j.Prompt, j.Access,
 		j.AgentOverride, j.ModelOverride, j.EffortOverride, j.FastOverride,
-		j.DeliveryMode, string(tb), nof, j.TimeoutSeconds,
+		j.DeliveryMode, string(tb), nof, j.TimeoutSeconds, j.MissedGraceMinutes,
 		j.LastScheduledAt, j.LastRunAt, j.LastStatus, j.LastError, j.LastRunID, j.NextRunAt,
 		j.CreatedAt, j.UpdatedAt,
 	)
@@ -121,6 +246,11 @@ func (s *Store) UpsertScheduledJob(j ScheduledJob) (ScheduledJob, error) {
 	return j, err
 }
 
+func (s *Store) UpdateScheduledJobNextRun(jobID string, nextRunAt *float64) error {
+	_, err := s.db.Exec(`UPDATE scheduled_jobs SET next_run_at = ? WHERE job_id = ?`, nextRunAt, jobID)
+	return err
+}
+
 func (s *Store) ListScheduledJobs(botID string) ([]ScheduledJob, error) {
 	var (
 		rows *sql.Rows
@@ -128,7 +258,7 @@ func (s *Store) ListScheduledJobs(botID string) ([]ScheduledJob, error) {
 	)
 	q := `SELECT job_id, name, enabled, bot_id, cron_expr, timezone, prompt, access,
 		agent_override, model_override, effort_override, fast_override,
-		delivery_mode, delivery_targets_json, notify_on_failure, timeout_seconds,
+		delivery_mode, delivery_targets_json, notify_on_failure, timeout_seconds, missed_grace_minutes,
 		last_scheduled_at, last_run_at, last_status, last_error, last_run_id, next_run_at,
 		created_at, updated_at FROM scheduled_jobs`
 	if botID != "" {
@@ -149,7 +279,7 @@ func (s *Store) ListScheduledJobs(botID string) ([]ScheduledJob, error) {
 		if err := rows.Scan(
 			&j.JobID, &j.Name, &en, &j.BotID, &j.CronExpr, &j.Timezone, &j.Prompt, &j.Access,
 			&j.AgentOverride, &j.ModelOverride, &j.EffortOverride, &j.FastOverride,
-			&j.DeliveryMode, &tj, &nof, &j.TimeoutSeconds,
+			&j.DeliveryMode, &tj, &nof, &j.TimeoutSeconds, &j.MissedGraceMinutes,
 			&ls, &lr, &j.LastStatus, &j.LastError, &j.LastRunID, &nr,
 			&j.CreatedAt, &j.UpdatedAt,
 		); err != nil {
@@ -157,6 +287,9 @@ func (s *Store) ListScheduledJobs(botID string) ([]ScheduledJob, error) {
 		}
 		j.Enabled = en != 0
 		j.NotifyOnFailure = nof != 0
+		if j.DeliveryMode == "record_only" {
+			j.DeliveryMode = "none"
+		}
 		if ls.Valid {
 			v := ls.Float64
 			j.LastScheduledAt = &v
@@ -169,7 +302,9 @@ func (s *Store) ListScheduledJobs(botID string) ([]ScheduledJob, error) {
 			v := nr.Float64
 			j.NextRunAt = &v
 		}
-		_ = json.Unmarshal([]byte(tj), &j.DeliveryTargets)
+		var rawTargets []DeliveryTarget
+		_ = json.Unmarshal([]byte(tj), &rawTargets)
+		j.DeliveryTargets = NormalizeDeliveryTargets(rawTargets)
 		out = append(out, j)
 	}
 	return out, nil
@@ -204,21 +339,31 @@ func (s *Store) DeleteScheduledJob(jobID string) error {
 
 func (s *Store) RecordScheduledJobRun(r ScheduledJobRun) (ScheduledJobRun, error) {
 	if r.RunID == "" {
-		r.RunID = newShortID("JR")
+		r.RunID = newShortID("RUN")
 	}
 	if r.StartedAt == 0 {
 		r.StartedAt = nowFloat()
 	}
+	if r.Delivered == nil {
+		r.Delivered = []DeliveryReceipt{}
+	}
+	dbBytes, _ := json.Marshal(r.Delivered)
 	_, err := s.db.Exec(`INSERT OR REPLACE INTO scheduled_job_runs (
 		run_id, job_id, job_name, bot_id, trigger_kind, status, engine, model, access,
-		session_id, output_text, error_text, delivery_summary, started_at, finished_at, duration_ms
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		session_id, output_text, error_text, delivery_summary, delivered_json, started_at, finished_at, duration_ms
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.RunID, r.JobID, r.JobName, r.BotID, r.TriggerKind, r.Status, r.Engine, r.Model, r.Access,
-		r.SessionID, r.OutputText, r.ErrorText, r.DeliverySummary, r.StartedAt, r.FinishedAt, r.DurationMs,
+		r.SessionID, r.OutputText, r.ErrorText, r.DeliverySummary, string(dbBytes), r.StartedAt, r.FinishedAt, r.DurationMs,
 	)
-	if err == nil && r.Status != "running" {
-		_, _ = s.db.Exec(`UPDATE scheduled_jobs SET last_run_at = ?, last_status = ?, last_error = ?, last_run_id = ?, updated_at = ? WHERE job_id = ?`,
-			nowFloat(), r.Status, r.ErrorText, r.RunID, nowFloat(), r.JobID)
+	if err == nil {
+		if r.Status == "running" {
+			_, _ = s.db.Exec(`UPDATE scheduled_jobs SET last_status = 'running', last_run_id = ?, updated_at = ? WHERE job_id = ?`,
+				r.RunID, nowFloat(), r.JobID)
+		} else {
+			_, _ = s.db.Exec(`UPDATE scheduled_jobs SET last_run_at = ?, last_status = ?, last_error = ?, last_run_id = ?, updated_at = ? WHERE job_id = ?`,
+				nowFloat(), r.Status, r.ErrorText, r.RunID, nowFloat(), r.JobID)
+		}
+		s.Publish("cron_updated", r)
 	}
 	return r, err
 }
@@ -232,7 +377,7 @@ func (s *Store) ListScheduledJobRuns(jobID string, limit int) ([]ScheduledJobRun
 		err  error
 	)
 	q := `SELECT run_id, job_id, job_name, bot_id, trigger_kind, status, engine, model, access,
-		session_id, output_text, error_text, delivery_summary, started_at, finished_at, duration_ms
+		session_id, output_text, error_text, delivery_summary, delivered_json, started_at, finished_at, duration_ms
 		FROM scheduled_job_runs`
 	if jobID != "" {
 		rows, err = s.db.Query(q+` WHERE job_id = ? ORDER BY started_at DESC LIMIT ?`, jobID, limit)
@@ -247,15 +392,20 @@ func (s *Store) ListScheduledJobRuns(jobID string, limit int) ([]ScheduledJobRun
 	for rows.Next() {
 		var r ScheduledJobRun
 		var fin sql.NullFloat64
+		var dj string
 		if err := rows.Scan(
 			&r.RunID, &r.JobID, &r.JobName, &r.BotID, &r.TriggerKind, &r.Status, &r.Engine, &r.Model, &r.Access,
-			&r.SessionID, &r.OutputText, &r.ErrorText, &r.DeliverySummary, &r.StartedAt, &fin, &r.DurationMs,
+			&r.SessionID, &r.OutputText, &r.ErrorText, &r.DeliverySummary, &dj, &r.StartedAt, &fin, &r.DurationMs,
 		); err != nil {
 			return nil, err
 		}
 		if fin.Valid {
 			v := fin.Float64
 			r.FinishedAt = &v
+		}
+		_ = json.Unmarshal([]byte(dj), &r.Delivered)
+		if r.Delivered == nil {
+			r.Delivered = []DeliveryReceipt{}
 		}
 		out = append(out, r)
 	}
@@ -336,8 +486,8 @@ type PersonalDraft struct {
 	DecidedAt            *float64 `json:"decided_at"`
 }
 
-func (s *Store) GetPersonalConfig() PersonalCustodyConfig {
-	cfg := PersonalCustodyConfig{
+func defaultPersonalConfig() PersonalCustodyConfig {
+	return PersonalCustodyConfig{
 		PollIntervalSeconds: 30,
 		DefaultBotID:        "main",
 		DMEnabled:           true,
@@ -347,6 +497,26 @@ func (s *Store) GetPersonalConfig() PersonalCustodyConfig {
 		DefaultDMMode:       "ignore",
 		DefaultGroupMode:    "ignore",
 	}
+}
+
+func (s *Store) GetPersonalConfig() PersonalCustodyConfig {
+	return s.GetPersonalConfigFor("feishu")
+}
+
+func (s *Store) GetPersonalConfigFor(platform string) PersonalCustodyConfig {
+	if strings.EqualFold(strings.TrimSpace(platform), "dingtalk") {
+		cfg := defaultPersonalConfig()
+		var raw string
+		err := s.db.QueryRow(`SELECT config_json FROM personal_custody_platform_configs WHERE platform = 'dingtalk'`).Scan(&raw)
+		if err == nil && raw != "" {
+			_ = json.Unmarshal([]byte(raw), &cfg)
+		}
+		if cfg.PollIntervalSeconds < 5 {
+			cfg.PollIntervalSeconds = 30
+		}
+		return cfg
+	}
+	cfg := defaultPersonalConfig()
 	var en, dm, ga, iaa, em, dac, gac int
 	err := s.db.QueryRow(`SELECT enabled, poll_interval_seconds, default_bot_id, dm_enabled, group_at_enabled,
 		ignore_at_all, exclude_muted, default_dm_mode, default_group_mode, dm_allow_casual, group_allow_casual,
@@ -379,12 +549,22 @@ func b2i(b bool) int {
 }
 
 func (s *Store) SavePersonalConfig(c PersonalCustodyConfig) error {
+	return s.SavePersonalConfigFor("feishu", c)
+}
+
+func (s *Store) SavePersonalConfigFor(platform string, c PersonalCustodyConfig) error {
 	if c.PollIntervalSeconds < 5 {
 		c.PollIntervalSeconds = 30
 	}
 	c.UpdatedAt = nowFloat()
 	if c.Enabled && c.EnabledAt == 0 {
 		c.EnabledAt = c.UpdatedAt
+	}
+	if strings.EqualFold(strings.TrimSpace(platform), "dingtalk") {
+		raw, _ := json.Marshal(c)
+		_, err := s.db.Exec(`INSERT OR REPLACE INTO personal_custody_platform_configs (platform, config_json, updated_at) VALUES ('dingtalk', ?, ?)`,
+			string(raw), c.UpdatedAt)
+		return err
 	}
 	_, err := s.db.Exec(`INSERT OR REPLACE INTO personal_custody_config (
 		id, enabled, poll_interval_seconds, default_bot_id, dm_enabled, group_at_enabled,
@@ -396,6 +576,22 @@ func (s *Store) SavePersonalConfig(c PersonalCustodyConfig) error {
 		c.EnabledAt, c.LastDMCursorTs, c.LastGroupCursorTs, c.LastPollAt, c.LastError, c.UpdatedAt,
 	)
 	return err
+}
+
+func (s *Store) ListPersonalRulesFor(platform string) ([]PersonalCustodyRule, error) {
+	all, err := s.ListPersonalRules()
+	if err != nil {
+		return nil, err
+	}
+	isDT := strings.EqualFold(strings.TrimSpace(platform), "dingtalk")
+	out := make([]PersonalCustodyRule, 0, len(all))
+	for _, r := range all {
+		hasDT := strings.HasPrefix(r.ChatID, "dt:")
+		if isDT == hasDT {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) ListPersonalRules() ([]PersonalCustodyRule, error) {

@@ -235,6 +235,7 @@ func (s *Store) initSchema() error {
 			delivery_targets_json TEXT NOT NULL DEFAULT '[]',
 			notify_on_failure INTEGER NOT NULL DEFAULT 1,
 			timeout_seconds INTEGER NOT NULL DEFAULT 1800,
+			missed_grace_minutes INTEGER NOT NULL DEFAULT 720,
 			last_scheduled_at REAL,
 			last_run_at REAL,
 			last_status TEXT NOT NULL DEFAULT '',
@@ -263,6 +264,11 @@ func (s *Store) initSchema() error {
 			started_at REAL NOT NULL,
 			finished_at REAL,
 			duration_ms INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS personal_custody_platform_configs (
+			platform TEXT PRIMARY KEY,
+			config_json TEXT NOT NULL DEFAULT '{}',
+			updated_at REAL NOT NULL DEFAULT 0
 		);`,
 		`CREATE TABLE IF NOT EXISTS personal_custody_config (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -339,6 +345,10 @@ func (s *Store) initSchema() error {
 			return fmt.Errorf("init schema: %w", err)
 		}
 	}
+	// Idempotent column migrations for existing databases
+	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN missed_grace_minutes INTEGER NOT NULL DEFAULT 720`)
+	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN fast_override INTEGER NOT NULL DEFAULT -1`)
+	_, _ = s.db.Exec(`ALTER TABLE scheduled_job_runs ADD COLUMN delivered_json TEXT NOT NULL DEFAULT '[]'`)
 	return nil
 }
 

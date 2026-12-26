@@ -10,6 +10,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/sandbox"
 	"github.com/agent-bridge/bot-hub/internal/store"
 	"github.com/agent-bridge/bot-hub/internal/takeover"
@@ -18,7 +19,7 @@ import (
 func (r *Router) executeWorkTurn(
 	ctx context.Context,
 	bot config.BotConfig,
-	client *feishu.BotClient,
+	client im.Client,
 	msg feishu.IncomingMessage,
 	cleanText, quotedText string,
 	attachments []feishu.Attachment,
@@ -89,7 +90,7 @@ func (r *Router) executeWorkTurn(
 		rc = map[string]any{}
 	}
 
-	eng, mdl, eff := resolveSessionModel(bot, access, rc)
+	eng, mdl, eff, fast := resolveSessionModel(bot, access, rc)
 	workDir := bot.ConsultProject
 	var wtCtx *sandbox.WorktreeContext
 	if access == "write" {
@@ -117,6 +118,7 @@ func (r *Router) executeWorkTurn(
 		Engine:        eng,
 		Model:         mdl,
 		Effort:        eff,
+		Fast:          fast,
 		Access:        access,
 		IsOwner:       isOwner,
 		WorkDir:       workDir,
@@ -273,7 +275,7 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	if rc == nil {
 		rc = map[string]any{}
 	}
-	effEng, effMdl, effEff := resolveSessionModel(bot, "write", rc)
+	effEng, effMdl, effEff, _ := resolveSessionModel(bot, "write", rc)
 	if engine != "" {
 		effEng = config.NormalizeEngine(engine, effEng)
 	}
@@ -394,11 +396,11 @@ func (r *Router) ReleaseTakeover(ctx context.Context, workID string) (map[string
 	}, nil
 }
 
-func resolveSessionModel(bot config.BotConfig, access string, rc map[string]any) (engine, model, effort string) {
+func resolveSessionModel(bot config.BotConfig, access string, rc map[string]any) (engine, model, effort string, fast bool) {
 	if access == "write" {
-		engine, model, effort = bot.WriteAgent, bot.WriteModel, bot.WriteEffort
+		engine, model, effort, fast = bot.WriteAgent, bot.WriteModel, bot.WriteEffort, bot.WriteFast
 	} else {
-		engine, model, effort = bot.ReadAgent, bot.ReadModel, bot.ReadEffort
+		engine, model, effort, fast = bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast
 	}
 	if ovr, ok := rc["session_override"].(map[string]any); ok {
 		if e, _ := ovr["engine"].(string); e != "" {
@@ -414,7 +416,7 @@ func resolveSessionModel(bot config.BotConfig, access string, rc map[string]any)
 	if model == "" {
 		model = config.DefaultModelForEngine(engine)
 	}
-	return engine, model, effort
+	return engine, model, effort, fast
 }
 
 func resolveEngineSessionAndDelta(rc map[string]any, eng string) (nativeSID string, deltaPrefix string) {
