@@ -631,6 +631,50 @@ func (s *Store) ListPersonalRulesFor(platform string) ([]PersonalCustodyRule, er
 	return out, nil
 }
 
+// HasBotHandledMessage reports whether any bot has already processed (non-ignored, non-personal)
+// the given trigger_message_id so personal custody does not emit a duplicate reply or draft.
+func (s *Store) HasBotHandledMessage(triggerMessageID string) bool {
+	mid := strings.TrimSpace(triggerMessageID)
+	if mid == "" {
+		return false
+	}
+	var n int
+	err := s.db.QueryRow(
+		`SELECT 1 FROM messages WHERE trigger_message_id=? AND route NOT IN ('ignored','personal') LIMIT 1`,
+		mid,
+	).Scan(&n)
+	return err == nil && n == 1
+}
+
+// IsPersonalGroupCovered reports whether personal custody is enabled for group @me
+// and resolves to a non-ignore mode for chatID on platform.
+func (s *Store) IsPersonalGroupCovered(platform, chatID string) bool {
+	isDT := strings.EqualFold(strings.TrimSpace(platform), "dingtalk")
+	plat := "feishu"
+	if isDT {
+		plat = "dingtalk"
+	}
+	pc := s.GetPersonalConfigFor(plat)
+	if !pc.Enabled || !pc.GroupAtEnabled {
+		return false
+	}
+	mode := strings.TrimSpace(pc.DefaultGroupMode)
+	scopedID := strings.TrimSpace(chatID)
+	if isDT && scopedID != "" && !strings.HasPrefix(scopedID, "dt:") {
+		scopedID = "dt:" + scopedID
+	}
+	if scopedID != "" {
+		rules, _ := s.ListPersonalRulesFor(plat)
+		for _, r := range rules {
+			if r.ChatID == scopedID && strings.TrimSpace(r.Mode) != "" {
+				mode = strings.TrimSpace(r.Mode)
+				break
+			}
+		}
+	}
+	return mode != "" && mode != "ignore"
+}
+
 func (s *Store) ListPersonalRules() ([]PersonalCustodyRule, error) {
 	rows, err := s.db.Query(`SELECT chat_id, chat_type, name, target_open_id, chat_app_link, mode, bot_id, allow_casual, updated_at
 		FROM personal_custody_rules ORDER BY updated_at DESC`)

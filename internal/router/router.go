@@ -62,6 +62,8 @@ type Router struct {
 	memeMu     sync.Mutex
 	lastMemeAt map[string]time.Time
 
+	inFlightMsgs sync.Map // trigger_message_id -> struct{}
+
 	personalApprover PersonalDraftApprover
 }
 
@@ -245,6 +247,16 @@ func (r *Router) CancelBotRunning(botID string) int {
 
 func (r *Router) SetPersonalApprover(p PersonalDraftApprover) {
 	r.personalApprover = p
+}
+
+// IsMessageInFlight reports whether a bot is currently processing the given platform message_id.
+func (r *Router) IsMessageInFlight(messageID string) bool {
+	mid := strings.TrimSpace(messageID)
+	if mid == "" {
+		return false
+	}
+	_, ok := r.inFlightMsgs.Load(mid)
+	return ok
 }
 
 func (r *Router) RegisterBotClient(botID string, client im.Client) {
@@ -641,11 +653,25 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 	}
 
+	// When a colleague solely @mentions the owner (without @mentioning the bot) in a group
+	// covered by personal custody, deterministically yield to the owner's personal account.
+	if !isP2P && !isMentioned && !isOwner && isOwnerMentioned(msg, bot) && r.store.IsPersonalGroupCovered(msg.Platform, msg.ChatID) {
+		r.rememberGroupBatch(ctx, bot, client, batch)
+		r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "消息仅 @ 主人且已开启个人托管，交由个人账号处理")
+		return
+	}
+
 	// Filter non-mentioned group messages early, buffering them for group context sharing first
 	if !isP2P && !isMentioned && (groupRule.Role == "work_mentions" || groupRule.Role == "casual_mention") {
 		r.rememberGroupBatch(ctx, bot, client, batch)
 		r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "群聊未 @ 机器人（仅 @ 模式）")
 		return
+	}
+
+	// Mark message_id in-flight so concurrent personal custody polls know a bot is already handling it
+	if mid := strings.TrimSpace(msg.MessageID); mid != "" && (isP2P || isMentioned) {
+		r.inFlightMsgs.Store(mid, struct{}{})
+		defer r.inFlightMsgs.Delete(mid)
 	}
 
 	// Handle /new or 新话题 command: cancel in-flight work, clear context/memory, close active sessions
@@ -1452,6 +1478,23 @@ func isBotMentioned(msg feishu.IncomingMessage, bot config.BotConfig) bool {
 			return true
 		}
 		if bot.Name != "" && strings.EqualFold(strings.TrimSpace(m.Name), strings.TrimSpace(bot.Name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOwnerMentioned(msg feishu.IncomingMessage, bot config.BotConfig) bool {
+	for _, m := range msg.Mentions {
+		oid := strings.TrimSpace(m.OpenID)
+		name := strings.TrimSpace(m.Name)
+		if strings.EqualFold(oid, "all") || strings.EqualFold(name, "all") || name == "所有人" {
+			continue
+		}
+		if bot.OwnerOpenID != "" && oid != "" && oid == bot.OwnerOpenID {
+			return true
+		}
+		if bot.OwnerName != "" && name != "" && strings.EqualFold(name, strings.TrimSpace(bot.OwnerName)) {
 			return true
 		}
 	}

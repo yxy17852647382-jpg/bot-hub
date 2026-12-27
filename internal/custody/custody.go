@@ -72,6 +72,59 @@ func (m *Manager) hasBoundBot() bool {
 	return false
 }
 
+func (m *Manager) effectiveBotGroupRole(bot config.BotConfig, rawChatID string) string {
+	for _, g := range bot.Groups {
+		if g.ChatID == rawChatID {
+			return strings.TrimSpace(g.Role)
+		}
+	}
+	role := strings.TrimSpace(bot.DefaultGroupRole)
+	if role == "" && m.cfg != nil {
+		role = strings.TrimSpace(m.cfg.Policy.DefaultGroupRole)
+	}
+	if role == "" {
+		role = "work_follow"
+	}
+	return role
+}
+
+// shouldYieldToBot reports whether a group @me message should be skipped by personal custody
+// because an enabled bot on the same platform is already handling (or explicitly @mentioned by) it.
+// If the bot is disabled or set to "ignore" in this group, personal custody does NOT yield.
+func (m *Manager) shouldYieldToBot(platform, rawChatID, messageID, text string, mentions []feishu.Mention) bool {
+	if messageID != "" {
+		if m.router != nil && m.router.IsMessageInFlight(messageID) {
+			return true
+		}
+		if m.store.HasBotHandledMessage(messageID) {
+			return true
+		}
+	}
+	want := im.NormalizePlatform(platform)
+	lowText := strings.ToLower(text)
+	for _, b := range m.cfg.BotsSnapshot() {
+		if !b.IsEnabled() || im.NormalizePlatform(b.Platform) != want || strings.TrimSpace(b.AppID) == "" {
+			continue
+		}
+		if m.effectiveBotGroupRole(b, rawChatID) == "ignore" {
+			continue
+		}
+		bName := strings.TrimSpace(b.Name)
+		for _, mt := range mentions {
+			if b.BotOpenID != "" && mt.OpenID != "" && mt.OpenID == b.BotOpenID {
+				return true
+			}
+			if bName != "" && strings.EqualFold(strings.TrimSpace(mt.Name), bName) {
+				return true
+			}
+		}
+		if bName != "" && strings.Contains(lowText, "@"+strings.ToLower(bName)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) resolvePlatformBot(platform, botID string) (config.BotConfig, bool) {
 	want := im.NormalizePlatform(platform)
 	if strings.TrimSpace(botID) != "" {
@@ -566,6 +619,10 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		if m.store.IsPersonalMessageSeen(item.MessageID) {
 			continue
 		}
+		if item.ChatType != "p2p" && m.shouldYieldToBot(im.PlatformFeishu, item.ChatID, item.MessageID, item.Text, item.Mentions) {
+			m.store.MarkPersonalMessageSeen(item.MessageID, item.ChatID, item.ChatType)
+			continue
+		}
 
 		// Resolve friendly names via bot client if available
 		if clientForNames != nil {
@@ -799,6 +856,10 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			continue
 		}
 		scopedChatID := "dt:" + it.ChatID
+		if it.ChatType != "p2p" && m.shouldYieldToBot(im.PlatformDingTalk, it.ChatID, it.MessageID, it.Text, nil) {
+			m.store.MarkPersonalMessageSeen(seenKey, scopedChatID, it.ChatType)
+			continue
+		}
 		botID := pc.DefaultBotID
 		mode := pc.DefaultDMMode
 		allowCasual := pc.DMAllowCasual

@@ -528,6 +528,7 @@ type UserSearchMessage struct {
 	SenderName   string
 	SenderType   string
 	Text         string
+	Mentions     []Mention
 }
 
 func (s *UserOAuthStore) SearchPersonalMessages(ctx context.Context, token, brand, chatType, ownerOpenID string, isAtMe bool, since time.Time) ([]UserSearchMessage, error) {
@@ -585,7 +586,25 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 	msgType, _ := m["msg_type"].(string)
 	bodyMap, _ := m["body"].(map[string]any)
 	contentRaw, _ := bodyMap["content"].(string)
-	text := extractMessageText(msgType, contentRaw, nil)
+	var mentions []Mention
+	if rawMentions, ok := m["mentions"].([]any); ok {
+		for _, item := range rawMentions {
+			mm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			key, _ := mm["key"].(string)
+			name, _ := mm["name"].(string)
+			oid, _ := mm["id"].(string)
+			if oid == "" {
+				if idMap, ok := mm["id"].(map[string]any); ok {
+					oid, _ = idMap["open_id"].(string)
+				}
+			}
+			mentions = append(mentions, Mention{Key: key, OpenID: oid, Name: name})
+		}
+	}
+	text := extractMessageText(msgType, contentRaw, mentions)
 
 	senderMap, _ := m["sender"].(map[string]any)
 	senderID, _ := senderMap["id"].(string)
@@ -599,6 +618,7 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 		SenderName:   senderID,
 		SenderType:   senderType,
 		Text:         text,
+		Mentions:     mentions,
 	}, nil
 }
 
