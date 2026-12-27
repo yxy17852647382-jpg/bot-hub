@@ -98,14 +98,30 @@ func normalizeMonitorModelLabel(raw string) string {
 	if idx := strings.LastIndex(s, "->"); idx >= 0 {
 		s = strings.TrimSpace(s[idx+2:])
 	}
-	for _, prefix := range []string{"Orca 只读沙箱 · ", "Orca 写入沙箱 · ", "router:"} {
-		s = strings.TrimPrefix(s, prefix)
-	}
+	s = strings.TrimPrefix(s, "router:")
 	if idx := strings.Index(s, " ("); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
 	s = strings.ReplaceAll(s, " · ", "/")
-	return strings.TrimSpace(s)
+	rawParts := strings.Split(s, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if t := strings.TrimSpace(p); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	switch strings.ToLower(parts[0]) {
+	case "antigravity", "agy":
+		parts[0] = "Antigravity"
+	case "codex":
+		parts[0] = "Codex"
+	case "claude":
+		parts[0] = "Claude"
+	}
+	return strings.Join(parts, " / ")
 }
 
 func (s *Store) QueryMonitorStats(window string) MonitorStats {

@@ -113,7 +113,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.3"
+	return "v0.2.4"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {

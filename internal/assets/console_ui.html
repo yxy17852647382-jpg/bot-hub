@@ -461,6 +461,21 @@
   }
 
   .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; line-height: 1.45; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+  .hover-tip-pop {
+    position: fixed; z-index: 9999; pointer-events: none; display: none;
+    max-width: 380px; padding: 6px 10px; border-radius: 8px;
+    background: #ffffff; color: var(--ink); border: 1px solid var(--border);
+    font-size: 12px; line-height: 1.45; font-family: var(--font-sans);
+    box-shadow: 0 6px 20px rgba(24, 24, 27, 0.12), 0 1px 3px rgba(24, 24, 27, 0.06);
+    word-break: break-all;
+  }
+  .hover-tip-pop.show { display: block; }
+  .hover-tip-pop::after {
+    content: ""; position: absolute; left: 16px; width: 8px; height: 8px;
+    background: #ffffff; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  }
+  .hover-tip-pop.pos-top::after { bottom: -5px; transform: rotate(45deg); }
+  .hover-tip-pop.pos-bottom::after { top: -5px; transform: rotate(225deg); }
   .rx-glyph { display: inline-block; font-size: 13px; line-height: 1.25; flex-shrink: 0; font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
   .badge-blue { background: var(--sky-soft); color: var(--sky-ink); }
   .badge-green { background: var(--emerald-soft); color: var(--emerald-ink); }
@@ -779,6 +794,9 @@
   .mon-table th:first-child { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
   .mon-table th:last-child { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
   .mon-table td { padding: 11px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+  .mon-table-compact th, .mon-table-compact td { padding-left: 7px; padding-right: 7px; }
+  .mon-table-compact th:first-child, .mon-table-compact td:first-child { padding-left: 12px; }
+  .mon-table-compact th:last-child, .mon-table-compact td:last-child { padding-right: 12px; }
   .mon-table tr:last-child td { border-bottom: none; }
   .mon-alert-item { padding: 9px 12px; border-radius: 9px; background: var(--canvas-bg); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 3px; }
   .mon-alert-detail { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
@@ -2205,7 +2223,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.3</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.4</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -7441,8 +7459,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.3")
-    : `已暂停 · ${svc.version || "v0.2.3"}`;
+    ? (svc.version || "v0.2.4")
+    : `已暂停 · ${svc.version || "v0.2.4"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");
@@ -7586,7 +7604,7 @@ function renderMonitorOverview(ov) {
         return `<div style="display:flex;flex-direction:column;gap:3px">
           <div style="display:flex;justify-content:space-between;font-size:12px">
             <span style="color:var(--ink);font-weight:500">${esc(routeDisplayLabel(r.route))}</span>
-            <span style="color:var(--ink-3);font-family:var(--font-mono)">${r.total} 条${r.errors > 0 ? ` · <span style="color:var(--rose-ink)">${r.errors} 失败</span>` : ""} · 均耗时 ${fmtCronDuration(r.avg_duration_ms)}</span>
+            <span style="color:var(--ink-3);font-family:var(--font-mono)">${r.total} 条${r.errors > 0 ? ` · <span style="color:var(--rose-ink)">${r.errors} 异常</span>` : ""} · 均耗时 ${fmtCronDuration(r.avg_duration_ms)}</span>
           </div>
           <div class="mon-slot-bar" style="height:5px;margin-top:0"><div class="mon-slot-fill" style="width:${pct}%"></div></div>
         </div>`;
@@ -7641,17 +7659,19 @@ function renderMonitorOverview(ov) {
     if (!models.length) {
       mWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:16px 0;text-align:center">${winLabel}内暂无模型调用记录</div>`;
     } else {
-      mWrap.innerHTML = `<table class="mon-table">
+      mWrap.innerHTML = `<table class="mon-table mon-table-compact" style="table-layout:fixed;width:100%">
         <thead><tr>
           <th>模型</th>
-          <th style="text-align:right">调用</th>
-          <th style="text-align:right">均耗时</th>
-          <th style="text-align:right">峰值</th>
+          <th style="width:44px;text-align:right">调用</th>
+          <th style="width:44px;text-align:right">异常</th>
+          <th style="width:60px;text-align:right">均耗时</th>
+          <th style="width:60px;text-align:right">峰值</th>
         </tr></thead>
         <tbody>${models.map(m => `
           <tr>
-            <td style="font-family:var(--font-mono);font-size:12px;color:var(--ink);word-break:break-all">${esc(m.model)}</td>
-            <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap">${m.calls}${m.errors > 0 ? ` <span class="badge badge-rose">${m.errors} 失败</span>` : ""}</td>
+            <td data-full-tip="${esc(m.model)}" style="font-family:var(--font-mono);font-size:12px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.model)}</td>
+            <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap">${m.calls}</td>
+            <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap;${m.errors > 0 ? "color:var(--rose-ink);font-weight:600" : "color:var(--ink-3)"}">${m.errors > 0 ? m.errors : "—"}</td>
             <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap">${fmtCronDuration(m.avg_duration_ms)}</td>
             <td style="text-align:right;font-family:var(--font-mono);color:var(--ink-3);white-space:nowrap">${fmtCronDuration(m.max_duration_ms)}</td>
           </tr>`).join("")}
@@ -7670,9 +7690,9 @@ function renderMonitorOverview(ov) {
       cWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:12px 0;text-align:center">${winLabel}内暂无群聊消息记录</div>`;
     } else {
       cWrap.innerHTML = `<div class="mon-chats-grid">${chats.map(c => `
-        <div class="mon-mini-stat" title="${esc(c.chat_name)}">
+        <div class="mon-mini-stat">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0">
-            <span class="mon-mini-lbl" style="color:var(--ink);font-weight:600;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.chat_name)}</span>
+            <span class="mon-mini-lbl" data-full-tip="${esc(c.chat_name)}" style="color:var(--ink);font-weight:600;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.chat_name)}</span>
             ${platformBadgeHTML(c.platform)}
           </div>
           <span class="mon-mini-val">${c.total} <span style="font-size:11.5px;font-weight:500;color:var(--ink-3)">条</span></span>
@@ -7755,6 +7775,68 @@ function renderMonitorOverview(ov) {
 
 const initPath = location.pathname.replace(/^\//, "");
 const initTab = initPath === "settings" ? "groups" : (["monitor", "messages", "approvals", "todos", "works", "crons", "personal", "groups", "models", "prefs", "system", "deps"].includes(initPath) ? initPath : "models");
+(function initDelayedFullTip() {
+  const pop = document.createElement("div");
+  pop.className = "hover-tip-pop";
+  document.body.appendChild(pop);
+  let timer = null;
+  let activeEl = null;
+  const hide = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    activeEl = null;
+    pop.classList.remove("show");
+  };
+  const findEllipsisTarget = start => {
+    let cur = start && start.nodeType === 1 ? start : (start && start.parentElement);
+    for (let depth = 0; cur && depth < 4; depth++, cur = cur.parentElement) {
+      if (cur.hasAttribute("data-full-tip")) {
+        return cur.scrollWidth > cur.clientWidth + 1 ? cur : null;
+      }
+      if (cur.scrollWidth > cur.clientWidth + 1) {
+        const cs = window.getComputedStyle(cur);
+        if (cs && cs.textOverflow === "ellipsis" && cs.overflowX !== "visible") {
+          return cur;
+        }
+      }
+    }
+    return null;
+  };
+  document.addEventListener("mouseover", e => {
+    const el = findEllipsisTarget(e.target);
+    if (el === activeEl) return;
+    hide();
+    if (!el) return;
+    if (el.hasAttribute("title") && !el.hasAttribute("data-full-tip")) {
+      el.setAttribute("data-full-tip", el.getAttribute("title") || "");
+      el.removeAttribute("title");
+    }
+    const text = (el.getAttribute("data-full-tip") || el.textContent || "").trim();
+    if (!text) return;
+    activeEl = el;
+    timer = setTimeout(() => {
+      if (activeEl !== el) return;
+      pop.textContent = text;
+      pop.style.visibility = "hidden";
+      pop.className = "hover-tip-pop show";
+      const r = el.getBoundingClientRect();
+      const pr = pop.getBoundingClientRect();
+      const padLeft = parseFloat(window.getComputedStyle(el).paddingLeft) || 0;
+      const left = Math.max(8, Math.min(window.innerWidth - pr.width - 8, r.left + padLeft));
+      const placeAbove = r.top - pr.height - 8 >= 8;
+      const top = placeAbove ? (r.top - pr.height - 6) : (r.bottom + 6);
+      pop.classList.add(placeAbove ? "pos-top" : "pos-bottom");
+      pop.style.left = left + "px";
+      pop.style.top = top + "px";
+      pop.style.visibility = "visible";
+    }, 500);
+  });
+  document.addEventListener("mouseout", e => {
+    if (!activeEl) return;
+    const rel = e.relatedTarget;
+    if (!rel || !activeEl.contains(rel)) hide();
+  });
+  window.addEventListener("scroll", hide, true);
+})();
 switchTab(initTab, false);
 loadStatus();
 loadWorks();
