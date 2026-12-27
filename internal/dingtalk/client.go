@@ -861,39 +861,71 @@ func (c *BotClient) SendCard(ctx context.Context, receiveIDType, receiveID strin
 	return mid, err
 }
 
+func buildDingCardParamMap(meta map[string]any, lastMsg string) map[string]string {
+	actionType := strAny(meta["action_type"])
+	typeLabel := "写入审批"
+	if actionType == "personal_reply" {
+		typeLabel = "个人回复审批"
+	}
+	status := strAny(meta["status"])
+	if status == "" {
+		status = "pending"
+	}
+	return map[string]string{
+		"lastMessage":       lastMsg,
+		"action_id":         strAny(meta["action_id"]),
+		"action_type":       actionType,
+		"action_type_label": typeLabel,
+		"requester_name":    strAny(meta["requester_name"]),
+		"chat_name":         strAny(meta["chat_name"]),
+		"summary":           strAny(meta["summary"]),
+		"detail":            strAny(meta["detail"]),
+		"status":            status,
+	}
+}
+
 func (c *BotClient) sendInteractiveCard(ctx context.Context, receiveIDType, receiveID string, meta map[string]any) (string, error) {
 	tok, err := c.getAccessToken(ctx)
 	if err != nil {
 		return "", err
 	}
 	actionID := strAny(meta["action_id"])
+	summary := strAny(meta["summary"])
 	outTrackID := fmt.Sprintf("bothub_%s_%d", actionID, time.Now().Unix())
-	openSpaceID := fmt.Sprintf("dtv1.card//IM_ROBOT.%s", receiveID)
-	if receiveIDType == "chat_id" {
-		openSpaceID = fmt.Sprintf("dtv1.card//IM_GROUP.%s", receiveID)
+	lastMsg := "待审批：" + summary
+	if strings.TrimSpace(summary) == "" {
+		lastMsg = "你有一条新的审批单"
 	}
 
 	payload := map[string]any{
 		"cardTemplateId": c.CardTemplateID,
 		"outTrackId":     outTrackID,
 		"callbackType":   "STREAM",
-		"openSpaceId":    openSpaceID,
 		"cardData": map[string]any{
-			"cardParamMap": map[string]string{
-				"action_id":      actionID,
-				"action_type":    strAny(meta["action_type"]),
-				"requester_name": strAny(meta["requester_name"]),
-				"chat_name":      strAny(meta["chat_name"]),
-				"summary":        strAny(meta["summary"]),
-				"detail":         strAny(meta["detail"]),
-				"status":         strAny(meta["status"]),
-			},
+			"cardParamMap": buildDingCardParamMap(meta, lastMsg),
 		},
 	}
 	if receiveIDType == "chat_id" {
-		payload["imGroupOpenDeliverModel"] = map[string]any{"robotCode": c.RobotCode}
+		payload["openSpaceId"] = fmt.Sprintf("dtv1.card//im_group.%s", receiveID)
+		payload["imGroupOpenSpaceModel"] = map[string]any{
+			"supportForward":  true,
+			"lastMessageI18n": map[string]string{"ZH_CN": lastMsg},
+		}
+		payload["imGroupOpenDeliverModel"] = map[string]any{
+			"robotCode": c.RobotCode,
+		}
 	} else {
-		payload["imRobotOpenDeliverModel"] = map[string]any{"spaceType": "IM_ROBOT"}
+		payload["userId"] = receiveID
+		payload["userIdType"] = 1
+		payload["openSpaceId"] = fmt.Sprintf("dtv1.card//im_robot.%s", receiveID)
+		payload["imRobotOpenSpaceModel"] = map[string]any{
+			"supportForward":  true,
+			"lastMessageI18n": map[string]string{"ZH_CN": lastMsg},
+		}
+		payload["imRobotOpenDeliverModel"] = map[string]any{
+			"spaceType": "IM_ROBOT",
+			"robotCode": c.RobotCode,
+		}
 	}
 
 	b, _ := json.Marshal(payload)
@@ -923,18 +955,14 @@ func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[s
 	if c.CardTemplateID != "" && strings.HasPrefix(messageID, "bothub_") {
 		tok, err := c.getAccessToken(ctx)
 		if err == nil {
+			lastMsg := "审批状态已更新"
+			if sum := strAny(meta["summary"]); sum != "" {
+				lastMsg = sum
+			}
 			payload := map[string]any{
 				"outTrackId": messageID,
 				"cardData": map[string]any{
-					"cardParamMap": map[string]string{
-						"action_id":      strAny(meta["action_id"]),
-						"action_type":    strAny(meta["action_type"]),
-						"requester_name": strAny(meta["requester_name"]),
-						"chat_name":      strAny(meta["chat_name"]),
-						"summary":        strAny(meta["summary"]),
-						"detail":         strAny(meta["detail"]),
-						"status":         strAny(meta["status"]),
-					},
+					"cardParamMap": buildDingCardParamMap(meta, lastMsg),
 				},
 			}
 			b, _ := json.Marshal(payload)
@@ -973,10 +1001,6 @@ func formatApprovalMarkdown(actionID, actionType, requester, chatName, summary, 
 	if actionType == "personal_reply" {
 		typeLabel = "个人回复审批"
 	}
-	shortCode := actionID
-	if len(shortCode) > 8 {
-		shortCode = shortCode[len(shortCode)-6:]
-	}
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("### [%s] 待确认\n\n", typeLabel))
 	sb.WriteString(fmt.Sprintf("- **审批单**：`%s`\n", actionID))
@@ -986,7 +1010,7 @@ func formatApprovalMarkdown(actionID, actionType, requester, chatName, summary, 
 		sb.WriteString("\n---\n" + detail + "\n")
 	}
 	if status == "" || status == "pending" {
-		sb.WriteString(fmt.Sprintf("\n> 直接回复 **`批准 %s`** 或 **`拒绝 %s`** 即可处理，也可在 BotHub 控制台「待审批」页面一键操作。", shortCode, shortCode))
+		sb.WriteString("\n> 直接回复 **批准** / **拒绝** 即可处理（多条待审批时引用本条消息回复），也可在 BotHub 控制台「待审批」页面一键操作。")
 	}
 	return sb.String()
 }

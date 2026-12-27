@@ -86,10 +86,7 @@ func runDWS(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if len(msg) > 400 {
-			msg = msg[:400]
-		}
+		msg := extractDWSErrorMessage(string(out))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -222,12 +219,10 @@ func (lm *DWSLoginManager) StartLogin(bin string) (*DWSLoginSession, error) {
 			sess.Account = &acc
 		} else {
 			sess.Status = "failed"
-			tail := ""
-			if len(lines) > 0 {
-				tail = lines[len(lines)-1]
-			}
-			if tail != "" {
-				sess.Error = tail
+			fullOut := strings.Join(lines, "\n")
+			errMsg := extractDWSErrorMessage(fullOut)
+			if errMsg != "" {
+				sess.Error = errMsg
 			} else {
 				sess.Error = waitErr.Error()
 			}
@@ -267,7 +262,7 @@ func DWSLogout(ctx context.Context, bin string) error {
 }
 
 func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error) {
-	raw, err := runDWS(ctx, bin, "chat", "+conversation-list", "--page-all", "--format", "json")
+	raw, err := runDWS(ctx, bin, "chat", "+chat-list", "--types", "group,p2p", "--page-size", "100", "--page-all", "--page-limit", "10", "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +278,7 @@ func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error
 		name := firstNonEmpty(strField(it, "title"), strField(it, "name"), strField(it, "conversationTitle"), cid)
 		ct := "group"
 		rawType := strings.ToLower(firstNonEmpty(strField(it, "conversationType"), strField(it, "chatType"), strField(it, "type")))
-		if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" {
+		if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" || rawType == "direct" {
 			ct = "p2p"
 		}
 		out = append(out, DWSChatItem{
@@ -291,6 +286,34 @@ func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error
 			ChatType: ct,
 			Name:     name,
 			Muted:    boolField(it, "muted") || boolField(it, "isMuted") || boolField(it, "doNotDisturb"),
+		})
+	}
+	return out, nil
+}
+
+func DWSSearchUsers(ctx context.Context, bin, query string) ([]DWSChatItem, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	raw, err := runDWS(ctx, bin, "contact", "+search-user", "--query", q, "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	items := extractArrayPayload(raw)
+	out := make([]DWSChatItem, 0, len(items))
+	seen := map[string]bool{}
+	for _, it := range items {
+		uid := firstNonEmpty(strField(it, "openDingTalkId"), strField(it, "userId"), strField(it, "staffId"), strField(it, "id"))
+		if uid == "" || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		name := firstNonEmpty(strField(it, "name"), strField(it, "nick"), strField(it, "userName"), uid)
+		out = append(out, DWSChatItem{
+			ChatID:   "user:" + uid,
+			ChatType: "p2p",
+			Name:     name,
 		})
 	}
 	return out, nil
@@ -315,7 +338,7 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 			cid := firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
 			ct := defaultType
 			rawType := strings.ToLower(firstNonEmpty(strField(it, "conversationType"), strField(it, "chatType")))
-			if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" {
+			if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" || rawType == "direct" {
 				ct = "p2p"
 			} else if rawType == "2" || rawType == "group" {
 				ct = "group"
@@ -359,14 +382,23 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 }
 
 func DWSSendMessage(ctx context.Context, bin, chatID, replyMsgID, text string) (string, error) {
-	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(text) == "" {
+	chatID = strings.TrimSpace(chatID)
+	text = strings.TrimSpace(text)
+	if chatID == "" || text == "" {
 		return "", fmt.Errorf("chat_id and text required")
 	}
 	var args []string
 	if replyMsgID != "" {
-		args = []string{"chat", "+messages-reply", "--conversation-id", chatID, "--message-id", replyMsgID, "--content", text, "--yes", "--format", "json"}
+		args = []string{"chat", "+messages-reply", "--message-id", replyMsgID, "--content", text, "--yes", "--format", "json"}
+		if strings.HasPrefix(chatID, "user:") {
+			args = append(args, "--open-dingtalk-id", strings.TrimPrefix(chatID, "user:"))
+		} else {
+			args = append(args, "--group", chatID)
+		}
+	} else if strings.HasPrefix(chatID, "user:") {
+		args = []string{"chat", "+messages-send", "--as", "user", "--user", strings.TrimPrefix(chatID, "user:"), "--text", text, "--yes", "--format", "json"}
 	} else {
-		args = []string{"chat", "+messages-send", "--conversation-id", chatID, "--content", text, "--yes", "--format", "json"}
+		args = []string{"chat", "+messages-send", "--as", "user", "--chat-id", chatID, "--text", text, "--yes", "--format", "json"}
 	}
 	raw, err := runDWS(ctx, bin, args...)
 	if err != nil {
@@ -379,6 +411,62 @@ func DWSSendMessage(ctx context.Context, bin, chatID, replyMsgID, text string) (
 		}
 	}
 	return fmt.Sprintf("dws_%d", time.Now().UnixNano()), nil
+}
+
+func extractDWSErrorMessage(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Decode all JSON objects in output and inspect the last error/message object
+	var best string
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(s[i:]))
+		var obj map[string]any
+		if dec.Decode(&obj) == nil && obj != nil {
+			errObj := firstMap(obj, "error")
+			msg := firstNonEmpty(
+				strField(errObj, "message"),
+				strField(errObj, "msg"),
+				strField(errObj, "detail"),
+				strField(obj, "message"),
+				strField(obj, "error"),
+				strField(obj, "msg"),
+			)
+			hint := firstNonEmpty(strField(errObj, "hint"), strField(errObj, "suggestion"), strField(obj, "hint"))
+			code := firstNonEmpty(strField(errObj, "code"), strField(obj, "code"))
+			if msg != "" {
+				if hint != "" && !strings.Contains(msg, hint) {
+					msg = msg + "（" + hint + "）"
+				}
+				if code != "" && !strings.Contains(msg, code) {
+					msg = "[" + code + "] " + msg
+				}
+				best = msg
+			}
+		}
+	}
+	if best != "" {
+		return best
+	}
+	// Fallback: last non-brace/non-empty line
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := strings.TrimSpace(lines[i])
+		if ln != "" && ln != "{" && ln != "}" && ln != "[" && ln != "]" {
+			if len(ln) > 300 {
+				ln = ln[:300]
+			}
+			return ln
+		}
+	}
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
 }
 
 func extractJSONPayload(raw []byte) []byte {
@@ -399,7 +487,7 @@ func extractArrayPayload(raw []byte) []map[string]any {
 	if json.Unmarshal(data, &obj) != nil {
 		return nil
 	}
-	for _, k := range []string{"items", "messages", "conversations", "data", "list", "results"} {
+	for _, k := range []string{"items", "users", "messages", "conversations", "chats", "data", "list", "results"} {
 		if rawList, ok := obj[k].([]any); ok {
 			out := make([]map[string]any, 0, len(rawList))
 			for _, elem := range rawList {
@@ -410,7 +498,7 @@ func extractArrayPayload(raw []byte) []map[string]any {
 			return out
 		}
 		if sub, ok := obj[k].(map[string]any); ok {
-			for _, sk := range []string{"items", "messages", "conversations", "list"} {
+			for _, sk := range []string{"items", "users", "messages", "conversations", "chats", "list"} {
 				if rawList, ok := sub[sk].([]any); ok {
 					out := make([]map[string]any, 0, len(rawList))
 					for _, elem := range rawList {

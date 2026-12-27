@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -153,10 +155,65 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := strings.TrimSpace(body.ID)
+	installEnv := s.buildInstallEnv()
 	if id == "dws" {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "curl -fsSL https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/main/scripts/install.sh | sh")
+		home, _ := os.UserHomeDir()
+		dwsDir := filepath.Join(home, ".local", "bin")
+		_ = os.MkdirAll(dwsDir, 0o755)
+		dwsEnv := append(append([]string(nil), installEnv...),
+			"DWS_INSTALL_DIR="+dwsDir,
+			"DWS_NO_SKILLS=1",
+		)
+
+		tmpScript, err := os.CreateTemp("", "bot-hub-dws-install-*.sh")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":    false,
+				"error": fmt.Sprintf("创建临时安装脚本失败: %v", err),
+			})
+			return
+		}
+		scriptPath := tmpScript.Name()
+		_ = tmpScript.Close()
+		defer os.Remove(scriptPath)
+
+		urls := []string{
+			"https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/main/scripts/install.sh",
+			"https://gitee.com/DingTalk-Real-AI/dingtalk-workspace-cli/raw/main/scripts/install.sh",
+		}
+		var dlOut []byte
+		var dlErr error
+		for _, u := range urls {
+			dlCmd := exec.CommandContext(ctx, "curl", "-fsSL", "--connect-timeout", "15", "--max-time", "45", "-o", scriptPath, u)
+			dlCmd.Env = dwsEnv
+			dlOut, dlErr = dlCmd.CombinedOutput()
+			if dlErr == nil {
+				if st, stErr := os.Stat(scriptPath); stErr == nil && st.Size() > 100 {
+					break
+				}
+				dlErr = fmt.Errorf("下载的安装脚本为空")
+			}
+		}
+		if dlErr != nil {
+			msg := strings.TrimSpace(string(dlOut))
+			if len(msg) > 600 {
+				msg = msg[len(msg)-600:]
+			}
+			if msg == "" {
+				msg = dlErr.Error()
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":     false,
+				"error":  fmt.Sprintf("下载 dws 安装脚本失败（GitHub 与 Gitee 镜像均不可达）：%s", msg),
+				"output": msg,
+			})
+			return
+		}
+
+		cmd := exec.CommandContext(ctx, "/bin/sh", scriptPath)
+		cmd.Env = dwsEnv
 		out, err := cmd.CombinedOutput()
 		outputStr := strings.TrimSpace(string(out))
 		if len(outputStr) > 1500 {
@@ -213,7 +270,9 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, npmBin, "install", "-g", pkg).CombinedOutput()
+	npmCmd := exec.CommandContext(ctx, npmBin, "install", "-g", pkg)
+	npmCmd.Env = installEnv
+	out, err := npmCmd.CombinedOutput()
 	outputStr := strings.TrimSpace(string(out))
 	if len(outputStr) > 1500 {
 		outputStr = outputStr[len(outputStr)-1500:]
@@ -246,4 +305,29 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 		"output": outputStr,
 		"items":  s.collectDepStatuses(),
 	})
+}
+
+func (s *Server) buildInstallEnv() []string {
+	env := append([]string(nil), os.Environ()...)
+	if s.cfg == nil {
+		return env
+	}
+	httpPx := strings.TrimSpace(s.cfg.Proxy.HTTPProxy)
+	httpsPx := strings.TrimSpace(s.cfg.Proxy.HTTPSProxy)
+	if httpsPx == "" {
+		httpsPx = httpPx
+	}
+	if httpPx == "" {
+		httpPx = httpsPx
+	}
+	if httpPx != "" {
+		env = append(env, "HTTP_PROXY="+httpPx, "http_proxy="+httpPx)
+	}
+	if httpsPx != "" {
+		env = append(env, "HTTPS_PROXY="+httpsPx, "https_proxy="+httpsPx, "ALL_PROXY="+httpsPx, "all_proxy="+httpsPx)
+	}
+	if np := strings.TrimSpace(s.cfg.Proxy.NoProxy); np != "" {
+		env = append(env, "NO_PROXY="+np, "no_proxy="+np)
+	}
+	return env
 }

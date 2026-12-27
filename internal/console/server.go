@@ -113,7 +113,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.4"
+	return "v0.2.5"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -259,6 +259,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	// Public / redacted health probe for daemon readiness
 	if path == "/api/status" && r.Method == http.MethodGet {
 		s.handleStatus(w, r, s.isAuthorized(r, false))
+		return
+	}
+	if path == "/api/setup/dingtalk-card-template" && r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="bothub-dingtalk-approval-card.json"`)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(assets.DingTalkApprovalCardTemplate)
 		return
 	}
 	if path == "/api/events" && r.Method == http.MethodGet {
@@ -433,7 +440,8 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, res)
 	case path == "/api/personal/candidates" && r.Method == http.MethodGet:
 		plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
-		items, err := s.custody.ListCandidatesFor(r.Context(), plat, r.URL.Query().Get("q"), r.URL.Query().Get("chat_type"))
+		refresh := r.URL.Query().Get("refresh") == "1"
+		items, err := s.custody.ListCandidatesFor(r.Context(), plat, r.URL.Query().Get("q"), r.URL.Query().Get("chat_type"), refresh)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return

@@ -447,28 +447,45 @@ func (s *UserOAuthStore) doUserJSON(ctx context.Context, method, fullURL, token 
 
 func (s *UserOAuthStore) ListUserChats(ctx context.Context, token, brand string) ([]UserChatItem, error) {
 	_, openBase := oauthDomains(brand)
-	u := openBase + "/open-apis/im/v1/chats?user_id_type=open_id&page_size=50"
-	res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
-	if err != nil {
-		return nil, err
-	}
-	data, _ := res["data"].(map[string]any)
-	items, _ := data["items"].([]any)
-	out := make([]UserChatItem, 0, len(items))
-	for _, it := range items {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
+	out := make([]UserChatItem, 0, 100)
+	seen := map[string]bool{}
+	pageToken := ""
+	for page := 0; page < 5; page++ {
+		u := openBase + "/open-apis/im/v1/chats?user_id_type=open_id&page_size=100"
+		if pageToken != "" {
+			u += "&page_token=" + url.QueryEscape(pageToken)
 		}
-		cid, _ := m["chat_id"].(string)
-		name, _ := m["name"].(string)
-		ct, _ := m["chat_mode"].(string)
-		if ct != "p2p" {
-			ct = "group"
+		res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
+		if err != nil {
+			if len(out) > 0 {
+				break
+			}
+			return nil, err
 		}
-		if cid != "" {
-			out = append(out, UserChatItem{ChatID: cid, ChatType: ct, Name: name})
+		data, _ := res["data"].(map[string]any)
+		items, _ := data["items"].([]any)
+		for _, it := range items {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			cid, _ := m["chat_id"].(string)
+			name, _ := m["name"].(string)
+			ct, _ := m["chat_mode"].(string)
+			if ct != "p2p" {
+				ct = "group"
+			}
+			if cid != "" && !seen[cid] {
+				seen[cid] = true
+				out = append(out, UserChatItem{ChatID: cid, ChatType: ct, Name: name})
+			}
 		}
+		hasMore, _ := data["has_more"].(bool)
+		nextToken, _ := data["page_token"].(string)
+		if !hasMore || strings.TrimSpace(nextToken) == "" {
+			break
+		}
+		pageToken = strings.TrimSpace(nextToken)
 	}
 	return out, nil
 }

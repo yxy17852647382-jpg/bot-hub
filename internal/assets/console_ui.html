@@ -1449,7 +1449,7 @@
       <div class="messages-split">
         <div class="list-pane">
           <div class="list-toolbar">
-            <input id="msg-search" type="text" placeholder="搜索发送人、群名、内容或事项编号..." oninput="debouncedLoadMessages()">
+            <input id="msg-search" type="text" placeholder="搜索发送人、群名、内容或事项编号..." oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';debouncedLoadMessages()" oninput="if(!this.dataset.ime)debouncedLoadMessages()">
             <div class="filter-pills" id="route-filters">
               <button class="active" data-route="" onclick="setRouteFilter('')">全部</button>
               <button data-route="read" onclick="setRouteFilter('read')">读取排查</button>
@@ -1864,18 +1864,15 @@
                       <input id="cfg-bot-owner-uid" type="text" placeholder="留空则在钉钉私聊第一条消息自动绑定" style="font-family:var(--font-mono);font-size:12px">
                     </div>
                     <div>
-                      <div class="field-label">互动卡片模板 ID（可选，留空免模板审批）</div>
-                      <input id="cfg-bot-card-tpl" type="text" placeholder="可选：xxx.schema" style="font-family:var(--font-mono);font-size:12px">
-                    </div>
-                  </div>
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-                    <div>
-                      <div class="field-label">只读壳目录</div>
-                      <input id="cfg-bot-consult-dir" type="text" style="font-family:var(--font-mono);font-size:12px">
-                    </div>
-                    <div>
-                      <div class="field-label">写入壳目录</div>
-                      <input id="cfg-bot-work-dir" type="text" style="font-family:var(--font-mono);font-size:12px">
+                      <div class="field-label" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                        <span style="display:inline-flex;align-items:center;gap:6px">
+                          <span>互动卡片模板 ID</span>
+                          <span id="dt-card-mode-badge" class="badge badge-gray" style="font-size:10.5px;padding:1px 7px">免模板</span>
+                          <span id="dt-card-mode-tip" class="info-tip tip-right" data-tip="留空走免模板审批：私聊直接回复「批准 / 拒绝」（多条时引用对应消息回复）或控制台操作；填入模板 ID 后发钉钉原生按钮卡片，发卡异常自动降级免模板">i</span>
+                        </span>
+                        <button type="button" style="border:none;background:transparent;color:var(--accent);font-size:11.5px;font-weight:500;cursor:pointer;padding:0" onclick="openDingTalkCardGuide()">配置引导 ↗</button>
+                      </div>
+                      <input id="cfg-bot-card-tpl" type="text" placeholder="可选：xxx.schema（留空免模板审批）" style="font-family:var(--font-mono);font-size:12px" oninput="refreshDingTalkCardModeUI()">
                     </div>
                   </div>
                 </div>
@@ -2223,7 +2220,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.4</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.5</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -2466,7 +2463,7 @@
             <div id="cron-ed-chat-tags" style="display:none;flex-direction:column;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden"></div>
             <div id="cron-ed-user-adder" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px">
               <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
-                <input id="cron-ed-user-search" type="text" placeholder="搜索飞书联系人姓名（需已授权个人飞书）…" oninput="debouncedSearchCronUsers()">
+                <input id="cron-ed-user-search" type="text" placeholder="搜索飞书联系人姓名（需已授权个人飞书）…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';debouncedSearchCronUsers()" oninput="if(!this.dataset.ime)debouncedSearchCronUsers()">
                 <button type="button" class="btn" onclick="searchCronUsersNow()">搜索</button>
               </div>
               <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
@@ -2667,6 +2664,45 @@
   </div>
 </div>
 
+<div id="dt-card-guide-modal" class="studio-modal-backdrop" onclick="if(event.target===this)closeDingTalkCardGuide()">
+  <div class="studio-modal" style="width:min(520px, 94vw)" onclick="event.stopPropagation()">
+    <div class="sbm-head">
+      <div>
+        <div style="font-size:15.5px;font-weight:700;letter-spacing:-0.01em">钉钉审批互动卡片 · 一键导入</div>
+        <div style="font-size:12px;color:var(--ink-3);margin-top:2px">下载预置模板文件直接导入钉钉卡片平台，10 秒完成无需手动拖拽</div>
+      </div>
+      <button class="sbm-close" onclick="closeDingTalkCardGuide()" title="关闭">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="sbm-body" style="display:flex;flex-direction:column;gap:12px">
+      <div style="padding:12px 14px;border-radius:10px;background:var(--canvas-bg);border:1px solid var(--border-soft);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div style="font-size:12.5px;color:var(--ink);line-height:1.55">
+          <b>第 1 步：下载审批卡片模板文件</b><br>
+          <span style="color:var(--ink-3)">已预置全部变量、排版与「同意 / 拒绝」回传事件，开箱即用。</span>
+        </div>
+        <a class="btn btn-primary" href="/api/setup/dingtalk-card-template" download="bothub-dingtalk-approval-card.json" style="text-decoration:none;flex-shrink:0">下载模板 JSON ↓</a>
+      </div>
+
+      <div style="padding:12px 14px;border-radius:10px;background:var(--canvas-bg);border:1px solid var(--border-soft);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div style="font-size:12.5px;color:var(--ink);line-height:1.55">
+          <b>第 2 步：在钉钉卡片平台导入并发布</b><br>
+          <span style="color:var(--ink-3)">新建空白「消息卡片」→ 点右上角四方块菜单 → <b>导入卡片模板</b> → 上传刚下载的 JSON → 点右上角「保存」再点「发布」。</span>
+        </div>
+        <a class="btn" href="https://open-dev.dingtalk.com/fe/card" target="_blank" rel="noopener" style="text-decoration:none;flex-shrink:0">打开卡片平台 ↗</a>
+      </div>
+
+      <div style="padding:12px 14px;border-radius:10px;background:var(--canvas-bg);border:1px solid var(--border-soft);font-size:12.5px;color:var(--ink);line-height:1.6">
+        <b>第 3 步：复制模板 ID 贴回此处保存</b><br>
+        <span style="color:var(--ink-3)">复制页面左上角 <code>xxxx.schema</code> 贴回「互动卡片模板 ID」即可生效。扫码一键创建的机器人默认已带卡片权限；手动创建的应用请确认在开发者后台勾选了 <code>Card.Instance.Write</code> 并发布新版本。</span>
+      </div>
+    </div>
+    <div class="sbm-foot">
+      <button type="button" class="btn btn-primary" onclick="closeDingTalkCardGuide()">我知道了</button>
+    </div>
+  </div>
+</div>
+
 <div id="pc-picker-modal" class="studio-modal-backdrop" onclick="if(event.target===this)closePersonalPickerModal()">
   <div class="studio-modal" style="width:min(540px, 94vw)" onclick="event.stopPropagation()">
     <div class="sbm-head">
@@ -2680,10 +2716,10 @@
     </div>
     <div class="sbm-body" style="display:flex;flex-direction:column;gap:12px">
       <div style="display:flex;gap:8px;align-items:center">
-        <input type="search" id="pc-picker-search" placeholder="输入姓名或群名称筛选…" oninput="renderPersonalPickerList()">
-        <button type="button" class="btn" id="btn-pc-picker-refresh" onclick="fetchPersonalPickerCandidates(true)">刷新列表</button>
+        <input type="search" id="pc-picker-search" placeholder="输入姓名或群名称筛选…" oncompositionstart="pcPickerComposing=true" oncompositionend="pcPickerComposing=false;onPersonalPickerSearchInput()" oninput="if(!pcPickerComposing)onPersonalPickerSearchInput()">
+        <button type="button" class="btn" id="btn-pc-picker-refresh" style="min-width:84px;white-space:nowrap;flex-shrink:0" onclick="fetchPersonalPickerCandidates(true)">刷新列表</button>
       </div>
-      <div id="pc-picker-list" style="max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
+      <div id="pc-picker-list" style="height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
       <div style="display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end;padding-top:8px;border-top:1px solid var(--border-soft)">
         <div>
           <div class="field-label">特殊处理模式</div>
@@ -3250,7 +3286,7 @@ function closeLightbox(ev) {
 }
 
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") { closeLightbox(); }
+  if (e.key === "Escape") { closeLightbox(); closeDingTalkCardGuide(); }
 });
 
 async function loadMessages() {
@@ -3903,7 +3939,7 @@ function platformLabel(p) {
 }
 function platformBadgeHTML(p) {
   const isDT = String(p || "").toLowerCase() === "dingtalk";
-  return `<span class="badge ${isDT ? "badge-green" : "badge-blue"}" style="font-size:10.5px;padding:1px 6px">${isDT ? "钉钉" : "飞书"}</span>`;
+  return `<span class="badge badge-blue" style="font-size:10.5px;padding:1px 6px">${isDT ? "钉钉" : "飞书"}</span>`;
 }
 
 function switchAddBotPlatform(plat) {
@@ -4504,6 +4540,32 @@ async function autoSaveBotPrefs() {
   }
 }
 
+function refreshDingTalkCardModeUI() {
+  const el = document.getElementById("cfg-bot-card-tpl");
+  const badge = document.getElementById("dt-card-mode-badge");
+  const tip = document.getElementById("dt-card-mode-tip");
+  const hasTpl = !!((el && el.value) || "").trim();
+  if (badge) {
+    badge.textContent = hasTpl ? "互动卡片" : "免模板";
+    badge.className = "badge " + (hasTpl ? "badge-green" : "badge-gray");
+  }
+  if (tip) {
+    tip.setAttribute("data-tip", hasTpl
+      ? "当前为互动卡片模式：审批单将以带按钮卡片发给主人并静默回调刷新；若发卡异常自动降级为免模板审批"
+      : "当前为免模板模式：私聊直接回复「批准 / 拒绝」（多条待审批时引用对应消息回复）或控制台操作；填入模板 ID 即切换互动卡片模式");
+  }
+}
+
+function openDingTalkCardGuide() {
+  const m = document.getElementById("dt-card-guide-modal");
+  if (m) m.classList.add("show");
+}
+
+function closeDingTalkCardGuide() {
+  const m = document.getElementById("dt-card-guide-modal");
+  if (m) m.classList.remove("show");
+}
+
 function setBotProfileEditing(editing) {
   botProfileEditing = !!editing;
   const ro = document.getElementById("bot-profile-readonly");
@@ -4743,7 +4805,7 @@ function applyModelDropdownsFromConfig() {
   const pBadge = document.getElementById("bot-platform-badge");
   if (pBadge) {
     pBadge.textContent = isDT ? "钉钉" : "飞书";
-    pBadge.className = "badge " + (isDT ? "badge-green" : "badge-blue");
+    pBadge.className = "badge badge-blue";
   }
   const syncGrpBtn = document.getElementById("btn-sync-groups");
   if (syncGrpBtn) syncGrpBtn.style.display = isDT ? "none" : "inline-flex";
@@ -4759,6 +4821,7 @@ function applyModelDropdownsFromConfig() {
   if (dtOwnerEl) dtOwnerEl.value = bot.owner_open_id || "";
   const dtTplEl = document.getElementById("cfg-bot-card-tpl");
   if (dtTplEl) dtTplEl.value = bot.card_template_id || "";
+  refreshDingTalkCardModeUI();
   const scopeBadge = document.getElementById("bot-scope-badge");
   if (scopeBadge) scopeBadge.textContent = `当前配置归属：${bot.name || bot.bot_id}（${isDT ? "钉钉" : "飞书"}）`;
   const delBtn = document.getElementById("btn-delete-bot");
@@ -4773,10 +4836,6 @@ function applyModelDropdownsFromConfig() {
     secEl.type = "password";
   }
   document.getElementById("cfg-bot-openid").value = bot.bot_open_id || "";
-  const lpEl = document.getElementById("cfg-bot-lark-profile");
-  if (lpEl) lpEl.value = bot.lark_profile || "";
-  document.getElementById("cfg-bot-consult-dir").value = bot.consult_project || "";
-  document.getElementById("cfg-bot-work-dir").value = bot.work_exec_project || "";
   document.getElementById("cfg-cap-read").checked = !!bot.enable_read;
   document.getElementById("cfg-cap-write").checked = !!bot.enable_write;
   document.getElementById("cfg-cap-casual").checked = !!bot.enable_casual;
@@ -5380,8 +5439,11 @@ function renderGroupsTable(groups) {
   const box = document.getElementById("groups-table");
   const curBot = getCurrentBotObj();
   const botLabel = curBot ? (curBot.name || curBot.bot_id) : "当前机器人";
+  const isDT = !!(curBot && String(curBot.platform || "").toLowerCase() === "dingtalk");
   if (!groups.length) {
-    box.innerHTML = `<div class="empty">「${esc(botLabel)}」暂未配置独立群聊策略，所有新群沿用右上角默认策略。可点击「同步飞书群」拉取该机器人已加入的群聊。</div>`;
+    box.innerHTML = isDT
+      ? `<div class="empty">「${esc(botLabel)}」暂未收录群聊，所有新群沿用右上角默认策略。将机器人拉进钉钉群并 @机器人 一次即可自动收录。</div>`
+      : `<div class="empty">「${esc(botLabel)}」暂未配置独立群聊策略，所有新群沿用右上角默认策略。可点击「同步飞书群」拉取该机器人已加入的群聊。</div>`;
     return;
   }
   box.innerHTML = `<table class="groups-table-el">
@@ -5505,9 +5567,6 @@ async function autoSaveModels() {
       owner_open_id: isDT ? ((document.getElementById("cfg-bot-owner-uid") || {}).value || "").trim() : bot.owner_open_id,
       card_template_id: isDT ? ((document.getElementById("cfg-bot-card-tpl") || {}).value || "").trim() : (bot.card_template_id || ""),
       robot_code: isDT ? ((document.getElementById("cfg-bot-appid").value || "").trim() || bot.robot_code) : (bot.robot_code || ""),
-      lark_profile: ((document.getElementById("cfg-bot-lark-profile") || {}).value || "").trim(),
-      consult_project: (document.getElementById("cfg-bot-consult-dir").value || "").trim() || bot.consult_project,
-      work_exec_project: (document.getElementById("cfg-bot-work-dir").value || "").trim() || bot.work_exec_project,
       enable_read: !!document.getElementById("cfg-cap-read").checked,
       enable_write: !!document.getElementById("cfg-cap-write").checked,
       enable_casual: !!document.getElementById("cfg-cap-casual").checked,
@@ -5771,12 +5830,21 @@ function refreshCronGroupPickerForSelectedBot() {
   if (!grpPicker) return;
   const bot = getCronSelectedBotObj();
   const botName = bot ? (bot.name || bot.bot_id) : "当前机器人";
+  const isDT = !!(bot && String(bot.platform || "").toLowerCase() === "dingtalk");
+  const syncBtn = document.getElementById("btn-cron-sync-groups");
+  if (syncBtn) syncBtn.style.display = isDT ? "none" : "inline-flex";
+  const customChatEl = document.getElementById("cron-ed-custom-chat");
+  if (customChatEl) {
+    customChatEl.placeholder = isDT ? "或手填钉钉群会话 ID（cid...）" : "或手填群 chat_id（oc_xxx）";
+  }
   const groups = (bot && Array.isArray(bot.groups)) ? bot.groups : [];
   if (!groups.length) {
-    grpPicker.innerHTML = `<option value="">「${esc(botName)}」暂无已同步群聊，点右侧「同步飞书群」或在下方手填</option>`;
+    grpPicker.innerHTML = isDT
+      ? `<option value="">「${esc(botName)}」暂无已收录钉钉群，拉进钉钉群并 @机器人 一次自动收录，或在下方手填</option>`
+      : `<option value="">「${esc(botName)}」暂无已同步群聊，点右侧「同步飞书群」或在下方手填</option>`;
     return;
   }
-  grpPicker.innerHTML = `<option value="">从「${esc(botName)}」已同步群聊选择…</option>` + groups.map(g =>
+  grpPicker.innerHTML = `<option value="">从「${esc(botName)}」${isDT ? "已收录群聊" : "已同步群聊"}选择…</option>` + groups.map(g =>
     `<option value="${esc(g.chat_id)}" data-name="${esc(g.name || g.chat_id)}">${esc(g.name || g.chat_id)} (${esc(g.chat_id.slice(-8))})</option>`
   ).join("");
 }
@@ -6631,7 +6699,7 @@ async function loadPersonalView() {
         dtAccEl.innerHTML = `
           <div style="display:flex;align-items:center;gap:8px;color:var(--amber-ink)">
             <span class="dot dot-warn"></span>
-            <span>钉钉 CLI 已就绪${dt.version ? `（${esc(dt.version)}）` : ""}，扫码授权后即可启用钉钉个人消息托管</span>
+            <span>钉钉 CLI 已就绪，扫码授权后即可启用钉钉个人消息托管</span>
           </div>
           <button type="button" class="btn btn-primary" style="height:28px;font-size:12px;padding:0 12px" onclick="startDingTalkPersonalLogin()">扫码登录个人钉钉</button>`;
       }
@@ -6775,20 +6843,27 @@ function renderPersonalRulesTable(chatType, rules, bots, botPresence) {
 let pcPickerChatType = "p2p";
 let pcPickerCandidates = { p2p: null, group: null };
 let pcPickerSelected = null;
+let pcPickerSearchTimer = null;
+let pcPickerReqSeq = 0;
+let pcPickerComposing = false;
 
 function openPersonalPickerModal(chatType) {
   pcPickerChatType = chatType === "group" ? "group" : "p2p";
   pcPickerSelected = null;
+  const platName = personalPlatform === "dingtalk" ? "钉钉" : "飞书";
   const cfg = (personalStateCache && personalStateCache.config) || {};
   const isAllowlist = (pcPickerChatType === "group" ? (cfg.default_group_mode || "ignore") : (cfg.default_dm_mode || "ignore")) === "ignore";
   document.getElementById("pc-picker-title").textContent = isAllowlist
     ? (pcPickerChatType === "group" ? "添加要托管的群聊" : "添加要托管的联系人")
     : (pcPickerChatType === "group" ? "添加群聊 @我 特殊配置" : "添加私聊联系人特殊配置");
   document.getElementById("pc-picker-sub").textContent = isAllowlist
-    ? (pcPickerChatType === "group" ? "选择需要监听 @我 的飞书群，并指定处理方式" : "选择需要监听私聊的飞书联系人，并指定处理方式")
-    : (pcPickerChatType === "group" ? "从我加入的飞书群中选择需要屏蔽或单独调整策略的群聊" : "从飞书最近私聊联系人中选择需要屏蔽或单独调整策略的联系人");
+    ? (pcPickerChatType === "group" ? `选择需要监听 @我 的${platName}群，并指定处理方式` : `搜索或选择需要监听私聊的${platName}联系人，并指定处理方式`)
+    : (pcPickerChatType === "group" ? `从我加入的${platName}群中选择需要屏蔽或单独调整策略的群聊` : `搜索或选择${platName}联系人，配置屏蔽或单独调整策略`);
   const searchEl = document.getElementById("pc-picker-search");
-  if (searchEl) { searchEl.value = ""; searchEl.placeholder = pcPickerChatType === "group" ? "输入群名称筛选…" : "输入联系人姓名或花名筛选…"; }
+  if (searchEl) {
+    searchEl.value = "";
+    searchEl.placeholder = pcPickerChatType === "group" ? "输入群名称筛选…" : `输入${platName}联系人姓名或花名搜索…`;
+  }
   const modeEl = document.getElementById("pc-picker-mode");
   if (modeEl) modeEl.value = isAllowlist ? "draft" : "ignore";
   onPersonalPickerModeChange();
@@ -6800,6 +6875,7 @@ function openPersonalPickerModal(chatType) {
 }
 
 function closePersonalPickerModal() {
+  clearTimeout(pcPickerSearchTimer);
   const modal = document.getElementById("pc-picker-modal");
   if (modal) modal.classList.remove("show");
 }
@@ -6813,23 +6889,49 @@ function onPersonalPickerModeChange() {
   casEl.disabled = isIgnore;
 }
 
-async function fetchPersonalPickerCandidates(force) {
+function onPersonalPickerSearchInput() {
+  renderPersonalPickerList();
+  if (pcPickerChatType !== "p2p") return;
+  clearTimeout(pcPickerSearchTimer);
+  const q = ((document.getElementById("pc-picker-search") || {}).value || "").trim();
+  pcPickerSearchTimer = setTimeout(() => {
+    fetchPersonalPickerCandidates(false, q);
+  }, 280);
+}
+
+async function fetchPersonalPickerCandidates(force, queryOverride = null) {
   const listEl = document.getElementById("pc-picker-list");
   const btn = document.getElementById("btn-pc-picker-refresh");
-  if (!force && Array.isArray(pcPickerCandidates[pcPickerChatType])) {
+  const q = queryOverride !== null
+    ? String(queryOverride).trim()
+    : ((document.getElementById("pc-picker-search") || {}).value || "").trim();
+  const isRemoteContactSearch = pcPickerChatType === "p2p" && q.length > 0;
+  if (!force && !isRemoteContactSearch && Array.isArray(pcPickerCandidates[pcPickerChatType])) {
     renderPersonalPickerList();
     return;
   }
-  if (listEl) listEl.innerHTML = `<div class="empty" style="padding:30px 16px">正在从${personalPlatform === "dingtalk" ? "钉钉" : "飞书"}拉取列表…</div>`;
+  const reqSeq = ++pcPickerReqSeq;
+  const platName = personalPlatform === "dingtalk" ? "钉钉" : "飞书";
+  if (listEl) {
+    listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px">${isRemoteContactSearch ? `正在搜索${platName}联系人「${esc(q)}」…` : `正在从${platName}拉取列表…`}</div>`;
+  }
   if (btn) { btn.disabled = true; btn.textContent = "拉取中…"; }
   try {
-    const res = await api("/api/personal/candidates?platform=" + encodeURIComponent(personalPlatform || "feishu") + "&chat_type=" + encodeURIComponent(pcPickerChatType));
+    const qs = new URLSearchParams({
+      platform: personalPlatform || "feishu",
+      chat_type: pcPickerChatType,
+    });
+    if (force) qs.set("refresh", "1");
+    if (isRemoteContactSearch) qs.set("q", q);
+    const res = await api("/api/personal/candidates?" + qs.toString());
+    if (reqSeq !== pcPickerReqSeq) return;
     pcPickerCandidates[pcPickerChatType] = Array.isArray(res.items) ? res.items : [];
     renderPersonalPickerList();
   } catch (e) {
-    if (listEl) listEl.innerHTML = `<div class="empty" style="padding:26px 16px;color:var(--rose-ink)">拉取失败：${esc(e.message)}</div>`;
+    if (reqSeq !== pcPickerReqSeq) return;
+    if (listEl) listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px;color:var(--rose-ink)">拉取失败：${esc(e.message)}</div>`;
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "刷新列表"; }
+    if (reqSeq === pcPickerReqSeq && btn) { btn.disabled = false; btn.textContent = "刷新列表"; }
   }
 }
 
@@ -6839,7 +6941,9 @@ function renderPersonalPickerList() {
   const all = Array.isArray(pcPickerCandidates[pcPickerChatType]) ? pcPickerCandidates[pcPickerChatType] : [];
   const q = ((document.getElementById("pc-picker-search") || {}).value || "").trim().toLowerCase();
   const filtered = q ? all.filter(it =>
-    String(it.name || "").toLowerCase().includes(q) || String(it.chat_id || "").toLowerCase().includes(q)
+    String(it.name || "").toLowerCase().includes(q)
+    || String(it.chat_id || "").toLowerCase().includes(q)
+    || String(it.target_open_id || "").toLowerCase().includes(q)
   ) : all;
   const existingRules = pcPickerChatType === "group"
     ? ((personalStateCache && personalStateCache.group_rules) || [])
@@ -6848,7 +6952,12 @@ function renderPersonalPickerList() {
   const botPresence = (personalStateCache && personalStateCache.bot_presence) || {};
 
   if (!filtered.length) {
-    listEl.innerHTML = '<div class="empty" style="padding:28px 16px">没有匹配的会话</div>';
+    const platName = personalPlatform === "dingtalk" ? "钉钉" : "飞书";
+    if (pcPickerChatType === "p2p" && !q) {
+      listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px">请在上方输入姓名或花名搜索${platName}联系人</div>`;
+    } else {
+      listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px">没有匹配的${pcPickerChatType === "group" ? "群聊" : "联系人"}</div>`;
+    }
     return;
   }
   listEl.innerHTML = filtered.map(it => {
@@ -7035,7 +7144,12 @@ async function startPersonalOAuthLogin() {
           return;
         }
         if (st.status === "failed") {
-          box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">授权失败：${esc(st.error || "已取消或超时")}</div>`;
+          box.innerHTML = `
+            <div style="color:var(--rose-ink);font-size:12.5px;font-weight:600">授权失败：${esc(st.error || "已取消或超时")}</div>
+            <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:10px">
+              <button type="button" class="btn btn-primary" style="height:30px;padding:0 12px;font-size:12px" onclick="startPersonalOAuthLogin()">重新扫码授权</button>
+              <button type="button" class="btn" style="height:30px;padding:0 10px;font-size:12px" onclick="document.getElementById('pc-oauth-qr-box').style.display='none'">关闭</button>
+            </div>`;
           return;
         }
       } catch (_) {}
@@ -7122,7 +7236,20 @@ async function startDingTalkPersonalLogin() {
           return;
         }
         if (st.status === "failed") {
-          box.innerHTML = `<div style="color:var(--rose-ink);font-size:12.5px">授权失败：${esc(st.error || "已取消或超时")}</div>`;
+          const errText = st.error || "已取消或超时";
+          const needCliAdmin = /CLI\s*数据访问权限|cliAuthEnabled|管理员/i.test(errText);
+          box.innerHTML = `
+            <div style="color:var(--rose-ink);font-size:12.5px;font-weight:600">授权失败：${esc(errText)}</div>
+            ${needCliAdmin ? `<div style="font-size:12px;color:var(--ink-2);margin-top:8px;line-height:1.7;text-align:left;display:inline-block;max-width:620px">
+              <div>1. <b>钉钉 OA 后台</b>：AI安全 → DWS CLI 管理 → 打开右上角 <b>DWS CLI 访问权限</b> 组织总开关，并将下方 <b>Agent 管理 → 其他渠道</b>（默认全员禁止）设为可用。</div>
+              <div style="margin-top:3px">2. <b>钉钉开发者后台</b>：更多 → 基本信息 → 左侧 <b>CLI 设置</b> → 同样开启组织总开关及 <b>其他渠道</b>。</div>
+            </div>` : ""}
+            <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:10px">
+              ${needCliAdmin ? `<a class="btn btn-primary" href="https://oa.dingtalk.com/" target="_blank" rel="noopener" style="text-decoration:none;height:30px;padding:0 12px;font-size:12px">前往钉钉 OA 后台开启 ↗</a>
+              <a class="btn" href="https://open-dev.dingtalk.com/" target="_blank" rel="noopener" style="text-decoration:none;height:30px;padding:0 12px;font-size:12px">前往开发者后台 ↗</a>` : ""}
+              <button type="button" class="btn ${needCliAdmin ? "" : "btn-primary"}" style="height:30px;padding:0 12px;font-size:12px" onclick="startDingTalkPersonalLogin()">重新扫码授权</button>
+              <button type="button" class="btn" style="height:30px;padding:0 10px;font-size:12px" onclick="document.getElementById('pc-dt-qr-box').style.display='none'">关闭</button>
+            </div>`;
           return;
         }
       } catch (_) {}
@@ -7459,8 +7586,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.4")
-    : `已暂停 · ${svc.version || "v0.2.4"}`;
+    ? (svc.version || "v0.2.5")
+    : `已暂停 · ${svc.version || "v0.2.5"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

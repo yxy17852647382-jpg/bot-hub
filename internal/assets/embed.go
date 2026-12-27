@@ -13,3 +13,6 @@ var FaviconPNG []byte
 
 //go:embed avatars/*.png
 var AvatarsFS embed.FS
+
+//go:embed dingtalk_approval_template.json
+var DingTalkApprovalCardTemplate []byte

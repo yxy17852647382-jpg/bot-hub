@@ -35,32 +35,58 @@ func RedactSecrets(text string, cfg *config.Config) string {
 	return out
 }
 
-// BuildPrivacyDenyProfile constructs an in-memory macOS Seatbelt denylist profile
-// used ONLY for non-owner group requests. Default-allows all developer tools, memories,
-// skills, and workspaces while kernel-blocking configured personal privacy paths.
-func BuildPrivacyDenyProfile(denyPaths []string) string {
+func buildSeatbeltPathEntries(paths []string) []string {
 	var entries []string
 	seen := map[string]struct{}{}
-	for _, raw := range denyPaths {
-		p := config.ExpandPath(raw)
+	addPath := func(raw string) {
+		p := strings.TrimSpace(raw)
 		if p == "" {
-			continue
+			return
 		}
-		p = filepath.Clean(p)
-		if _, ok := seen[p]; ok {
-			continue
+		p = filepath.Clean(config.ExpandPath(p))
+		if p == "" || p == "/" {
+			return
 		}
-		seen[p] = struct{}{}
-		esc := strings.ReplaceAll(strings.ReplaceAll(p, `\`, `\\`), `"`, `\"`)
-		entries = append(entries, fmt.Sprintf(`  (literal "%s")`, esc), fmt.Sprintf(`  (subpath "%s")`, esc))
+		candidates := []string{p}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != "" && resolved != p {
+			candidates = append(candidates, filepath.Clean(resolved))
+		}
+		for _, c := range candidates {
+			if _, ok := seen[c]; ok {
+				continue
+			}
+			seen[c] = struct{}{}
+			esc := strings.ReplaceAll(strings.ReplaceAll(c, `\`, `\\`), `"`, `\"`)
+			entries = append(entries, fmt.Sprintf(`  (literal "%s")`, esc), fmt.Sprintf(`  (subpath "%s")`, esc))
+		}
 	}
+	for _, raw := range paths {
+		addPath(raw)
+	}
+	return entries
+}
+
+// BuildSandboxProfile constructs an in-memory macOS Seatbelt profile that can:
+//   - kernel-block read+write on configured personal privacy paths (non-owner requests)
+//   - kernel-block writes on workspace paths (read-only排查 mode across owner & non-owner)
+//   - kernel-block keychain/clipboard tools when enforcing privacy isolation
+func BuildSandboxProfile(denyRWPaths, denyWritePaths []string, blockSystemSecrets bool) string {
+	rwEntries := buildSeatbeltPathEntries(denyRWPaths)
+	roEntries := buildSeatbeltPathEntries(denyWritePaths)
 	var sb strings.Builder
 	sb.WriteString("(version 1)\n(allow default)\n")
-	if len(entries) > 0 {
+	if len(rwEntries) > 0 {
 		sb.WriteString("(deny file-read* file-write*\n")
-		sb.WriteString(strings.Join(entries, "\n"))
+		sb.WriteString(strings.Join(rwEntries, "\n"))
 		sb.WriteString("\n)\n")
 	}
-	sb.WriteString(`(deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/pbpaste"))` + "\n")
+	if len(roEntries) > 0 {
+		sb.WriteString("(deny file-write*\n")
+		sb.WriteString(strings.Join(roEntries, "\n"))
+		sb.WriteString("\n)\n")
+	}
+	if blockSystemSecrets {
+		sb.WriteString(`(deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/pbpaste"))` + "\n")
+	}
 	return sb.String()
 }

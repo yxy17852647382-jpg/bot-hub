@@ -240,18 +240,22 @@ func (m *Manager) Start(ctx context.Context) {
 }
 
 // ListCandidatesFor returns synced chats/groups scoped to platform ("feishu" | "dingtalk").
-func (m *Manager) ListCandidatesFor(ctx context.Context, platform, query, chatType string) ([]CandidateItem, error) {
+func (m *Manager) ListCandidatesFor(ctx context.Context, platform, query, chatType string, forceRefresh bool) ([]CandidateItem, error) {
 	if strings.EqualFold(strings.TrimSpace(platform), "dingtalk") {
 		m.candMu.RLock()
 		base := append([]CandidateItem(nil), m.dtCands...)
 		m.candMu.RUnlock()
-		if len(base) == 0 {
-			if synced, err := m.SyncDingTalkChats(ctx); err == nil {
-				base = synced
+		if forceRefresh || len(base) == 0 {
+			synced, err := m.SyncDingTalkChats(ctx)
+			if err != nil {
+				return nil, err
 			}
+			base = synced
 		}
-		q := strings.ToLower(strings.TrimSpace(query))
-		out := make([]CandidateItem, 0, len(base))
+		qRaw := strings.TrimSpace(query)
+		q := strings.ToLower(qRaw)
+		out := make([]CandidateItem, 0, len(base)+8)
+		seen := map[string]bool{}
 		for _, it := range base {
 			if chatType != "" && it.ChatType != chatType {
 				continue
@@ -259,23 +263,49 @@ func (m *Manager) ListCandidatesFor(ctx context.Context, platform, query, chatTy
 			if q != "" && !strings.Contains(strings.ToLower(it.Name), q) && !strings.Contains(strings.ToLower(it.ChatID), q) {
 				continue
 			}
-			out = append(out, it)
+			if !seen[it.ChatID] {
+				seen[it.ChatID] = true
+				out = append(out, it)
+			}
+		}
+		if qRaw != "" && (chatType == "" || chatType == "p2p") {
+			bin := dingtalk.DetectDWSBinary(m.cfg)
+			if users, err := dingtalk.DWSSearchUsers(ctx, bin, qRaw); err == nil {
+				for _, u := range users {
+					cid := "dt:" + u.ChatID
+					if seen[cid] {
+						continue
+					}
+					seen[cid] = true
+					out = append(out, CandidateItem{
+						ChatID:   cid,
+						ChatType: "p2p",
+						Name:     u.Name,
+						Source:   "dingtalk_contact",
+					})
+				}
+			}
 		}
 		return out, nil
 	}
-	return m.ListCandidates(ctx, query, chatType)
+	return m.ListCandidates(ctx, query, chatType, forceRefresh)
 }
 
 // ListCandidates returns synced personal Feishu chats/groups and optional live contact search matches.
 // chatType can be "", "p2p", or "group".
-func (m *Manager) ListCandidates(ctx context.Context, query, chatType string) ([]CandidateItem, error) {
+func (m *Manager) ListCandidates(ctx context.Context, query, chatType string, forceRefresh bool) ([]CandidateItem, error) {
 	m.candMu.RLock()
 	base := append([]CandidateItem(nil), m.fsCands...)
 	m.candMu.RUnlock()
 
-	if len(base) == 0 {
-		synced, _ := m.SyncChats(ctx)
-		base = synced
+	if forceRefresh || len(base) == 0 {
+		synced, err := m.SyncChats(ctx)
+		if err != nil && len(base) == 0 {
+			return nil, err
+		}
+		if len(synced) > 0 || forceRefresh {
+			base = synced
+		}
 	}
 	q := strings.TrimSpace(query)
 	ct := strings.ToLower(strings.TrimSpace(chatType))

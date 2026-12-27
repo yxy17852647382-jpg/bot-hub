@@ -117,7 +117,7 @@ func (r *Router) executeWorkTurn(
 
 	// Dual/triple-engine session lookup + monotonic seq delta sync
 	nativeSID, deltaPrefix := resolveEngineSessionAndDelta(rc, eng)
-	prompt := buildWorkPrompt(cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
+	prompt := buildWorkPrompt(access, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
 	if consumeContext != nil {
 		consumeContext()
 	}
@@ -162,7 +162,7 @@ func (r *Router) executeWorkTurn(
 		freshRC := map[string]any{"turns": extractTurns(rc)}
 		_, freshDelta := resolveEngineSessionAndDelta(freshRC, eng)
 		runReq.NativeSession = ""
-		runReq.Prompt = buildWorkPrompt(cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
+		runReq.Prompt = buildWorkPrompt(access, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
 		res = r.exec.Run(turnCtx, runReq)
 	}
@@ -579,8 +579,11 @@ func resolveEngineSessionAndDelta(rc map[string]any, eng string) (nativeSID stri
 	return nativeSID, strings.Join(parts, "\n\n")
 }
 
-func buildWorkPrompt(cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
+func buildWorkPrompt(access, cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
 	var sb strings.Builder
+	if access != "write" {
+		sb.WriteString("【当前为只读排查模式】仅允许读取代码、分析逻辑与执行只读排查命令；严禁新建、修改或删除工作区文件，严禁执行 git commit/push 或任何写入变更。\n\n")
+	}
 	if deltaPrefix != "" {
 		sb.WriteString(deltaPrefix)
 		sb.WriteString("\n\n")

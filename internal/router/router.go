@@ -70,6 +70,7 @@ type peerBotStreak struct {
 var (
 	a2aReceiptRe   = regexp.MustCompile(`(?i)^(收到|好的|明白|了解|已记录|已收到|ok|roger|noted|thanks|谢谢)[。！!.\s]*$`)
 	dtTextApprRe   = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject)\s*([a-zA-Z0-9_-]*)$`)
+	dtApprIDRe     = regexp.MustCompile(`\b([AD]-[A-Za-z0-9]{4,12})\b`)
 	newTopicCmdRe  = regexp.MustCompile(`(?i)^(/new|新话题|开启新话题|新建话题)[。！!.\s]*$`)
 )
 
@@ -1326,6 +1327,11 @@ func (r *Router) tryHandleTextApproval(ctx context.Context, bot config.BotConfig
 		decision = "approve"
 	}
 	code = strings.TrimSpace(code)
+	if code == "" && strings.TrimSpace(msg.QuotedText) != "" {
+		if qm := dtApprIDRe.FindStringSubmatch(msg.QuotedText); len(qm) == 2 {
+			code = qm[1]
+		}
+	}
 	low := strings.ToLower(code)
 
 	if r.personalApprover != nil && (low == "" || strings.HasPrefix(low, "d-") || !strings.HasPrefix(low, "a-")) {
@@ -1368,7 +1374,7 @@ func (r *Router) tryHandleTextApproval(ctx context.Context, bot config.BotConfig
 		return false
 	}
 	if len(matched) > 1 {
-		_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("存在 %d 条匹配的待审批单，请指定完整单号（例如：批准 %s）。", len(matched), matched[0].ActionID), false)
+		_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("当前有 %d 条待审批单，请直接**引用**要处理的那条审批消息并回复「批准」或「拒绝」。", len(matched)), false)
 		return true
 	}
 	target := matched[0]
