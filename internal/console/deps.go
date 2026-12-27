@@ -113,7 +113,7 @@ func (s *Server) collectDepStatuses() []DepStatus {
 		},
 		{
 			ID:          "orca",
-			Name:        "Orca 桌面端（可选按需接管）",
+			Name:        "Orca 桌面端",
 			Category:    "takeover",
 			Installed:   orcaPath != "",
 			Path:        orcaPath,

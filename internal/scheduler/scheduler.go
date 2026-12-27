@@ -173,38 +173,36 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 	if !ok {
 		return nil, fmt.Errorf("定时任务绑定的机器人 %q 已不存在，已中止执行", job.BotID)
 	}
-	defaultEng := bot.ReadAgent
-	defaultMdl := bot.ReadModel
-	defaultEff := bot.ReadEffort
-	fast := bot.ReadFast
-	if job.Access == "write" {
-		defaultEng = bot.WriteAgent
-		defaultMdl = bot.WriteModel
-		defaultEff = bot.WriteEffort
-		fast = bot.WriteFast
-	}
-	eng := strings.TrimSpace(job.AgentOverride)
-	if eng == "" {
-		eng = defaultEng
-	} else {
-		eng = config.NormalizeEngine(eng, defaultEng)
-	}
-	mdl := strings.TrimSpace(job.ModelOverride)
-	if mdl == "" {
-		if eng != defaultEng {
+	var eng, mdl, eff string
+	var fast bool
+	if strings.TrimSpace(job.AgentOverride) != "" {
+		// Standalone model configuration for this cron job (completely decoupled from bot chat read/write lanes)
+		eng = config.NormalizeEngine(job.AgentOverride, config.EngineCodex)
+		mdl = strings.TrimSpace(job.ModelOverride)
+		if mdl == "" {
 			mdl = config.DefaultModelForEngine(eng)
-		} else {
-			mdl = defaultMdl
 		}
-	}
-	eff := strings.TrimSpace(job.EffortOverride)
-	if eff == "" {
-		eff = defaultEff
-	}
-	if job.FastOverride == 1 {
-		fast = true
-	} else if job.FastOverride == 0 {
-		fast = false
+		if eng != config.EngineAntigravity {
+			eff = strings.TrimSpace(job.EffortOverride)
+			fast = job.FastOverride == 1
+		}
+	} else {
+		// Follow bound bot's read/write lane
+		eng, mdl, eff, fast = bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast
+		if job.Access == "write" {
+			eng, mdl, eff, fast = bot.WriteAgent, bot.WriteModel, bot.WriteEffort, bot.WriteFast
+		}
+		if strings.TrimSpace(job.ModelOverride) != "" {
+			mdl = strings.TrimSpace(job.ModelOverride)
+		}
+		if strings.TrimSpace(job.EffortOverride) != "" {
+			eff = strings.TrimSpace(job.EffortOverride)
+		}
+		if job.FastOverride == 1 {
+			fast = true
+		} else if job.FastOverride == 0 {
+			fast = false
+		}
 	}
 
 	t0 := time.Now()

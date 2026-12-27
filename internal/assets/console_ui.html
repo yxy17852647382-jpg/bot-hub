@@ -143,10 +143,6 @@
   .nav-btn.active .nav-badge.alert { background: #d97706; color: #ffffff; font-weight: 700; box-shadow: 0 1px 4px rgba(217, 119, 6, 0.28); }
   .nav-badge.alert-danger,
   .nav-btn.active .nav-badge.alert-danger { background: #e11d48; color: #ffffff; font-weight: 700; box-shadow: 0 1px 4px rgba(225, 29, 72, 0.30); }
-  .nav-dot-update {
-    width: 8px; height: 8px; border-radius: 50%; background: #e11d48;
-    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16); flex-shrink: 0; display: none;
-  }
   .sidebar-update-wrap {
     margin-top: auto;
     padding-top: 10px;
@@ -1257,7 +1253,6 @@
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
             <span>系统配置</span>
           </span>
-          <span id="dot-system-update" class="nav-dot-update" title="发现新版本可升级"></span>
         </button>
         <button class="nav-btn" data-tab="deps" onclick="switchTab('deps')">
           <span class="nav-btn-left">
@@ -2348,6 +2343,7 @@
         <input type="hidden" id="cron-ed-id" value="">
         <input type="hidden" id="cron-ed-access" value="read">
         <input type="hidden" id="cron-ed-delivery-mode" value="targets">
+        <input type="hidden" id="cron-ed-model-mode" value="custom">
 
         <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:12px">
           <div>
@@ -2357,7 +2353,7 @@
           <div>
             <div class="field-label">
               <span>绑定机器人</span>
-              <span class="info-tip tip-right" data-tip="决定工作区、默认执行模型与飞书发信身份">i</span>
+              <span class="info-tip tip-right" data-tip="决定工作区目录与飞书/钉钉发信身份">i</span>
             </div>
             <select id="cron-ed-bot" onchange="onCronBotChanged()"></select>
           </div>
@@ -2366,6 +2362,47 @@
         <div class="cron-bot-card" id="cron-bot-summary">
           <div class="cron-bot-meta" id="cron-bot-summary-text"></div>
           <div id="cron-bot-mode-wrap"></div>
+        </div>
+
+        <div class="cron-section">
+          <div class="cron-section-title">
+            <span style="display:inline-flex;align-items:center;gap:6px">
+              <span>运行模型</span>
+              <span class="info-tip tip-left" data-tip="可独立为本定时任务指定引擎与模型，无需跟随机器人默认配置">i</span>
+            </span>
+            <div class="seg-group" id="cron-model-mode-seg">
+              <button type="button" class="seg-btn active" data-val="custom" onclick="setCronModelMode('custom')">独立配置</button>
+              <button type="button" class="seg-btn" data-val="follow" onclick="setCronModelMode('follow')">跟随机器人</button>
+            </div>
+          </div>
+          <div id="cron-model-custom-box" style="display:grid;grid-template-columns:minmax(0,0.95fr) minmax(0,1.45fr) minmax(0,1.05fr) auto;gap:10px;align-items:end">
+            <div>
+              <div class="field-label">引擎</div>
+              <select id="cron-ed-agent" onchange="onCronAgentOverrideChange()">
+                <option value="codex">Codex CLI</option>
+                <option value="claude">Claude Code CLI</option>
+                <option value="antigravity">Antigravity CLI (agy)</option>
+              </select>
+            </div>
+            <div>
+              <div class="field-label">模型</div>
+              <select id="cron-ed-model" onchange="renderCronOverrideEffort()"></select>
+            </div>
+            <div id="cron-ed-effort-wrap">
+              <div class="field-label">思考深度</div>
+              <select id="cron-ed-effort"></select>
+            </div>
+            <div id="cron-ed-fast-wrap">
+              <div class="field-label" style="white-space:nowrap">
+                <span>Fast 模式</span>
+                <span class="info-tip tip-right" data-tip="Codex 极速推理通道（service_tier = fast）">i</span>
+              </div>
+              <div style="height:36px;display:flex;align-items:center;justify-content:center">
+                <label class="switch"><input id="cron-ed-fast" type="checkbox"><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+          <div id="cron-model-follow-hint" style="display:none;font-size:12.5px;color:var(--ink-2);padding:8px 10px;border-radius:8px;background:var(--surface);border:1px solid var(--border-soft)"></div>
         </div>
 
         <div class="cron-section">
@@ -2455,7 +2492,7 @@
         </div>
 
         <details class="adv-fold" id="cron-ed-adv">
-          <summary>高级选项（时区 / 超时 / 补跑 / 模型覆盖）</summary>
+          <summary>高级选项（时区 / 超时 / 补跑）</summary>
           <div class="adv-fold-body">
             <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
               <div>
@@ -2469,33 +2506,6 @@
               <div>
                 <div class="field-label">补跑窗口（分）</div>
                 <input id="cron-ed-grace" type="number" min="0" max="10080" value="720">
-              </div>
-            </div>
-            <div style="display:grid;grid-template-columns:1fr 1.2fr 0.85fr 0.85fr;gap:10px">
-              <div>
-                <div class="field-label">覆盖引擎</div>
-                <select id="cron-ed-agent" onchange="onCronAgentOverrideChange()">
-                  <option value="">跟随 Bot</option>
-                  <option value="codex">Codex CLI</option>
-                  <option value="claude">Claude Code CLI</option>
-                  <option value="antigravity">Antigravity CLI (agy)</option>
-                </select>
-              </div>
-              <div>
-                <div class="field-label">覆盖模型</div>
-                <select id="cron-ed-model" onchange="renderCronOverrideEffort()"></select>
-              </div>
-              <div>
-                <div class="field-label">思考深度</div>
-                <select id="cron-ed-effort"><option value="">跟随 Bot</option></select>
-              </div>
-              <div>
-                <div class="field-label">Fast 模式</div>
-                <select id="cron-ed-fast">
-                  <option value="-1">跟随 Bot</option>
-                  <option value="1">开启 Fast</option>
-                  <option value="0">关闭 Fast</option>
-                </select>
               </div>
             </div>
           </div>
@@ -3152,13 +3162,8 @@ let latestUpdateInfo = null;
 function renderSidebarUpdateNotice(info) {
   latestUpdateInfo = info || null;
   const hasUpd = !!(info && info.has_update && info.latest_version);
-  const dot = document.getElementById("dot-system-update");
   const wrap = document.getElementById("sidebar-update-wrap");
   const label = document.getElementById("sidebar-update-label");
-  if (dot) {
-    dot.style.display = hasUpd ? "inline-block" : "none";
-    if (hasUpd) dot.title = `发现新版本 ${info.latest_version}`;
-  }
   if (wrap) wrap.style.display = hasUpd ? "block" : "none";
   if (label && hasUpd) {
     label.textContent = `升级 ${info.latest_version}`;
@@ -4149,10 +4154,10 @@ async function onWorkSessionModelChange(workId, engineChanged) {
   const mdlEl = document.getElementById("wk-mdl-" + workId);
   if (!engEl || !mdlEl) return;
   const eng = engEl.value || "codex";
-  if (engineChanged && modelCatalogCache) {
-    const catalog = modelCatalogCache.models || modelCatalogCache;
-    const list = catalog[eng] || [];
-    const defM = eng === "antigravity" ? "gemini-4-neon-high" : (eng === "claude" ? "claude-sonnet-4-6" : "gpt-5.4");
+  if (engineChanged) {
+    await ensureModelCatalog(false).catch(() => null);
+    const list = getModelsForEngine(eng);
+    const defM = getDefaultModelForEngine(eng);
     populateGroupedModelSelect(mdlEl, list, defM);
   }
   const mdl = mdlEl.value || "";
@@ -4184,9 +4189,7 @@ async function copyWorkHandoff(workId) {
 
 async function loadWorks() {
   await ensureBotsLoaded();
-  if (!modelCatalogCache) {
-    try { modelCatalogCache = await api("/api/models"); } catch (e) { modelCatalogCache = {}; }
-  }
+  await ensureModelCatalog(false).catch(() => null);
   const qs = new URLSearchParams();
   if (botTabFilter.works) qs.set("bot_id", botTabFilter.works);
   const [res, cfg] = await Promise.all([
@@ -4198,17 +4201,13 @@ async function loadWorks() {
   const items = res.items || [];
   const box = document.getElementById("works-box");
   if (!items.length) { box.innerHTML = '<div class="empty">暂无工作事项（飞书触发排查任务后会自动记录）</div>'; return; }
-  const catalog = (modelCatalogCache && (modelCatalogCache.models || modelCatalogCache)) || {};
-  const codexModels = catalog.codex || [];
-  const agyModels = catalog.antigravity || [];
-  const claudeModels = catalog.claude || [];
   box.innerHTML = items.map(w => {
     const summary = stripMarkdownPreview(w.summary, 150);
     const rc = (w.raw_context && typeof w.raw_context === "object") ? w.raw_context : {};
     const ovr = (rc.session_override && typeof rc.session_override === "object") ? rc.session_override : {};
     const rawEng = String(ovr.engine || w.engine || "codex").toLowerCase();
     const curEng = rawEng === "antigravity" ? "antigravity" : (rawEng === "claude" ? "claude" : "codex");
-    const curMdl = ovr.model || (curEng === "antigravity" ? "gemini-4-neon-high" : (curEng === "claude" ? "claude-sonnet-4-6" : "gpt-5.4"));
+    const curMdl = ovr.model || getDefaultModelForEngine(curEng);
     const isTakenOver = !!w.taken_over || w.status === "taken_over";
     const hasOrca = !!(cfg && cfg.orca_available);
     const actionHtml = isTakenOver
@@ -4251,8 +4250,7 @@ async function loadWorks() {
     if (!sel) return;
     const eng = sel.getAttribute("data-cur-eng") || "codex";
     const curM = sel.getAttribute("data-cur-model") || "";
-    const list = eng === "antigravity" ? agyModels : (eng === "claude" ? claudeModels : codexModels);
-    populateGroupedModelSelect(sel, list, curM);
+    populateGroupedModelSelect(sel, getModelsForEngine(eng), curM);
   });
 }
 
@@ -4310,6 +4308,7 @@ function populateEngineSelect(sel, currentVal, includeFollow = false) {
 }
 
 const EFFORT_LABELS = {
+  minimal: "Minimal（极速）",
   low: "Low（快）",
   medium: "Medium（均衡）",
   high: "High（深思）",
@@ -4318,6 +4317,26 @@ const EFFORT_LABELS = {
   ultra: "Ultra",
   persistent: "Persistent",
 };
+
+const ENGINE_FALLBACK_MODELS = {
+  codex: "gpt-5.4",
+  claude: "claude-sonnet-4-6",
+  antigravity: "gemini-4-neon-high",
+};
+
+function getModelsForEngine(engine) {
+  if (!modelCatalogCache) return [];
+  if (engine === "antigravity") return Array.isArray(modelCatalogCache.antigravity) ? modelCatalogCache.antigravity : [];
+  if (engine === "claude") return Array.isArray(modelCatalogCache.claude) ? modelCatalogCache.claude : [];
+  return Array.isArray(modelCatalogCache.codex) ? modelCatalogCache.codex : [];
+}
+
+function getDefaultModelForEngine(engine, preferred = "") {
+  const list = getModelsForEngine(engine);
+  if (preferred && list.some(m => m.id === preferred)) return preferred;
+  if (list.length) return list[0].id;
+  return preferred || ENGINE_FALLBACK_MODELS[engine] || ENGINE_FALLBACK_MODELS.codex;
+}
 
 function populateGroupedModelSelect(selectEl, models, currentValue) {
   const list = Array.isArray(models) ? models : [];
@@ -4347,12 +4366,28 @@ function populateGroupedModelSelect(selectEl, models, currentValue) {
   if (!currentValue && list.length) selectEl.value = list[0].id;
 }
 
-function findModelMeta(kindOrRuntime, modelId) {
-  if (!modelCatalogCache) return null;
-  let arr = modelCatalogCache.codex || [];
-  if (kindOrRuntime === "antigravity") arr = modelCatalogCache.antigravity || [];
-  else if (kindOrRuntime === "claude") arr = modelCatalogCache.claude || [];
-  return arr.find(m => m.id === modelId) || null;
+function findModelMeta(engine, modelId) {
+  return getModelsForEngine(engine).find(m => m.id === modelId) || null;
+}
+
+function populateEffortSelect(effortEl, engine, modelId, preferredVal = null, fallbackDefault = "medium") {
+  if (!effortEl) return { embedded: true, efforts: [] };
+  const meta = findModelMeta(engine, modelId);
+  if (engine === "antigravity" || (meta && meta.effort_embedded)) {
+    effortEl.innerHTML = `<option value="">由所选模型决定（无需另选）</option>`;
+    effortEl.value = "";
+    effortEl.disabled = true;
+    return { embedded: true, efforts: [] };
+  }
+  const cur = preferredVal !== null ? preferredVal : effortEl.value;
+  const efforts = (meta && Array.isArray(meta.efforts) && meta.efforts.length) ? meta.efforts : ["low", "medium", "high"];
+  effortEl.disabled = false;
+  effortEl.innerHTML = efforts.map(e => `<option value="${esc(e)}">${esc(EFFORT_LABELS[e] || e)}</option>`).join("");
+  const metaDef = (meta && meta.default_effort && efforts.includes(meta.default_effort)) ? meta.default_effort : "";
+  effortEl.value = efforts.includes(cur)
+    ? cur
+    : (efforts.includes(fallbackDefault) ? fallbackDefault : (metaDef || efforts[0]));
+  return { embedded: false, efforts };
 }
 
 let selectedBotId = "";
@@ -4728,33 +4763,19 @@ function renderEffortSelect(kind, preferredVal = null) {
   if (!spec) return;
   const rt = (document.getElementById(spec.agentId) || {}).value || "codex";
   const fastRow = document.getElementById("row-fast-" + kind);
-  if (fastRow) fastRow.style.display = (rt === "antigravity") ? "none" : "flex";
+  if (fastRow) fastRow.style.display = (rt === "codex") ? "flex" : "none";
   const modelId = (document.getElementById(spec.modelId) || {}).value || "";
   const el = document.getElementById(spec.effortId);
-  if (!el) return;
-  const cur = preferredVal !== null ? preferredVal : el.value;
-  if (rt === "antigravity") {
-    el.innerHTML = `<option value="">由所选模型决定（无需另选）</option>`;
-    el.value = "";
-    el.disabled = true;
-    return;
-  }
-  const meta = findModelMeta("codex", modelId);
-  const efforts = (meta && Array.isArray(meta.efforts) && meta.efforts.length) ? meta.efforts : ["low", "medium", "high"];
-  el.disabled = false;
-  el.innerHTML = efforts.map(e => `<option value="${esc(e)}">${esc(EFFORT_LABELS[e] || e)}</option>`).join("");
-  el.value = efforts.includes(cur) ? cur : (efforts.includes(spec.defEff) ? spec.defEff : efforts[0]);
+  populateEffortSelect(el, rt, modelId, preferredVal, spec.defEff);
 }
 
 function onLaneAgentChange(kind) {
   const spec = LANE_DOM_MAP[kind];
   if (!spec) return;
   const rt = document.getElementById(spec.agentId).value;
-  const models = modelCatalogCache
-    ? (rt === "antigravity" ? modelCatalogCache.antigravity : (rt === "claude" ? modelCatalogCache.claude : modelCatalogCache.codex))
-    : [];
+  const models = getModelsForEngine(rt);
   const preferred = rt === "antigravity" ? spec.defAgy : (rt === "claude" ? "claude-sonnet-4-6" : spec.defCodex);
-  const exact = (models || []).some(m => m.id === preferred) ? preferred : ((models && models[0]) ? models[0].id : "");
+  const exact = getDefaultModelForEngine(rt, preferred);
   populateGroupedModelSelect(document.getElementById(spec.modelId), models, exact);
   renderEffortSelect(kind, rt === "antigravity" ? "" : spec.defEff);
   updateCapabilityVisualState();
@@ -4775,10 +4796,16 @@ async function refreshModelCatalog() {
   try {
     await ensureModelCatalog(true);
     applyModelDropdownsFromConfig();
+    const cronDrawer = document.getElementById("cron-drawer-backdrop");
+    if (cronDrawer && cronDrawer.classList.contains("open")) {
+      const curMdl = (document.getElementById("cron-ed-model") || {}).value || "";
+      const curEff = (document.getElementById("cron-ed-effort") || {}).value || "";
+      populateCronOverrideModelSelect(curMdl, curEff);
+    }
     if (currentTab === "deps") loadSystemDeps(false);
-    const cN = (modelCatalogCache.codex || []).length;
-    const clN = (modelCatalogCache.claude || []).length;
-    const aN = (modelCatalogCache.antigravity || []).length;
+    const cN = getModelsForEngine("codex").length;
+    const clN = getModelsForEngine("claude").length;
+    const aN = getModelsForEngine("antigravity").length;
     toast(`已刷新模型列表：Codex ${cN} 个 / Claude ${clN} 个 / Antigravity ${aN} 个`);
   } catch (e) {
     toast("刷新模型失败：" + e.message);
@@ -4791,10 +4818,6 @@ function applyModelDropdownsFromConfig() {
   if (!configCache) return;
   const bot = getCurrentBotObj();
   if (!bot) return;
-  const codexModels = (modelCatalogCache && modelCatalogCache.codex) || [];
-  const claudeModels = (modelCatalogCache && modelCatalogCache.claude) || [];
-  const agyModels = (modelCatalogCache && modelCatalogCache.antigravity) || [];
-  const pickList = a => (a === "antigravity" ? agyModels : (a === "claude" ? claudeModels : codexModels));
 
   const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
   document.getElementById("bot-profile-title").textContent = bot.name || bot.bot_id;
@@ -4845,28 +4868,28 @@ function applyModelDropdownsFromConfig() {
   applyBotPrefsFromObj(bot);
 
   const rAgent = populateEngineSelect(document.getElementById("cfg-router-agent"), bot.router_agent || "codex");
-  populateGroupedModelSelect(document.getElementById("cfg-router-model"), pickList(rAgent), bot.router_model || "");
+  populateGroupedModelSelect(document.getElementById("cfg-router-model"), getModelsForEngine(rAgent), bot.router_model || "");
   renderEffortSelect("router", bot.router_effort || "low");
   const rFastEl = document.getElementById("cfg-router-fast");
-  if (rFastEl) rFastEl.checked = rAgent !== "antigravity" && !!bot.router_fast;
+  if (rFastEl) rFastEl.checked = rAgent === "codex" && !!bot.router_fast;
 
   const rdAgent = populateEngineSelect(document.getElementById("cfg-sb-agent"), bot.read_agent || "codex");
-  populateGroupedModelSelect(document.getElementById("cfg-sb-model"), pickList(rdAgent), bot.read_model || "");
+  populateGroupedModelSelect(document.getElementById("cfg-sb-model"), getModelsForEngine(rdAgent), bot.read_model || "");
   renderEffortSelect("sandbox", bot.read_effort || "medium");
   const rdFastEl = document.getElementById("cfg-sb-fast");
-  if (rdFastEl) rdFastEl.checked = rdAgent !== "antigravity" && !!bot.read_fast;
+  if (rdFastEl) rdFastEl.checked = rdAgent === "codex" && !!bot.read_fast;
 
   const wrAgent = populateEngineSelect(document.getElementById("cfg-rw-agent"), bot.write_agent || "codex");
-  populateGroupedModelSelect(document.getElementById("cfg-rw-model"), pickList(wrAgent), bot.write_model || "");
+  populateGroupedModelSelect(document.getElementById("cfg-rw-model"), getModelsForEngine(wrAgent), bot.write_model || "");
   renderEffortSelect("work_exec", bot.write_effort || "high");
   const wrFastEl = document.getElementById("cfg-rw-fast");
-  if (wrFastEl) wrFastEl.checked = wrAgent !== "antigravity" && !!bot.write_fast;
+  if (wrFastEl) wrFastEl.checked = wrAgent === "codex" && !!bot.write_fast;
 
   const csAgent = populateEngineSelect(document.getElementById("cfg-chat-rt"), bot.casual_agent || "codex");
-  populateGroupedModelSelect(document.getElementById("cfg-chat-model"), pickList(csAgent), bot.casual_model || "");
+  populateGroupedModelSelect(document.getElementById("cfg-chat-model"), getModelsForEngine(csAgent), bot.casual_model || "");
   renderEffortSelect("chat", bot.casual_effort || "low");
   const csFastEl = document.getElementById("cfg-chat-fast");
-  if (csFastEl) csFastEl.checked = csAgent !== "antigravity" && !!bot.casual_fast;
+  if (csFastEl) csFastEl.checked = csAgent === "codex" && !!bot.casual_fast;
 
   updateCapabilityVisualState();
 }
@@ -5539,19 +5562,19 @@ async function autoSaveModels() {
     const routerAgent = document.getElementById("cfg-router-agent").value;
     const routerModel = document.getElementById("cfg-router-model").value;
     const routerEffort = routerAgent === "antigravity" ? "" : document.getElementById("cfg-router-effort").value;
-    const routerFast = routerAgent === "antigravity" ? false : !!((document.getElementById("cfg-router-fast") || {}).checked);
+    const routerFast = routerAgent === "codex" && !!((document.getElementById("cfg-router-fast") || {}).checked);
     const readAgent = document.getElementById("cfg-sb-agent").value;
     const readModel = document.getElementById("cfg-sb-model").value;
     const readEffort = readAgent === "antigravity" ? "" : document.getElementById("cfg-sb-effort").value;
-    const readFast = readAgent === "antigravity" ? false : !!((document.getElementById("cfg-sb-fast") || {}).checked);
+    const readFast = readAgent === "codex" && !!((document.getElementById("cfg-sb-fast") || {}).checked);
     const writeAgent = document.getElementById("cfg-rw-agent").value;
     const writeModel = document.getElementById("cfg-rw-model").value;
     const writeEffort = writeAgent === "antigravity" ? "" : document.getElementById("cfg-rw-effort").value;
-    const writeFast = writeAgent === "antigravity" ? false : !!((document.getElementById("cfg-rw-fast") || {}).checked);
+    const writeFast = writeAgent === "codex" && !!((document.getElementById("cfg-rw-fast") || {}).checked);
     const casualAgent = document.getElementById("cfg-chat-rt").value;
     const casualModel = document.getElementById("cfg-chat-model").value;
     const casualEffort = casualAgent === "antigravity" ? "" : document.getElementById("cfg-chat-effort").value;
-    const casualFast = casualAgent === "antigravity" ? false : !!((document.getElementById("cfg-chat-fast") || {}).checked);
+    const casualFast = casualAgent === "codex" && !!((document.getElementById("cfg-chat-fast") || {}).checked);
     const useLlmRouter = true;
 
     const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
@@ -5763,52 +5786,68 @@ function renderCronBotSummary() {
   const accessInput = document.getElementById("cron-ed-access");
   if (!bot || !txtEl || !modeWrap || !accessInput) return;
 
-  const canRead = !!bot.enable_read;
-  const canWrite = !!bot.enable_write;
-  let curAccess = accessInput.value === "write" ? "write" : "read";
-  if (!canWrite && curAccess === "write") curAccess = "read";
-  if (!canRead && canWrite) curAccess = "write";
+  const curAccess = accessInput.value === "write" ? "write" : "read";
   accessInput.value = curAccess;
-
-  const effAgent = curAccess === "write" ? bot.write_agent : bot.read_agent;
-  const effModel = curAccess === "write" ? bot.write_model : bot.read_model;
-  const effEffort = curAccess === "write" ? bot.write_effort : bot.read_effort;
-  const effFast = curAccess === "write" ? !!bot.write_fast : !!bot.read_fast;
   const wsPath = bot.workspace_root || "~/workspace";
 
-  if (!canRead && !canWrite) {
-    txtEl.innerHTML = `<div class="cron-bot-line" style="color:var(--rose-ink);font-weight:600">⚠️ 未开启读取或写入能力</div>`;
-    modeWrap.innerHTML = "";
-    return;
-  }
-
   txtEl.innerHTML = `
-    <div class="cron-bot-line">
-      <span class="badge badge-blue">${esc(fmtAgentShort(effAgent))} · ${esc(effModel || "默认")}${effEffort && effAgent !== "antigravity" ? " (" + esc(effEffort) + ")" : ""}</span>
-      ${effFast && effAgent !== "antigravity" ? '<span class="badge badge-green">⚡ Fast</span>' : ''}
-    </div>
-    <div class="cron-bot-line" style="color:var(--ink-3)">
-      <code style="font-family:var(--font-mono);color:var(--ink-2)">${esc(wsPath)}</code>
+    <div class="cron-bot-line" style="color:var(--ink-2)">
+      <span style="font-size:12px;color:var(--ink-3)">工作区</span>
+      <code style="font-family:var(--font-mono);color:var(--ink)">${esc(wsPath)}</code>
     </div>`;
 
-  if (canRead && canWrite) {
-    modeWrap.innerHTML = `
-      <div class="seg-group">
-        <button type="button" class="seg-btn ${curAccess === "read" ? "active" : ""}" onclick="setCronAccessMode('read')">只读</button>
-        <button type="button" class="seg-btn ${curAccess === "write" ? "active" : ""}" onclick="setCronAccessMode('write')">写入</button>
-      </div>`;
-  } else if (canRead) {
-    modeWrap.innerHTML = '<span class="badge badge-gray">只读</span>';
-  } else {
-    modeWrap.innerHTML = '<span class="badge badge-amber">写入</span>';
-  }
+  modeWrap.innerHTML = `
+    <div class="seg-group" title="控制定时任务执行时的本地文件读写权限">
+      <button type="button" class="seg-btn ${curAccess === "read" ? "active" : ""}" onclick="setCronAccessMode('read')">只读</button>
+      <button type="button" class="seg-btn ${curAccess === "write" ? "active" : ""}" onclick="setCronAccessMode('write')">写入</button>
+    </div>`;
+
+  renderCronFollowModelHint();
 }
 
 function setCronAccessMode(mode) {
   const accessInput = document.getElementById("cron-ed-access");
   if (accessInput) accessInput.value = mode === "write" ? "write" : "read";
   renderCronBotSummary();
-  populateCronOverrideModelSelect();
+}
+
+function renderCronFollowModelHint() {
+  const hint = document.getElementById("cron-model-follow-hint");
+  if (!hint) return;
+  const bot = getCronSelectedBotObj();
+  const curAccess = (document.getElementById("cron-ed-access") || {}).value === "write" ? "write" : "read";
+  if (!bot) {
+    hint.textContent = "将跟随所绑机器人的配置。";
+    return;
+  }
+  const effAgent = curAccess === "write" ? bot.write_agent : bot.read_agent;
+  const effModel = curAccess === "write" ? bot.write_model : bot.read_model;
+  const effEffort = curAccess === "write" ? bot.write_effort : bot.read_effort;
+  const effFast = curAccess === "write" ? !!bot.write_fast : !!bot.read_fast;
+  const extra = effAgent !== "antigravity"
+    ? `${effEffort ? " · " + esc(effEffort) : ""}${effFast ? " · ⚡Fast" : ""}`
+    : "";
+  hint.innerHTML = `将跟随「<b>${esc(bot.name || bot.bot_id)}</b>」的配置：<span class="badge badge-blue" style="margin-left:4px">${esc(fmtAgentShort(effAgent))} · ${esc(effModel || "默认")}${extra}</span>`;
+}
+
+function setCronModelMode(mode) {
+  const m = mode === "follow" ? "follow" : "custom";
+  const hidden = document.getElementById("cron-ed-model-mode");
+  if (hidden) hidden.value = m;
+  document.querySelectorAll("#cron-model-mode-seg .seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-val") === m);
+  });
+  const customBox = document.getElementById("cron-model-custom-box");
+  const followHint = document.getElementById("cron-model-follow-hint");
+  if (customBox) customBox.style.display = m === "custom" ? "grid" : "none";
+  if (followHint) followHint.style.display = m === "follow" ? "block" : "none";
+  if (m === "follow") {
+    renderCronFollowModelHint();
+  } else {
+    const curMdl = (document.getElementById("cron-ed-model") || {}).value || null;
+    const curEff = (document.getElementById("cron-ed-effort") || {}).value || null;
+    populateCronOverrideModelSelect(curMdl, curEff);
+  }
 }
 
 function refreshCronGroupPickerForSelectedBot() {
@@ -5852,7 +5891,6 @@ async function syncCronBotGroups() {
 
 function onCronBotChanged() {
   renderCronBotSummary();
-  populateCronOverrideModelSelect();
   refreshCronGroupPickerForSelectedBot();
 }
 
@@ -5874,63 +5912,47 @@ function syncCronPresetHighlight() {
   });
 }
 
-function populateCronOverrideModelSelect(preferredModel = null) {
+function populateCronOverrideModelSelect(preferredModel = null, preferredEffort = null) {
   const agSel = document.getElementById("cron-ed-agent");
   const modSel = document.getElementById("cron-ed-model");
   if (!agSel || !modSel) return;
+  const effectiveAgent = agSel.value || "codex";
   const curVal = preferredModel !== null ? preferredModel : modSel.value;
-  const agOverride = agSel.value || "";
-  const bot = getCronSelectedBotObj();
-  const curAccess = (document.getElementById("cron-ed-access") || {}).value === "write" ? "write" : "read";
-  const effectiveAgent = agOverride || (bot ? (curAccess === "write" ? bot.write_agent : bot.read_agent) : "codex") || "codex";
-
-  const models = modelCatalogCache
-    ? (effectiveAgent === "antigravity"
-        ? (modelCatalogCache.antigravity || [])
-        : (effectiveAgent === "claude" ? (modelCatalogCache.claude || []) : (modelCatalogCache.codex || [])))
-    : [];
-  const opts = [`<option value="">跟随所绑 Bot 默认模型</option>`];
-  models.forEach(m => {
-    const id = typeof m === "string" ? m : (m.id || m.slug || "");
-    const label = typeof m === "string" ? m : (m.label || m.name || id);
-    if (id) opts.push(`<option value="${esc(id)}">${esc(label)}</option>`);
-  });
-  if (curVal && !models.some(m => (typeof m === "string" ? m : (m.id || m.slug)) === curVal)) {
-    opts.push(`<option value="${esc(curVal)}">${esc(curVal)}（当前自定义）</option>`);
-  }
-  modSel.innerHTML = opts.join("");
-  modSel.value = curVal || "";
-  renderCronOverrideEffort();
+  const models = getModelsForEngine(effectiveAgent);
+  const chosen = curVal || getDefaultModelForEngine(effectiveAgent);
+  populateGroupedModelSelect(modSel, models, chosen);
+  renderCronOverrideEffort(preferredEffort);
 }
 
 function renderCronOverrideEffort(preferredEffort = null) {
   const agSel = document.getElementById("cron-ed-agent");
+  const modSel = document.getElementById("cron-ed-model");
   const efSel = document.getElementById("cron-ed-effort");
+  const efWrap = document.getElementById("cron-ed-effort-wrap");
+  const fastWrap = document.getElementById("cron-ed-fast-wrap");
+  const box = document.getElementById("cron-model-custom-box");
   if (!efSel) return;
-  const curVal = preferredEffort !== null ? preferredEffort : efSel.value;
-  const agOverride = (agSel && agSel.value) || "";
-  const bot = getCronSelectedBotObj();
-  const curAccess = (document.getElementById("cron-ed-access") || {}).value === "write" ? "write" : "read";
-  const effectiveAgent = agOverride || (bot ? (curAccess === "write" ? bot.write_agent : bot.read_agent) : "codex") || "codex";
+  const effectiveAgent = (agSel && agSel.value) || "codex";
+  const modelId = (modSel && modSel.value) || "";
+  const fastChk = document.getElementById("cron-ed-fast");
+  const res = populateEffortSelect(efSel, effectiveAgent, modelId, preferredEffort, "medium");
 
-  const fastSel = document.getElementById("cron-ed-fast");
-  if (effectiveAgent === "antigravity") {
-    efSel.innerHTML = '<option value="">AGY 无需设置</option>';
-    efSel.value = "";
-    efSel.disabled = true;
-    if (fastSel) { fastSel.value = "-1"; fastSel.disabled = true; }
+  if (res.embedded) {
+    if (efWrap) efWrap.style.display = "none";
+    if (fastWrap) fastWrap.style.display = "none";
+    if (box) box.style.gridTemplateColumns = "minmax(0,1fr) minmax(0,1.6fr)";
+    if (fastChk) fastChk.checked = false;
     return;
   }
-  efSel.disabled = false;
-  if (fastSel) fastSel.disabled = false;
-  efSel.innerHTML = [
-    '<option value="">跟随 Bot</option>',
-    '<option value="low">Low</option>',
-    '<option value="medium">Medium</option>',
-    '<option value="high">High</option>',
-    '<option value="max">Max</option>',
-  ].join("");
-  efSel.value = curVal || "";
+  if (efWrap) efWrap.style.display = "";
+  const showFast = effectiveAgent === "codex";
+  if (fastWrap) fastWrap.style.display = showFast ? "" : "none";
+  if (!showFast && fastChk) fastChk.checked = false;
+  if (box) {
+    box.style.gridTemplateColumns = showFast
+      ? "minmax(0,0.95fr) minmax(0,1.45fr) minmax(0,1.05fr) auto"
+      : "minmax(0,1fr) minmax(0,1.45fr) minmax(0,1fr)";
+  }
 }
 
 async function ensureCronConfigLoaded() {
@@ -5938,7 +5960,7 @@ async function ensureCronConfigLoaded() {
     configCache = await api("/api/config");
   }
   if (!modelCatalogCache) {
-    try { await loadModelCatalog(false); } catch (_) {}
+    try { await ensureModelCatalog(false); } catch (_) {}
   }
   const bots = Array.isArray(configCache.bots) ? configCache.bots : [];
   const filterSel = document.getElementById("cron-filter-bot");
@@ -6005,9 +6027,21 @@ function renderCronJobsList(jobs) {
           const asUser = (t.send_as === "user" || t.sender_mode === "personal");
           return lbl + (asUser ? "（本人发）" : "");
         }).join(" + ") : "未配推送目标");
-    const overrideBadge = (j.agent_override || j.model_override || j.fast_override === 1)
-      ? `<span class="badge badge-gray">${esc(j.agent_override ? fmtAgentShort(j.agent_override) : "自定义")}${j.model_override ? " · " + esc(j.model_override) : ""}${j.fast_override === 1 ? " · ⚡Fast" : ""}</span>`
-      : '';
+    const botObj = (configCache && Array.isArray(configCache.bots))
+      ? configCache.bots.find(b => b.bot_id === j.bot_id)
+      : null;
+    let modelBadge = "";
+    if (j.agent_override || j.model_override) {
+      const ag = j.agent_override || (botObj ? (j.access === "write" ? botObj.write_agent : botObj.read_agent) : "codex");
+      const mdl = j.model_override || getDefaultModelForEngine(ag);
+      const eff = (ag !== "antigravity" && j.effort_override) ? (" · " + j.effort_override) : "";
+      const fst = (ag === "codex" && j.fast_override === 1) ? " · ⚡Fast" : "";
+      modelBadge = `<span class="badge badge-blue" title="本定时任务独立配置的运行模型">${esc(fmtAgentShort(ag))} · ${esc(mdl)}${esc(eff)}${fst}</span>`;
+    } else if (botObj) {
+      const ag = j.access === "write" ? botObj.write_agent : botObj.read_agent;
+      const mdl = j.access === "write" ? botObj.write_model : botObj.read_model;
+      modelBadge = `<span class="badge badge-gray" title="跟随所绑机器人配置">跟随 Bot · ${esc(fmtAgentShort(ag))}${mdl ? " · " + esc(mdl) : ""}</span>`;
+    }
     const accessBadge = j.access === "write"
       ? '<span class="badge badge-amber">写入</span>'
       : '';
@@ -6019,7 +6053,7 @@ function renderCronJobsList(jobs) {
           <span style="font-size:14.5px;font-weight:600;color:var(--ink)">${esc(j.name)}</span>
           ${renderBotBadge(j.bot_name, j.bot_id)}
           ${accessBadge}
-          ${overrideBadge}
+          ${modelBadge}
           ${cronStatusBadge(isRunning ? "running" : j.last_status)}
           ${!j.enabled ? '<span class="badge badge-gray">已停用</span>' : ''}
         </div>
@@ -6330,7 +6364,23 @@ async function openCronEditor(job) {
   document.getElementById("cron-ed-tz").value = isEdit ? (job.timezone || "Asia/Shanghai") : "Asia/Shanghai";
   document.getElementById("cron-ed-timeout").value = isEdit ? (job.timeout_seconds || 1800) : 1800;
   document.getElementById("cron-ed-grace").value = isEdit ? (job.missed_grace_minutes !== undefined ? job.missed_grace_minutes : 720) : 720;
-  populateEngineSelect(document.getElementById("cron-ed-agent"), isEdit ? (job.agent_override || "") : "", true);
+  const selBot = getCronSelectedBotObj();
+  const isCustomModel = !isEdit || !!(job.agent_override || job.model_override);
+  const initAccess = isEdit ? (job.access || "read") : "read";
+  const initAgent = (isEdit && job.agent_override)
+    || (selBot ? (initAccess === "write" ? selBot.write_agent : selBot.read_agent) : "codex")
+    || "codex";
+  const initModel = (isEdit && job.model_override)
+    || (selBot ? (initAccess === "write" ? selBot.write_model : selBot.read_model) : "")
+    || getDefaultModelForEngine(initAgent);
+  const initEffort = (isEdit && job.effort_override)
+    || (selBot ? (initAccess === "write" ? selBot.write_effort : selBot.read_effort) : "")
+    || "medium";
+  const initFast = isEdit
+    ? (job.fast_override === 1)
+    : !!(selBot && (initAccess === "write" ? selBot.write_fast : selBot.read_fast));
+
+  populateEngineSelect(document.getElementById("cron-ed-agent"), initAgent, false);
   document.getElementById("cron-ed-notify-fail").checked = isEdit ? !!job.notify_on_failure : true;
   document.getElementById("cron-ed-enabled").checked = isEdit ? !!job.enabled : true;
   document.getElementById("cron-ed-prompt").value = isEdit ? (job.prompt || "") : "";
@@ -6350,17 +6400,16 @@ async function openCronEditor(job) {
   setCronDeliveryMode(isEdit ? (job.delivery_mode || "targets") : "targets");
   renderCronBotSummary();
   refreshCronGroupPickerForSelectedBot();
-  populateCronOverrideModelSelect(isEdit ? (job.model_override || "") : "");
-  renderCronOverrideEffort(isEdit ? (job.effort_override || "") : "");
-  const fastSel = document.getElementById("cron-ed-fast");
-  if (fastSel) fastSel.value = isEdit && job.fast_override !== undefined ? String(job.fast_override) : "-1";
+  populateCronOverrideModelSelect(initModel, initEffort);
+  const fastChk = document.getElementById("cron-ed-fast");
+  if (fastChk) fastChk.checked = initAgent === "codex" && !!initFast;
+  setCronModelMode(isCustomModel ? "custom" : "follow");
 
   const advEl = document.getElementById("cron-ed-adv");
   if (advEl) {
     const hasAdv = isEdit && (
-      !!job.agent_override || !!job.model_override || !!job.effort_override
-      || (job.fast_override !== undefined && Number(job.fast_override) !== -1)
-      || (job.timezone && job.timezone !== "Asia/Shanghai")
+      (job.timezone && job.timezone !== "Asia/Shanghai")
+      || (job.timeout_seconds && job.timeout_seconds !== 1800)
     );
     advEl.open = !!hasAdv;
   }
@@ -6399,6 +6448,14 @@ async function saveCronJob() {
     }
   });
 
+  const isCustomModel = ((document.getElementById("cron-ed-model-mode") || {}).value || "custom") === "custom";
+  const pickedAgent = isCustomModel ? (document.getElementById("cron-ed-agent").value || "codex") : "";
+  const pickedModel = isCustomModel ? (document.getElementById("cron-ed-model").value || "").trim() : "";
+  const pickedEffort = (isCustomModel && pickedAgent !== "antigravity") ? (document.getElementById("cron-ed-effort").value || "") : "";
+  const pickedFast = (isCustomModel && pickedAgent === "codex")
+    ? ((document.getElementById("cron-ed-fast") || {}).checked ? 1 : 0)
+    : -1;
+
   const payload = {
     job_id: (document.getElementById("cron-ed-id").value || "").trim(),
     name: (document.getElementById("cron-ed-name").value || "").trim(),
@@ -6408,10 +6465,10 @@ async function saveCronJob() {
     timezone: (document.getElementById("cron-ed-tz").value || "Asia/Shanghai").trim(),
     timeout_seconds: Number(document.getElementById("cron-ed-timeout").value || 1800),
     missed_grace_minutes: Number(document.getElementById("cron-ed-grace").value || 0),
-    agent_override: document.getElementById("cron-ed-agent").value || "",
-    model_override: (document.getElementById("cron-ed-model").value || "").trim(),
-    effort_override: document.getElementById("cron-ed-effort").value || "",
-    fast_override: Number((document.getElementById("cron-ed-fast") || {}).value ?? -1),
+    agent_override: pickedAgent,
+    model_override: pickedModel,
+    effort_override: pickedEffort,
+    fast_override: pickedFast,
     delivery_mode: document.getElementById("cron-ed-delivery-mode").value || "targets",
     delivery_targets: targets,
     notify_on_failure: !!document.getElementById("cron-ed-notify-fail").checked,

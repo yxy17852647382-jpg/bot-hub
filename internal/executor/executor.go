@@ -707,8 +707,9 @@ func discoverAgyModels(cfg *config.Config) []ModelMeta {
 
 // AvailableModels returns the curated fallback structured model catalog for Codex, Claude Code, and Antigravity.
 func AvailableModels() map[string][]ModelMeta {
-	codexEfforts := []string{"low", "medium", "high", "xhigh"}
-	claudeEfforts := []string{"low", "medium", "high"}
+	codexEfforts := []string{"low", "medium", "high", "xhigh", "max"}
+	claudeReasoningEfforts := []string{"low", "medium", "high", "max"}
+	claudeFastEfforts := []string{"low", "medium", "high"}
 	return map[string][]ModelMeta{
 		config.EngineCodex: {
 			{ID: "gpt-5.4", Label: "GPT-5.4", Group: "Codex", Efforts: codexEfforts, DefaultEffort: "medium"},
@@ -716,9 +717,9 @@ func AvailableModels() map[string][]ModelMeta {
 			{ID: "o3", Label: "o3", Group: "Codex", Efforts: codexEfforts, DefaultEffort: "medium"},
 		},
 		config.EngineClaude: {
-			{ID: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6", Group: "Claude Code", Efforts: claudeEfforts, DefaultEffort: "medium"},
-			{ID: "claude-opus-4-6", Label: "Claude Opus 4.6", Group: "Claude Code", Efforts: claudeEfforts, DefaultEffort: "high"},
-			{ID: "claude-haiku-4-5", Label: "Claude Haiku 4.5", Group: "Claude Code", Efforts: claudeEfforts, DefaultEffort: "low"},
+			{ID: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6", Group: "Claude Code", Efforts: claudeReasoningEfforts, DefaultEffort: "medium"},
+			{ID: "claude-opus-4-6", Label: "Claude Opus 4.6", Group: "Claude Code", Efforts: claudeReasoningEfforts, DefaultEffort: "high"},
+			{ID: "claude-haiku-4-5", Label: "Claude Haiku 4.5", Group: "Claude Code", Efforts: claudeFastEfforts, DefaultEffort: "low"},
 		},
 		config.EngineAntigravity: {
 			{ID: "gemini-4-neon-high", Label: "Gemini 4 Neon (High)", Group: "Antigravity", Efforts: []string{}, EffortEmbedded: true},
