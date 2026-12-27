@@ -3,12 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
 <title>BotHub</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=6">
 <link rel="icon" type="image/png" href="/favicon.png?v=6">
 <link rel="apple-touch-icon" href="/favicon.png?v=6">
 <style>
   :root {
+    color-scheme: light;
     --rail-bg: #f3f2ee;
     --rail-hover: rgba(22, 23, 27, 0.045);
     --rail-active-bg: #ffffff;
@@ -1641,7 +1643,7 @@
                     <option value="draft_todo">全部 · 草稿 + 待办</option>
                     <option value="auto_reply">全部 · 自动回复</option>
                   </select>
-                  <div class="def-casual-wrap" id="pc-def-dm-casual-wrap" title="全局默认：个人私聊是否响应非研发/非待办的普通闲聊">
+                  <div class="def-casual-wrap" id="pc-def-dm-casual-wrap" title="默认开启或关闭私聊闲聊；指定联系人模式下作为新增时的默认勾选">
                     <span>默认闲聊</span>
                     <label class="switch"><input id="pc-def-dm-casual" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                   </div>
@@ -1662,7 +1664,7 @@
                     <option value="draft_todo">全部 · 草稿 + 待办</option>
                     <option value="auto_reply">全部 · 自动回复</option>
                   </select>
-                  <div class="def-casual-wrap" id="pc-def-group-casual-wrap" title="全局默认：群聊 @我 是否响应非研发/非待办的普通闲聊">
+                  <div class="def-casual-wrap" id="pc-def-group-casual-wrap" title="默认开启或关闭群聊 @我 闲聊；指定群聊模式下作为新增时的默认勾选">
                     <span>默认闲聊</span>
                     <label class="switch"><input id="pc-def-group-casual" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                   </div>
@@ -1678,8 +1680,8 @@
 
           <!-- SUB-TABS (PURE CONFIG: DM OVERRIDES & GROUP @ME OVERRIDES) -->
           <div class="subtab-bar" id="pc-subtab-bar">
-            <button type="button" class="subtab-btn active" data-sub="dm" onclick="switchPersonalSubTab('dm')">私聊特殊配置 <span id="pc-tab-dm-cnt" style="margin-left:4px;font-family:var(--font-mono);font-size:11.5px;color:var(--ink-3)"></span></button>
-            <button type="button" class="subtab-btn" data-sub="group" onclick="switchPersonalSubTab('group')">群聊 @我 特殊配置 <span id="pc-tab-group-cnt" style="margin-left:4px;font-family:var(--font-mono);font-size:11.5px;color:var(--ink-3)"></span></button>
+            <button type="button" class="subtab-btn active" data-sub="dm" onclick="switchPersonalSubTab('dm')"><span id="pc-tab-dm-label">私聊特殊配置</span> <span id="pc-tab-dm-cnt" style="margin-left:4px;font-family:var(--font-mono);font-size:11.5px;color:var(--ink-3)"></span></button>
+            <button type="button" class="subtab-btn" data-sub="group" onclick="switchPersonalSubTab('group')"><span id="pc-tab-group-label">群聊 @我 特殊配置</span> <span id="pc-tab-group-cnt" style="margin-left:4px;font-family:var(--font-mono);font-size:11.5px;color:var(--ink-3)"></span></button>
           </div>
 
           <!-- SUB-TAB 1: DM RULES (OVERRIDES / ALLOWLIST) -->
@@ -1793,10 +1795,15 @@
                 <button type="button" class="bot-av-btn" id="bot-profile-avatar-btn" onclick="rerollCurrentBotAvatar()" title="点击随机换一个机器人头像"></button>
                 <span style="font-size:14.5px;font-weight:700;color:var(--ink)" id="bot-profile-title">BotHub</span>
                 <span id="bot-platform-badge" class="badge badge-blue">飞书</span>
+                <span id="bot-disabled-badge" class="badge badge-gray" style="display:none">已停用</span>
                 <span id="bot-lock-badge" class="badge badge-gray">只读锁定</span>
                 <span class="info-tip tip-left" data-tip="点击左侧头像可随机换一个新形象；基础配置默认锁定防误改，点击右侧「编辑」解锁修改">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
+                <label class="pc-sw-item" style="cursor:pointer;gap:6px;padding-right:6px;border-right:1px solid var(--border-soft);margin-right:2px" title="关闭后立即断开该机器人长连接，并停止其全部对话任务与定时任务">
+                  <span id="bot-enabled-label" style="font-size:12px;font-weight:500;color:var(--ink-2)">已启用</span>
+                  <span class="switch"><input id="cfg-bot-enabled" type="checkbox" checked onchange="toggleSelectedBotEnabled(this.checked)"><span class="slider"></span></span>
+                </label>
                 <button type="button" class="btn" id="btn-sync-groups" style="padding:4px 12px;font-size:12px" onclick="syncFeishuGroups()" title="同步当前选中机器人已加入的飞书群列表（群聊策略与定时任务推送共用）">同步飞书群</button>
                 <button type="button" class="btn" id="btn-edit-bot-profile" style="padding:4px 12px;font-size:12px" onclick="setBotProfileEditing(true)">编辑</button>
                 <button type="button" class="btn" id="btn-cancel-bot-profile" style="display:none;padding:4px 11px;font-size:12px" onclick="cancelBotProfileEdit()">取消</button>
@@ -4404,8 +4411,12 @@ function renderBotSwitcher() {
   if (boundBots.length && !boundBots.some(b => b.bot_id === selectedBotId)) selectedBotId = boundBots[0].bot_id;
   const pills = boundBots.map(b => {
     const active = b.bot_id === selectedBotId ? " active" : "";
+    const isOff = b.enabled === false;
+    const isOnline = !isOff && !!b.connected;
+    const dotTitle = isOnline ? "在线" : (isOff ? "已停用" : "离线");
+    const statusDot = `<span class="dot ${isOnline ? "dot-ok" : ""}" title="${dotTitle}"></span>`;
     const pTag = (b.platform === "dingtalk") ? `<span class="bot-tab-tag">钉钉</span>` : `<span class="bot-tab-tag">飞书</span>`;
-    return `<button type="button" class="bot-tab${active}" onclick="selectBot('${esc(b.bot_id)}')">${renderBotAvatarSVG(b.bot_id, 19, b.avatar)}<span>${esc(b.name || b.bot_id)}</span>${pTag}</button>`;
+    return `<button type="button" class="bot-tab${active}" onclick="selectBot('${esc(b.bot_id)}')">${statusDot}${renderBotAvatarSVG(b.bot_id, 19, b.avatar)}<span>${esc(b.name || b.bot_id)}</span>${pTag}</button>`;
   }).join("");
   bar.innerHTML = pills + `<button type="button" class="btn" style="border-radius:999px;padding:6px 13px;font-size:12.5px" onclick="openAddBotModal('qr')">+ 新增机器人</button>`;
   switchBotSubTab(botSubTab);
@@ -4446,9 +4457,6 @@ function applyBotGroupsFromObj(bot) {
     if (listen === "ignore") {
       defCasual.checked = false;
       defCasual.disabled = true;
-    } else if (listen === "all_human_and_bots") {
-      defCasual.checked = true;
-      defCasual.disabled = true;
     } else {
       defCasual.checked = !!casual;
       defCasual.disabled = false;
@@ -4465,16 +4473,13 @@ function onDefaultGroupChange(source) {
   if (listen === "ignore") {
     defCasual.checked = false;
     defCasual.disabled = true;
-  } else if (listen === "all_human_and_bots") {
-    defCasual.checked = true;
-    defCasual.disabled = true;
   } else {
     defCasual.disabled = false;
     if (source === "listen" && defCasual.dataset.wasLocked === "1") {
       defCasual.checked = false;
     }
   }
-  defCasual.dataset.wasLocked = (listen === "all_human_and_bots" || listen === "ignore") ? "1" : "0";
+  defCasual.dataset.wasLocked = (listen === "ignore") ? "1" : "0";
   autoSaveGroups();
 }
 
@@ -4564,6 +4569,37 @@ function openDingTalkCardGuide() {
 function closeDingTalkCardGuide() {
   const m = document.getElementById("dt-card-guide-modal");
   if (m) m.classList.remove("show");
+}
+
+async function toggleSelectedBotEnabled(enabled) {
+  const bot = getCurrentBotObj();
+  if (!bot) return;
+  const sw = document.getElementById("cfg-bot-enabled");
+  if (sw) sw.disabled = true;
+  try {
+    const res = await api("/api/bots/toggle", {
+      method: "POST",
+      body: JSON.stringify({ bot_id: bot.bot_id, enabled: !!enabled }),
+    });
+    if (configCache && Array.isArray(res.bots)) {
+      configCache.bots = res.bots;
+    }
+    const latest = getCurrentBotObj() || bot;
+    applyModelDropdownsFromConfig();
+    renderBotSwitcher();
+    loadStatus();
+    if (enabled) {
+      toast(`已启用「${latest.name || latest.bot_id}」，正在建立长连接`);
+    } else {
+      const stopped = Number(res.cancelled_works || 0) + Number(res.cancelled_crons || 0);
+      toast(`已停用「${latest.name || latest.bot_id}」，长连接已断开${stopped > 0 ? `并停止 ${stopped} 个运行中任务` : ""}`);
+    }
+  } catch (e) {
+    if (sw) sw.checked = !enabled;
+    toast("切换失败：" + e.message);
+  } finally {
+    if (sw) sw.disabled = false;
+  }
 }
 
 function setBotProfileEditing(editing) {
@@ -4807,8 +4843,18 @@ function applyModelDropdownsFromConfig() {
     pBadge.textContent = isDT ? "钉钉" : "飞书";
     pBadge.className = "badge badge-blue";
   }
+  const botOn = bot.enabled !== false;
+  const enSw = document.getElementById("cfg-bot-enabled");
+  const enLbl = document.getElementById("bot-enabled-label");
+  const disBadge = document.getElementById("bot-disabled-badge");
+  if (enSw) enSw.checked = botOn;
+  if (enLbl) {
+    enLbl.textContent = botOn ? "已启用" : "已停用";
+    enLbl.style.color = botOn ? "var(--ink-2)" : "var(--ink-3)";
+  }
+  if (disBadge) disBadge.style.display = botOn ? "none" : "inline-flex";
   const syncGrpBtn = document.getElementById("btn-sync-groups");
-  if (syncGrpBtn) syncGrpBtn.style.display = isDT ? "none" : "inline-flex";
+  if (syncGrpBtn) syncGrpBtn.style.display = (isDT || !botOn) ? "none" : "inline-flex";
   const lblId = document.getElementById("lbl-bot-appid");
   const lblSec = document.getElementById("lbl-bot-secret");
   if (lblId) lblId.textContent = isDT ? "钉钉 Client ID (AppKey)" : "飞书 App ID";
@@ -5342,6 +5388,7 @@ function roleToListenAndCasual(role) {
   if (role === "ignore") return { listen: "ignore", casual: false };
   if (role === "work_mentions") return { listen: "mentions_only", casual: false };
   if (role === "work_follow" || role === "work_a2a" || role === "work_group") return { listen: "relevant", casual: false };
+  if (role === "work_active") return { listen: "all_human_and_bots", casual: false };
   if (role === "casual_mention") return { listen: "mentions_only", casual: true };
   if (role === "casual_follow") return { listen: "relevant", casual: true };
   if (role === "casual_active") return { listen: "all_human_and_bots", casual: true };
@@ -5350,7 +5397,7 @@ function roleToListenAndCasual(role) {
 
 function listenAndCasualToRole(listen, casual) {
   if (listen === "ignore") return "ignore";
-  if (listen === "all_human_and_bots") return "casual_active";
+  if (listen === "all_human_and_bots") return casual ? "casual_active" : "work_active";
   if (listen === "relevant") return casual ? "casual_follow" : "work_follow";
   return casual ? "casual_mention" : "work_mentions";
 }
@@ -5362,9 +5409,6 @@ function onListenModeChange(idx) {
   const cb = tr.querySelector(".g-casual");
   if (listen === "ignore") {
     cb.checked = false;
-    cb.disabled = true;
-  } else if (listen === "all_human_and_bots") {
-    cb.checked = true;
     cb.disabled = true;
   } else {
     cb.disabled = false;
@@ -5488,8 +5532,8 @@ function renderGroupsTable(groups) {
           </select>
         </td>
         <td style="text-align:center">
-          <label class="switch" title="${listen==='all_human_and_bots'?'监听所有（免 @）固定开启闲聊；所有消息仍统一经意图分流判断工作或闲聊':'所有消息统一走意图分流：开启后判为闲聊时走轻量隐私沙箱回复，关闭则仅响应研发/工作类消息'}">
-            <input type="checkbox" class="g-casual" ${casual?'checked':''} ${(listen==='ignore'||listen==='all_human_and_bots')?'disabled':''} onchange="onCasualToggle(${idx})">
+          <label class="switch" title="所有消息统一走意图分流：开启后判为闲聊时走轻量隐私沙箱回复，关闭则仅响应研发/工作类消息，普通闲聊保持静默">
+            <input type="checkbox" class="g-casual" ${casual?'checked':''} ${listen==='ignore'?'disabled':''} onchange="onCasualToggle(${idx})">
             <span class="slider"></span>
           </label>
         </td>
@@ -6591,21 +6635,23 @@ async function loadPersonalView() {
   if (dotFs) dotFs.className = "dot " + (fsCfg.enabled ? "dot-ok" : "");
   if (dotDt) dotDt.className = "dot " + (dtCfg.enabled ? "dot-ok" : "");
 
+  const targetPlat = isDT ? "dingtalk" : "feishu";
+  const platName = isDT ? "钉钉" : "飞书";
   const bots = (configCache && Array.isArray(configCache.bots))
-    ? configCache.bots.filter(b => (b.bot_app_id || "").trim() !== "")
+    ? configCache.bots.filter(b => (b.bot_app_id || "").trim() !== "" && String(b.platform || "feishu").toLowerCase() === targetPlat)
     : [];
 
   const botSel = document.getElementById("pc-default-bot");
   if (botSel) {
     if (bots.length) {
       botSel.innerHTML = bots.map(b =>
-        `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)}（${platformLabel(b.platform)}）</option>`
+        `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)}${b.enabled === false ? "（已停用）" : ""}</option>`
       ).join("");
       botSel.value = cfg.default_bot_id && bots.some(b => b.bot_id === cfg.default_bot_id)
         ? cfg.default_bot_id
         : bots[0].bot_id;
     } else {
-      botSel.innerHTML = `<option value="">未绑定机器人（请先添加机器人）</option>`;
+      botSel.innerHTML = `<option value="">未绑定${platName}机器人（请先添加${platName}机器人）</option>`;
       botSel.value = "";
     }
   }
@@ -6679,16 +6725,19 @@ async function loadPersonalView() {
           </div>
           <button type="button" class="btn btn-primary" style="height:28px;font-size:12px;padding:0 12px" onclick="installDwsFromPersonal(this)">一键安装</button>`;
       } else if (dt.logged_in) {
+        const expStr = dt.refresh_expires_at ? dt.refresh_expires_at.slice(0, 16).replace("T", " ") : "";
         dtAccEl.style.background = "var(--canvas-bg)";
         dtAccEl.style.borderColor = "var(--border-soft)";
         dtAccEl.innerHTML = `
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
             <span class="dot dot-ok"></span>
             <span style="font-weight:600;color:var(--ink)">${esc(dt.user_name || "已登录个人钉钉")}</span>
-            ${dt.org_name ? `<span class="badge badge-gray">${esc(dt.org_name)}</span>` : ""}
             ${dt.user_id ? `<code style="font-size:11.5px;color:var(--ink-2);user-select:all">${esc(dt.user_id)}</code>` : ""}
+            ${dt.org_name ? `<span class="badge badge-gray">${esc(dt.org_name)}</span>` : ""}
+            ${dt.corp_id ? `<code style="font-size:11px;color:var(--ink-3);user-select:all">${esc(dt.corp_id)}</code>` : ""}
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono)">${expStr ? ("有效至 " + esc(expStr)) : "已授权"}</span>
             <button type="button" class="btn" style="height:26px;font-size:11.5px;padding:0 10px" onclick="syncDingTalkPersonalChats(this)">同步钉钉会话</button>
             <button type="button" class="btn" style="height:26px;font-size:11.5px;padding:0 10px" onclick="startDingTalkPersonalLogin()">重新授权</button>
             <button type="button" class="btn btn-danger" style="height:26px;font-size:11.5px;padding:0 10px" onclick="logoutDingTalkPersonal()">退出登录</button>
@@ -6729,22 +6778,28 @@ async function loadPersonalView() {
   const ddc = document.getElementById("pc-def-dm-casual");
   if (ddc) {
     ddc.checked = !!cfg.dm_allow_casual;
-    ddc.disabled = (cfg.default_dm_mode || "ignore") === "ignore";
+    ddc.disabled = false;
   }
   const dgm = document.getElementById("pc-def-group-mode");
   if (dgm) dgm.value = cfg.default_group_mode || "ignore";
   const dgc = document.getElementById("pc-def-group-casual");
   if (dgc) {
     dgc.checked = !!cfg.group_allow_casual;
-    dgc.disabled = (cfg.default_group_mode || "ignore") === "ignore";
+    dgc.disabled = false;
   }
 
   const dmIsAllowlist = (cfg.default_dm_mode || "ignore") === "ignore";
   const grpIsAllowlist = (cfg.default_group_mode || "ignore") === "ignore";
+  const dmLabel = dmIsAllowlist ? "指定托管私聊" : "私聊特殊配置";
+  const grpLabel = grpIsAllowlist ? "指定托管群聊" : "群聊 @我 特殊配置";
+  const dmTabLbl = document.getElementById("pc-tab-dm-label");
+  if (dmTabLbl) dmTabLbl.textContent = dmLabel;
+  const grpTabLbl = document.getElementById("pc-tab-group-label");
+  if (grpTabLbl) grpTabLbl.textContent = grpLabel;
   const dmTitleEl = document.getElementById("pc-dm-card-title");
-  if (dmTitleEl) dmTitleEl.textContent = dmIsAllowlist ? "已托管的联系人" : "私聊特殊配置";
+  if (dmTitleEl) dmTitleEl.textContent = dmLabel;
   const grpTitleEl = document.getElementById("pc-group-card-title");
-  if (grpTitleEl) grpTitleEl.textContent = grpIsAllowlist ? "已托管的群聊" : "群聊 @我 特殊配置";
+  if (grpTitleEl) grpTitleEl.textContent = grpLabel;
 
   const errEl = document.getElementById("pc-error-banner");
   if (errEl) {
@@ -6864,9 +6919,14 @@ function openPersonalPickerModal(chatType) {
     searchEl.value = "";
     searchEl.placeholder = pcPickerChatType === "group" ? "输入群名称筛选…" : `输入${platName}联系人姓名或花名搜索…`;
   }
+  const defaultCasual = pcPickerChatType === "group" ? !!cfg.group_allow_casual : !!cfg.dm_allow_casual;
   const modeEl = document.getElementById("pc-picker-mode");
   if (modeEl) modeEl.value = isAllowlist ? "draft" : "ignore";
-  onPersonalPickerModeChange();
+  const casEl = document.getElementById("pc-picker-casual");
+  if (casEl) {
+    casEl.disabled = !isAllowlist;
+    casEl.checked = isAllowlist ? defaultCasual : false;
+  }
   const confirmBtn = document.getElementById("btn-pc-picker-confirm");
   if (confirmBtn) confirmBtn.disabled = true;
   const modal = document.getElementById("pc-picker-modal");
@@ -6885,7 +6945,13 @@ function onPersonalPickerModeChange() {
   const casEl = document.getElementById("pc-picker-casual");
   if (!modeEl || !casEl) return;
   const isIgnore = modeEl.value === "ignore";
-  if (isIgnore) casEl.checked = false;
+  const wasDisabled = casEl.disabled;
+  if (isIgnore) {
+    casEl.checked = false;
+  } else if (wasDisabled) {
+    const cfg = (personalStateCache && personalStateCache.config) || {};
+    casEl.checked = pcPickerChatType === "group" ? !!cfg.group_allow_casual : !!cfg.dm_allow_casual;
+  }
   casEl.disabled = isIgnore;
 }
 
@@ -7013,7 +7079,11 @@ async function confirmAddPersonalOverride() {
       }),
     });
     closePersonalPickerModal();
-    toast(`已添加「${pcPickerSelected.name || pcPickerSelected.chat_id}」的特殊配置`);
+    const cfg = (personalStateCache && personalStateCache.config) || {};
+    const isAllowlist = (pcPickerChatType === "group" ? (cfg.default_group_mode || "ignore") : (cfg.default_dm_mode || "ignore")) === "ignore";
+    toast(isAllowlist
+      ? `已添加托管「${pcPickerSelected.name || pcPickerSelected.chat_id}」`
+      : `已添加「${pcPickerSelected.name || pcPickerSelected.chat_id}」的特殊配置`);
     await loadPersonalView();
   } catch (e) {
     toast("添加失败：" + e.message);
@@ -7497,6 +7567,9 @@ async function loadMonitorLogs() {
 function renderConnBadge(b) {
   const st = b.conn_state || (b.connected ? "connected" : "disconnected");
   const pName = platformLabel(b.platform);
+  if (b.enabled === false || st === "disabled") {
+    return `<span class="badge badge-gray" title="该机器人已手动停用，长连接与定时任务均已关闭">已停用</span>`;
+  }
   if (st === "connected") {
     const tip = b.connected_at ? `${pName}长连接已建立（${fmtRelativePast(b.connected_at)}）` : `${pName}长连接在线`;
     return `<span class="badge badge-green" title="${esc(tip)}">已连接</span>`;

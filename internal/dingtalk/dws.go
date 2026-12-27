@@ -20,14 +20,16 @@ import (
 )
 
 type DWSAccountStatus struct {
-	Installed bool   `json:"installed"`
-	BinPath   string `json:"bin_path,omitempty"`
-	Version   string `json:"version,omitempty"`
-	LoggedIn  bool   `json:"logged_in"`
-	UserName  string `json:"user_name,omitempty"`
-	OrgName   string `json:"org_name,omitempty"`
-	UserID    string `json:"user_id,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Installed        bool   `json:"installed"`
+	BinPath          string `json:"bin_path,omitempty"`
+	Version          string `json:"version,omitempty"`
+	LoggedIn         bool   `json:"logged_in"`
+	UserName         string `json:"user_name,omitempty"`
+	OrgName          string `json:"org_name,omitempty"`
+	CorpID           string `json:"corp_id,omitempty"`
+	UserID           string `json:"user_id,omitempty"`
+	RefreshExpiresAt string `json:"refresh_expires_at,omitempty"`
+	Error            string `json:"error,omitempty"`
 }
 
 type DWSLoginSession struct {
@@ -126,11 +128,22 @@ func QueryDWSStatus(ctx context.Context, bin string) DWSAccountStatus {
 			logged = true
 		}
 	}
-	// Check nested profile / user / data structures used across dws versions
+	// Check both snake_case (dws v1.x) and camelCase fields across versions
 	userObj := firstMap(obj, "user", "profile", "account", "data")
-	name := firstNonEmpty(strField(obj, "userName"), strField(obj, "name"), strField(userObj, "name"), strField(userObj, "nick"), strField(userObj, "userName"))
-	uid := firstNonEmpty(strField(obj, "userId"), strField(obj, "unionId"), strField(userObj, "userId"), strField(userObj, "staffId"), strField(userObj, "openId"))
-	org := firstNonEmpty(strField(obj, "orgName"), strField(obj, "corpName"), strField(userObj, "orgName"), strField(userObj, "corpName"))
+	name := firstNonEmpty(
+		strField(obj, "user_name"), strField(obj, "userName"), strField(obj, "name"),
+		strField(userObj, "user_name"), strField(userObj, "name"), strField(userObj, "nick"), strField(userObj, "userName"),
+	)
+	uid := firstNonEmpty(
+		strField(obj, "user_id"), strField(obj, "userId"), strField(obj, "union_id"), strField(obj, "unionId"),
+		strField(userObj, "user_id"), strField(userObj, "userId"), strField(userObj, "staff_id"), strField(userObj, "staffId"), strField(userObj, "open_id"), strField(userObj, "openId"),
+	)
+	org := firstNonEmpty(
+		strField(obj, "corp_name"), strField(obj, "org_name"), strField(obj, "orgName"), strField(obj, "corpName"),
+		strField(userObj, "corp_name"), strField(userObj, "org_name"), strField(userObj, "orgName"), strField(userObj, "corpName"),
+	)
+	corpID := firstNonEmpty(strField(obj, "corp_id"), strField(obj, "corpId"), strField(userObj, "corp_id"), strField(userObj, "corpId"))
+	refreshExp := firstNonEmpty(strField(obj, "refresh_expires_at"), strField(obj, "refreshExpiresAt"), strField(obj, "expires_at"))
 	if name != "" || uid != "" {
 		logged = true
 	}
@@ -138,6 +151,8 @@ func QueryDWSStatus(ctx context.Context, bin string) DWSAccountStatus {
 	st.UserName = name
 	st.UserID = uid
 	st.OrgName = org
+	st.CorpID = corpID
+	st.RefreshExpiresAt = refreshExp
 	return st
 }
 

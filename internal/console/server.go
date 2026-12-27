@@ -490,6 +490,8 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleToggle(w, r)
 	case path == "/api/bots/save" && r.Method == http.MethodPost:
 		s.handleBotSave(w, r)
+	case path == "/api/bots/toggle" && r.Method == http.MethodPost:
+		s.handleBotToggle(w, r)
 	case path == "/api/bots/delete" && r.Method == http.MethodPost:
 		s.handleBotDelete(w, r)
 	case path == "/api/groups/sync" && r.Method == http.MethodPost:
@@ -1125,6 +1127,11 @@ func (s *Server) handlePersonalConfigSave(w http.ResponseWriter, r *http.Request
 	plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
 	cur := s.store.GetPersonalConfigFor(plat)
 	_ = json.NewDecoder(r.Body).Decode(&cur)
+	if strings.TrimSpace(cur.DefaultBotID) != "" {
+		if b, ok := s.cfg.BotByID(cur.DefaultBotID); !ok || im.NormalizePlatform(b.Platform) != plat {
+			cur.DefaultBotID = ""
+		}
+	}
 	if cur.Enabled {
 		if plat == im.PlatformDingTalk {
 			st := s.custody.DingTalkAccountStatus(r.Context())
@@ -1243,6 +1250,11 @@ func (s *Server) safeBoundBots() []config.BotConfig {
 			continue
 		}
 		b.HasAppSecret = strings.TrimSpace(b.AppSecret) != ""
+		if b.IsEnabled() && s.router != nil {
+			if c := s.router.BotClient(b.BotID); c != nil {
+				b.Connected = c.IsConnected()
+			}
+		}
 		out = append(out, b)
 	}
 	return out
@@ -1271,18 +1283,74 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	needReconnect := !existed ||
-		prev.Platform != saved.Platform ||
-		prev.AppID != saved.AppID ||
-		(body.Bot.AppSecret != "" && prev.AppSecret != saved.AppSecret) ||
-		prev.Brand != saved.Brand ||
-		prev.RobotCode != saved.RobotCode ||
-		prev.CardTemplateID != saved.CardTemplateID ||
-		s.router.BotClient(saved.BotID) == nil
-	if needReconnect && s.onBotAdded != nil && saved.AppID != "" && saved.AppSecret != "" {
-		s.onBotAdded(saved)
+	if !saved.IsEnabled() {
+		if s.onBotDeleted != nil {
+			s.onBotDeleted(saved.BotID)
+		}
+		s.router.CancelBotRunning(saved.BotID)
+		s.scheduler.CancelBotRunning(saved.BotID)
+		_ = s.scheduler.Reload()
+	} else {
+		needReconnect := !existed ||
+			prev.Platform != saved.Platform ||
+			prev.AppID != saved.AppID ||
+			(body.Bot.AppSecret != "" && prev.AppSecret != saved.AppSecret) ||
+			prev.Brand != saved.Brand ||
+			prev.RobotCode != saved.RobotCode ||
+			prev.CardTemplateID != saved.CardTemplateID ||
+			s.router.BotClient(saved.BotID) == nil
+		if needReconnect && s.onBotAdded != nil && saved.AppID != "" && saved.AppSecret != "" {
+			s.onBotAdded(saved)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot": saved, "bots": s.safeBoundBots()})
+}
+
+func (s *Server) handleBotToggle(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BotID   string `json:"bot_id"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+	bot, ok := s.cfg.BotByID(body.BotID)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
+		return
+	}
+	en := *body.Enabled
+	bot.Enabled = &en
+	s.cfg.UpsertBot(bot)
+	saved, _ := s.cfg.BotByID(bot.BotID)
+	if err := s.cfg.Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	var cancelledWorks, cancelledCrons int
+	if !en {
+		// Stop everything belonging to this bot: WS/Stream connection, in-flight chats, and scheduled jobs.
+		if s.onBotDeleted != nil {
+			s.onBotDeleted(saved.BotID)
+		}
+		cancelledWorks = s.router.CancelBotRunning(saved.BotID)
+		cancelledCrons = s.scheduler.CancelBotRunning(saved.BotID)
+		_ = s.scheduler.Reload()
+	} else {
+		if s.onBotAdded != nil && saved.AppID != "" && saved.AppSecret != "" {
+			s.onBotAdded(saved)
+		}
+		_ = s.scheduler.Reload()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"enabled":         en,
+		"bot":             saved,
+		"bots":            s.safeBoundBots(),
+		"cancelled_works": cancelledWorks,
+		"cancelled_crons": cancelledCrons,
+	})
 }
 
 func (s *Server) handleBotDelete(w http.ResponseWriter, r *http.Request) {

@@ -28,7 +28,7 @@ var (
 		"rose-clover", "lime-cloud", "cobalt-square", "peach-hex",
 	}
 	ValidEngines = []string{EngineCodex, EngineAntigravity, EngineClaude}
-	GroupRoles   = []string{"work_mentions", "work_follow", "casual_mention", "casual_follow", "casual_active", "ignore"}
+	GroupRoles   = []string{"work_mentions", "work_follow", "work_active", "casual_mention", "casual_follow", "casual_active", "ignore"}
 	sanRe        = regexp.MustCompile(`[^a-z0-9_-]+`)
 	ioMu         sync.Mutex
 )
@@ -164,12 +164,14 @@ type MemeWeights struct {
 type BotConfig struct {
 	BotID            string       `toml:"bot_id" json:"bot_id"`
 	Name             string       `toml:"name" json:"name"`
+	Enabled          *bool        `toml:"enabled,omitempty" json:"enabled"`
 	Platform         string       `toml:"platform" json:"platform"` // "feishu" (default) | "dingtalk"
 	Avatar           string       `toml:"avatar" json:"avatar"`
 	IsPrimary        bool         `toml:"is_primary" json:"is_primary"`
 	AppID            string       `toml:"app_id" json:"bot_app_id"`
 	AppSecret        string       `toml:"app_secret" json:"bot_app_secret,omitempty"`
 	HasAppSecret     bool         `toml:"-" json:"has_app_secret"`
+	Connected        bool         `toml:"-" json:"connected"`
 	Brand            string       `toml:"brand" json:"brand"`
 	BotOpenID        string       `toml:"bot_open_id" json:"bot_open_id"`
 	RobotCode        string       `toml:"robot_code" json:"robot_code"`
@@ -204,6 +206,11 @@ type BotConfig struct {
 	MemeStrategy     string       `toml:"meme_strategy" json:"meme_strategy"`
 	MemeWeights      *MemeWeights `toml:"meme_weights" json:"meme_weights"`
 	Groups           []GroupRule  `toml:"groups" json:"groups"`
+}
+
+// IsEnabled reports whether this bot is enabled (defaults to true when unset).
+func (b BotConfig) IsEnabled() bool {
+	return b.Enabled == nil || *b.Enabled
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -582,6 +589,9 @@ func (c *Config) normalizeLocked() {
 	for i := range c.Bots {
 		b := &c.Bots[i]
 		b.BotID = SanitizeBotID(b.BotID)
+		if b.Enabled == nil {
+			b.Enabled = boolPtr(true)
+		}
 		if strings.TrimSpace(b.Name) == "" {
 			b.Name = b.BotID
 		}
@@ -935,6 +945,9 @@ func (c *Config) UpsertBot(bot BotConfig) {
 			prev := c.Bots[i]
 			if bot.AppSecret == "" {
 				bot.AppSecret = prev.AppSecret
+			}
+			if bot.Enabled == nil {
+				bot.Enabled = prev.Enabled
 			}
 			if strings.TrimSpace(bot.Platform) == "" {
 				bot.Platform = prev.Platform

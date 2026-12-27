@@ -214,6 +214,27 @@ func (r *Router) cancelChatRunning(botID, chatID string) int {
 	return len(cancels)
 }
 
+// CancelBotRunning cancels all in-flight chat/work executions belonging to botID.
+func (r *Router) CancelBotRunning(botID string) int {
+	id := config.SanitizeBotID(botID)
+	prefix := id + "|"
+	r.runMu.Lock()
+	var cancels []context.CancelFunc
+	for chatKey, m := range r.runningChat {
+		if strings.HasPrefix(chatKey, prefix) {
+			for _, fn := range m {
+				cancels = append(cancels, fn)
+			}
+			delete(r.runningChat, chatKey)
+		}
+	}
+	r.runMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	return len(cancels)
+}
+
 func (r *Router) SetPersonalApprover(p PersonalDraftApprover) {
 	r.personalApprover = p
 }
@@ -502,7 +523,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	batch = liveBatch
 	msg := mergeBatchMessages(batch)
 	bot, ok := r.cfg.BotByID(msg.BotID)
-	if !ok {
+	if !ok || !bot.IsEnabled() {
 		return
 	}
 	client := r.BotClient(bot.BotID)

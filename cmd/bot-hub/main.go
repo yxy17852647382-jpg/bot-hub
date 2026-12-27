@@ -651,6 +651,10 @@ func runServe(args []string) {
 	}
 
 	startBotWS := func(bot config.BotConfig) {
+		if !bot.IsEnabled() {
+			stopBotWS(bot.BotID)
+			return
+		}
 		if bot.AppID == "" || bot.AppSecret == "" {
 			return
 		}

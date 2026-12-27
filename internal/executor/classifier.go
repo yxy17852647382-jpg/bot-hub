@@ -109,6 +109,14 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 				return dec
 			}
 			return RouteDecision{Route: "ignored", Reason: "免 @ 群分流超时，保持静默"}
+		case "work_active":
+			if !bot.EnableRead && !bot.EnableWrite {
+				return RouteDecision{Route: "ignored", Reason: "unmatched"}
+			}
+			if dec, ok := c.classifyActiveWorkGroupWithLLM(ctx, bot, in); ok {
+				return dec
+			}
+			return RouteDecision{Route: "ignored", Reason: "免 @ 工作群分流超时，保持静默"}
 		}
 	}
 
@@ -221,6 +229,89 @@ func (c *Classifier) classifyActiveGroupWithLLM(ctx context.Context, bot config.
 	switch route {
 	case "casual", "ignored":
 		return RouteDecision{Route: route, Title: title, Reason: strings.TrimSpace(reason)}, true
+	}
+	return RouteDecision{}, false
+}
+
+func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot config.BotConfig, in ClassifyInput) (RouteDecision, bool) {
+	roleHint := "群友"
+	if in.IsOwner {
+		roleHint = "主人"
+	}
+	ctxBlock := trimRecentContextForRouter(in.RecentContext, 1200)
+	if ctxBlock == "" {
+		ctxBlock = "(无)"
+	}
+	allowedRoutes := []string{"ignored"}
+	if bot.EnableRead {
+		allowedRoutes = append([]string{"read"}, allowedRoutes...)
+	}
+	if bot.EnableWrite {
+		allowedRoutes = append([]string{"write"}, allowedRoutes...)
+	}
+	prompt := fmt.Sprintf(`你是群聊研发/工作助手「%s」的分流判断器。当前群开启了「监听所有（免 @）」且**已关闭闲聊**，本条消息没有 @ 你。
+请结合群聊近期上下文，判断是否需要你执行工作任务，仅输出一行严格 JSON（不要 markdown 代码块）：
+{"route":"%s","title":"不超过20字的简短标题","reason":"一句话说明为什么处理或保持静默"}
+
+判断规则：
+- read（仅当开启读取能力时可选）：消息明确在提问、排查问题、查代码/日志/数据/状态、分析需求或请助手帮忙查询（只读）。
+- write（仅当开启写入能力时可选）：消息明确要求改代码、修 bug、新建文件、改配置或执行写入动作。
+- ignored（保持静默）：
+  1. 日常闲聊、打招呼、吐槽、斗图或纯结束语（本群已关闭闲聊，严禁闲聊回复）；
+  2. 群成员明确 @ 了其他人，或两人正在一对一私下讨论、并非在向助手提需求；
+  3. 同伴机器人已经回复或系统通知播报，无需重复介入。
+
+【近期群聊上下文】
+%s
+
+【当前消息】
+发送人：%s（%s）
+内容：%s`, bot.Name, strings.Join(allowedRoutes, "|"), ctxBlock, in.SenderName, roleHint, strings.TrimSpace(in.Text))
+
+	res := c.exec.Run(ctx, RunRequest{
+		BotID:   bot.BotID,
+		Engine:  bot.RouterAgent,
+		Model:   bot.RouterModel,
+		Effort:  bot.RouterEffort,
+		Fast:    bot.RouterFast,
+		Access:  "casual",
+		Prompt:  prompt,
+		Timeout: 25 * time.Second,
+	})
+	if !res.OK || res.ReplyText == "" {
+		return RouteDecision{}, false
+	}
+	obj := extractLastJSONObject(res.ReplyText)
+	if obj == nil {
+		return RouteDecision{}, false
+	}
+	route, _ := obj["route"].(string)
+	title, _ := obj["title"].(string)
+	reason, _ := obj["reason"].(string)
+	if title == "" {
+		title = trimTitle(in.Text)
+	}
+	if strings.TrimSpace(reason) == "" {
+		if route == "ignored" {
+			reason = "本群已关闭闲聊，无需介入"
+		} else {
+			reason = "免 @ 工作群识别为工作需求"
+		}
+	}
+	switch route {
+	case "read":
+		if bot.EnableRead {
+			return RouteDecision{Route: "read", Title: title, Reason: strings.TrimSpace(reason)}, true
+		}
+	case "write":
+		if bot.EnableWrite {
+			return RouteDecision{Route: "write", Title: title, Reason: strings.TrimSpace(reason)}, true
+		}
+		if bot.EnableRead {
+			return RouteDecision{Route: "read", Title: title, Reason: strings.TrimSpace(reason)}, true
+		}
+	case "ignored":
+		return RouteDecision{Route: "ignored", Title: title, Reason: strings.TrimSpace(reason)}, true
 	}
 	return RouteDecision{}, false
 }

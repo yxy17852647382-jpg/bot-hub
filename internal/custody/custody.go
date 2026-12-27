@@ -72,6 +72,34 @@ func (m *Manager) hasBoundBot() bool {
 	return false
 }
 
+func (m *Manager) resolvePlatformBot(platform, botID string) (config.BotConfig, bool) {
+	want := im.NormalizePlatform(platform)
+	if strings.TrimSpace(botID) != "" {
+		if b, ok := m.cfg.BotByID(botID); ok && im.NormalizePlatform(b.Platform) == want {
+			return b, true
+		}
+	}
+	bots := m.cfg.BotsSnapshot()
+	var firstMatch *config.BotConfig
+	for i := range bots {
+		b := bots[i]
+		if im.NormalizePlatform(b.Platform) != want || strings.TrimSpace(b.AppID) == "" {
+			continue
+		}
+		if b.IsEnabled() {
+			return b, true
+		}
+		if firstMatch == nil {
+			cp := b
+			firstMatch = &cp
+		}
+	}
+	if firstMatch != nil {
+		return *firstMatch, true
+	}
+	return config.BotConfig{}, false
+}
+
 func (m *Manager) oauthBot() (config.BotConfig, bool) {
 	bots := m.cfg.BotsSnapshot()
 	// First match the exact Feishu app that originally issued the stored OAuth token
@@ -580,9 +608,12 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			continue
 		}
 
-		execBot, ok := m.cfg.BotByID(botID)
+		execBot, ok := m.resolvePlatformBot(im.PlatformFeishu, botID)
 		if !ok {
 			execBot = bot
+		}
+		if !execBot.IsEnabled() {
+			continue
 		}
 		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, item.SenderName, item.ChatName, item.Text, allowCasual)
 		if err != nil {
@@ -788,9 +819,9 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			m.store.MarkPersonalMessageSeen(seenKey, scopedChatID, it.ChatType)
 			continue
 		}
-		execBot, ok := m.cfg.BotByID(botID)
-		if !ok {
-			execBot = m.cfg.PrimaryBot()
+		execBot, ok := m.resolvePlatformBot(im.PlatformDingTalk, botID)
+		if !ok || !execBot.IsEnabled() {
+			continue
 		}
 		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, it.SenderName, it.ChatName, it.Text, allowCasual)
 		if err != nil {

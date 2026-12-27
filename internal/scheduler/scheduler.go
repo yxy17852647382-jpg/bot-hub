@@ -91,6 +91,22 @@ func (s *Scheduler) CancelJob(jobID string) bool {
 	return false
 }
 
+// CancelBotRunning cancels all currently running scheduled jobs bound to botID.
+func (s *Scheduler) CancelBotRunning(botID string) int {
+	id := config.SanitizeBotID(botID)
+	jobs, err := s.store.ListScheduledJobs(id)
+	if err != nil {
+		return 0
+	}
+	cancelled := 0
+	for _, j := range jobs {
+		if s.CancelJob(j.JobID) {
+			cancelled++
+		}
+	}
+	return cancelled
+}
+
 func (s *Scheduler) Reload() error {
 	jobs, err := s.store.ListScheduledJobs("")
 	if err != nil {
@@ -106,6 +122,9 @@ func (s *Scheduler) Reload() error {
 		if !job.Enabled || strings.TrimSpace(job.CronExpr) == "" {
 			continue
 		}
+		if bot, ok := s.cfg.BotByID(job.BotID); !ok || !bot.IsEnabled() {
+			continue
+		}
 		if _, err := PreviewCron(job.CronExpr, job.Timezone, 1); err != nil {
 			continue
 		}
@@ -119,7 +138,11 @@ func (s *Scheduler) Reload() error {
 		delete(s.entries, id)
 	}
 	for _, job := range jobs {
-		if !job.Enabled || strings.TrimSpace(job.CronExpr) == "" {
+		botDisabled := false
+		if bot, ok := s.cfg.BotByID(job.BotID); !ok || !bot.IsEnabled() {
+			botDisabled = true
+		}
+		if !job.Enabled || botDisabled || strings.TrimSpace(job.CronExpr) == "" {
 			_ = s.store.UpdateScheduledJobNextRun(job.JobID, nil)
 		}
 	}
@@ -172,6 +195,9 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 	bot, ok := s.cfg.BotByID(job.BotID)
 	if !ok {
 		return nil, fmt.Errorf("定时任务绑定的机器人 %q 已不存在，已中止执行", job.BotID)
+	}
+	if !bot.IsEnabled() {
+		return nil, fmt.Errorf("定时任务绑定的机器人「%s」已停用，已中止执行", bot.Name)
 	}
 	var eng, mdl, eff string
 	var fast bool

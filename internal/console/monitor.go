@@ -146,7 +146,11 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 		if plat == im.PlatformFeishu && strings.TrimSpace(b.AppSecret) != "" {
 			hasFeishuBot = true
 		}
-		connState, conn, connAt, connErr := s.router.BotConnectionInfo(b.BotID)
+		botEnabled := b.IsEnabled()
+		connState, conn, connAt, connErr := "disabled", false, int64(0), ""
+		if botEnabled {
+			connState, conn, connAt, connErr = s.router.BotConnectionInfo(b.BotID)
+		}
 		if conn {
 			connectedCount++
 		}
@@ -155,15 +159,18 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 			pm = map[string]int{"total": 0, "connected": 0}
 			byPlatform[plat] = pm
 		}
-		pm["total"]++
-		if conn {
-			pm["connected"]++
+		if botEnabled {
+			pm["total"]++
+			if conn {
+				pm["connected"]++
+			}
 		}
 		bm := byBotMap[bid]
 		cb := stats.CronByBot[bid]
 		botsOut = append(botsOut, map[string]any{
 			"bot_id":            b.BotID,
 			"name":              b.Name,
+			"enabled":           botEnabled,
 			"platform":          plat,
 			"avatar":            b.Avatar,
 			"app_id":            b.AppID,
