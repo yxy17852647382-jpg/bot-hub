@@ -32,6 +32,8 @@ type RunRequest struct {
 	Prompt        string
 	Images        []string // local image paths passed to multimodal CLIs (e.g. codex --image)
 	NativeSession string   // optional native CLI session/thread ID for resume
+	SessionKey    string   // optional isolation scope key for persistent CLI worker pooling (e.g. chat:<id>:casual)
+	MaxPoolTurns  int      // optional max turns before rotating a pooled worker (0 = unlimited)
 	Timeout       time.Duration
 }
 
@@ -50,11 +52,36 @@ type RunResult struct {
 // with each CLI's built-in permission/sandbox mode (`read-only`/`plan` vs `workspace-write`/`acceptEdits`),
 // inheriting the user's native local environment, skills, MCPs, and memory with zero custom wrapper friction.
 type DirectExecutor struct {
-	cfg *config.Config
+	cfg     *config.Config
+	agyPool *agyPool
 }
 
 func NewDirectExecutor(cfg *config.Config) *DirectExecutor {
-	return &DirectExecutor{cfg: cfg}
+	return &DirectExecutor{
+		cfg:     cfg,
+		agyPool: newAgyPool(cfg),
+	}
+}
+
+// Close terminates all persistent CLI worker processes owned by this executor.
+func (e *DirectExecutor) Close() {
+	if e != nil && e.agyPool != nil {
+		e.agyPool.CloseAll()
+	}
+}
+
+// CloseBot terminates all persistent CLI workers belonging to a specific bot.
+func (e *DirectExecutor) CloseBot(botID string) {
+	if e != nil && e.agyPool != nil {
+		e.agyPool.CloseBot(botID)
+	}
+}
+
+// CloseScopePrefix terminates all persistent CLI workers matching a bot + scope prefix (e.g. on /new).
+func (e *DirectExecutor) CloseScopePrefix(botID, prefix string) {
+	if e != nil && e.agyPool != nil {
+		e.agyPool.CloseScopePrefix(botID, prefix)
+	}
 }
 
 func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
@@ -79,6 +106,18 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 
 	workDir := e.resolveRunDir(req)
 	_ = os.MkdirAll(workDir, 0o700)
+	proxyEnv := buildProxyEnv(e.cfg)
+
+	if eng == config.EngineAntigravity {
+		if !CheckAgyAuth(realBin, proxyEnv) {
+			res.ErrorText = "Antigravity CLI (agy) 尚未登录，请先在终端运行 `agy login` 完成授权"
+			res.DurationMs = time.Since(t0).Milliseconds()
+			return res
+		}
+		if e.agyPool != nil && (strings.TrimSpace(req.SessionKey) != "" || strings.TrimSpace(req.NativeSession) != "") {
+			return e.agyPool.Run(ctx, runCtx, realBin, workDir, req, proxyEnv)
+		}
+	}
 
 	cliArgs, useStdinPrompt := buildCLIArgs(eng, req, workDir)
 	var cmd *exec.Cmd
@@ -110,7 +149,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		cmd = exec.CommandContext(runCtx, realBin, cliArgs...)
 	}
 	cmd.Dir = workDir
-	cmd.Env = buildProxyEnv(e.cfg)
+	cmd.Env = proxyEnv
 	if useStdinPrompt {
 		cmd.Stdin = strings.NewReader(req.Prompt)
 	} else {
@@ -670,10 +709,16 @@ func discoverAgyModels(cfg *config.Config) []ModelMeta {
 	if bin == "" {
 		return nil
 	}
+	env := buildProxyEnv(cfg)
+	// Never invoke `agy models` when unsigned; otherwise headless agy may pop up a Google OAuth browser page.
+	if !CheckAgyAuth(bin, env) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "models")
-	cmd.Env = buildProxyEnv(cfg)
+	cmd.Env = env
+	cmd.Stdin = nil
 	outBytes, err := cmd.Output()
 	if err != nil {
 		return nil

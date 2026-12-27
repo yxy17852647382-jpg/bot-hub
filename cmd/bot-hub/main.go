@@ -29,7 +29,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/takeover"
 )
 
-var Version = "v0.2.5"
+var Version = "v0.2.7"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -627,6 +627,7 @@ func runServe(args []string) {
 	defer stop()
 
 	execEngine := executor.NewDirectExecutor(cfg)
+	defer execEngine.Close()
 	cls := executor.NewClassifier(cfg, execEngine)
 	orca := takeover.NewOrcaClient(cfg)
 	rt := router.New(cfg, st, execEngine, cls, orca)

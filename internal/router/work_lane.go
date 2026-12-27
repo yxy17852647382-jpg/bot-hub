@@ -117,7 +117,7 @@ func (r *Router) executeWorkTurn(
 
 	// Dual/triple-engine session lookup + monotonic seq delta sync
 	nativeSID, deltaPrefix := resolveEngineSessionAndDelta(rc, eng)
-	prompt := buildWorkPrompt(access, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
+	prompt := buildWorkPrompt(bot.Name, access, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
 	if consumeContext != nil {
 		consumeContext()
 	}
@@ -139,6 +139,7 @@ func (r *Router) executeWorkTurn(
 		return turnTimeout
 	}
 
+	workScopeKey := "chat:" + msg.ChatID + ":work:" + item.WorkID
 	runReq := executor.RunRequest{
 		BotID:         bot.BotID,
 		Engine:        eng,
@@ -152,6 +153,7 @@ func (r *Router) executeWorkTurn(
 		Prompt:        prompt,
 		Images:        imgPaths,
 		NativeSession: nativeSID,
+		SessionKey:    workScopeKey,
 		Timeout:       remainingTimeout(),
 	}
 	res := r.exec.Run(turnCtx, runReq)
@@ -159,10 +161,11 @@ func (r *Router) executeWorkTurn(
 	// If native session expired or disappeared on disk, retry once with a fresh session sharing remaining deadline.
 	if !res.OK && nativeSID != "" && turnCtx.Err() == nil && executor.IsStaleSessionError(res.ErrorText) {
 		staleRetried = true
+		r.exec.CloseScopePrefix(bot.BotID, workScopeKey)
 		freshRC := map[string]any{"turns": extractTurns(rc)}
 		_, freshDelta := resolveEngineSessionAndDelta(freshRC, eng)
 		runReq.NativeSession = ""
-		runReq.Prompt = buildWorkPrompt(access, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
+		runReq.Prompt = buildWorkPrompt(bot.Name, access, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
 		res = r.exec.Run(turnCtx, runReq)
 	}
@@ -579,8 +582,11 @@ func resolveEngineSessionAndDelta(rc map[string]any, eng string) (nativeSID stri
 	return nativeSID, strings.Join(parts, "\n\n")
 }
 
-func buildWorkPrompt(access, cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
+func buildWorkPrompt(botName, access, cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
 	var sb strings.Builder
+	if name := strings.TrimSpace(botName); name != "" {
+		sb.WriteString(fmt.Sprintf("【当前机器人身份】你现在正以助手「%s」的身份在聊天中回复，请始终以「%s」自称，不要自称底层模型或 CLI 工具名称（如 Antigravity / Codex / Claude）。\n\n", name, name))
+	}
 	if access != "write" {
 		sb.WriteString("【当前为只读排查模式】仅允许读取代码、分析逻辑与执行只读排查命令；严禁新建、修改或删除工作区文件，严禁执行 git commit/push 或任何写入变更。\n\n")
 	}

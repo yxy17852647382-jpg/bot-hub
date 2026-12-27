@@ -232,6 +232,7 @@ func (r *Router) CancelBotRunning(botID string) int {
 	for _, fn := range cancels {
 		fn()
 	}
+	r.exec.CloseBot(id)
 	return len(cancels)
 }
 
@@ -629,6 +630,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	// Handle /new or 新话题 command: cancel in-flight work, clear context/memory, close active sessions
 	if (isP2P || isMentioned) && newTopicCmdRe.MatchString(strings.TrimSpace(cleanText)) {
 		r.cancelChatRunning(bot.BotID, msg.ChatID)
+		r.exec.CloseScopePrefix(bot.BotID, "chat:"+msg.ChatID+":")
 		r.ctxBuf.Reset(bot.BotID, msg.ChatID)
 		_ = r.store.ClearChatMemory(bot.BotID, msg.ChatID)
 		_ = r.store.CloseActiveChatWorkItems(bot.BotID, msg.ChatID)
@@ -854,6 +856,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	}
 
 	dec := r.classifier.Classify(ctx, bot, executor.ClassifyInput{
+		ChatID:        msg.ChatID,
 		Text:          cleanText,
 		SenderName:    senderName,
 		RecentContext: chatContext,
@@ -970,7 +973,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if quotedText != "" {
 			inText = "（引用：" + quotedText + "）\n" + cleanText
 		}
-		reply, err := r.classifier.GenerateCasualReply(ctx, bot, senderName, inText, mem)
+		reply, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem)
 		status := "done"
 		execExtra := ""
 		if err != nil {
@@ -1448,6 +1451,13 @@ func (r *Router) replyHelper(ctx context.Context, client im.Client, msg feishu.I
 		if err == nil {
 			return mid, nil
 		}
+	}
+	if msg.ChatType == "p2p" && client.Platform() == im.PlatformDingTalk {
+		target := strings.TrimSpace(msg.SenderOpenID)
+		if target == "" {
+			target = strings.TrimSpace(msg.ChatID)
+		}
+		return client.SendText(ctx, "open_id", target, text)
 	}
 	return client.SendText(ctx, "chat_id", msg.ChatID, text)
 }
