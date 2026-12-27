@@ -2227,7 +2227,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.7</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.8</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -5342,7 +5342,7 @@ function resetDefaultNoProxy() {
 function resetDefaultPrivacyPaths() {
   const def = (configCache && Array.isArray(configCache.default_privacy_deny_paths) && configCache.default_privacy_deny_paths.length)
     ? configCache.default_privacy_deny_paths
-    : ["~/.ssh", "~/.aws", "~/.gnupg", "~/Library/Keychains", "~/Desktop", "~/Documents", "~/Downloads", "~/.bot-hub/config.toml", "~/.bot-hub/state"];
+    : ["~/.ssh", "~/.aws", "~/.gnupg", "~/Desktop", "~/Documents", "~/Downloads", "~/.bot-hub/config.toml", "~/.bot-hub/state"];
   sysPrivacyPaths = def.slice();
   renderPrivacyChips();
   autoSaveSystemConfig();
@@ -5466,16 +5466,11 @@ function syncGroupsFromDOM() {
     const listen = tr.querySelector(".g-listen").value;
     const casual = tr.querySelector(".g-casual").checked;
     const role = listenAndCasualToRole(listen, casual);
-    const next = {
-      ...prev,
+    return {
       name: nameEl ? nameEl.value.trim() : (prev.name || ""),
       chat_id: cid || (prev.chat_id || ""),
       role,
-      reply_placement: prev.reply_placement || "auto",
-      meme_enabled: prev.meme_enabled !== undefined ? !!prev.meme_enabled : casual,
-      allow_a2a_bots: prev.allow_a2a_bots !== undefined ? !!prev.allow_a2a_bots : true,
     };
-    return next;
   });
 }
 
@@ -5500,12 +5495,11 @@ function renderGroupsTable(groups) {
     <tbody id="groups-tbody">${groups.map((g, idx) => {
       const isNew = !g.chat_id;
       const { listen, casual } = roleToListenAndCasual(g.role);
-      const curBotSel = String(g.social_bot_selector || "").trim();
       const toneCls = (listen === "ignore") ? "" : (casual ? "tone-lite" : "tone-work");
       const mono = groupMonogram(g.name, g.chat_id);
 
       return `
-      <tr class="g-main-row ${listen === 'ignore' ? 'is-muted' : ''}" data-idx="${idx}" data-social-bot="${esc(curBotSel)}">
+      <tr class="g-main-row ${listen === 'ignore' ? 'is-muted' : ''}" data-idx="${idx}">
         <td>
           ${isNew
             ? `<input type="text" class="g-name" value="${esc(g.name)}" placeholder="群名称" style="margin-bottom:5px">
@@ -5558,7 +5552,7 @@ function addGroupRow() {
   if (!bot) return;
   syncGroupsFromDOM();
   if (!Array.isArray(bot.groups)) bot.groups = [];
-  bot.groups.push({ chat_id: "", name: "", role: bot.default_group_role || "work_follow", reply_placement: "auto", default_workspace: "work", meme_enabled: false, owner_boost: true, allow_a2a_bots: false, social_bot_selector: "" });
+  bot.groups.push({ chat_id: "", name: "", role: bot.default_group_role || "work_follow" });
   renderGroupsTable(bot.groups);
 }
 function removeGroupRow(idx) {
@@ -7659,8 +7653,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.7")
-    : `已暂停 · ${svc.version || "v0.2.7"}`;
+    ? (svc.version || "v0.2.8")
+    : `已暂停 · ${svc.version || "v0.2.8"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

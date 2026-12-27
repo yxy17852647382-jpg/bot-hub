@@ -142,18 +142,13 @@ type PolicyConfig struct {
 	WorkTimeoutSeconds   int      `toml:"work_timeout_seconds" json:"work_timeout_seconds"`
 	ReadConcurrency      int      `toml:"read_concurrency" json:"read_concurrency"`
 	WriteConcurrency     int      `toml:"write_concurrency" json:"write_concurrency"`
-	ShareGroupHistory    *bool    `toml:"share_group_history" json:"share_group_history"`
 	P2PSessionTTLMinutes int      `toml:"p2p_session_ttl_minutes" json:"p2p_session_ttl_minutes"`
 }
 
 type GroupRule struct {
-	ChatID            string `toml:"chat_id" json:"chat_id"`
-	Name              string `toml:"name" json:"name"`
-	Role              string `toml:"role" json:"role"`
-	ReplyPlacement    string `toml:"reply_placement" json:"reply_placement"` // "auto" | "thread" | "direct"
-	MemeEnabled       bool   `toml:"meme_enabled" json:"meme_enabled"`
-	AllowA2ABots      bool   `toml:"allow_a2a_bots" json:"allow_a2a_bots"`
-	ShareGroupHistory *bool  `toml:"share_group_history,omitempty" json:"share_group_history,omitempty"`
+	ChatID string `toml:"chat_id" json:"chat_id"`
+	Name   string `toml:"name" json:"name"`
+	Role   string `toml:"role" json:"role"`
 }
 
 type MemeWeights struct {
@@ -314,7 +309,6 @@ func DefaultPrivacyDenyPaths() []string {
 		"~/.ssh",
 		"~/.aws",
 		"~/.gnupg",
-		"~/Library/Keychains",
 		"~/Desktop",
 		"~/Documents",
 		"~/Downloads",
@@ -397,7 +391,6 @@ func DefaultConfig() *Config {
 			WorkTimeoutSeconds:   1800,
 			ReadConcurrency:      4,
 			WriteConcurrency:     1,
-			ShareGroupHistory:    boolPtr(true),
 			P2PSessionTTLMinutes: 0, // 0 = 永不空闲过期（与 cc-connect 一致，通过 /new 或「新话题」手动重置）
 		},
 		Memes: MemesConfig{
@@ -514,9 +507,6 @@ func (c *Config) normalizeLocked() {
 	}
 	if c.Policy.WriteConcurrency <= 0 {
 		c.Policy.WriteConcurrency = 1
-	}
-	if c.Policy.ShareGroupHistory == nil {
-		c.Policy.ShareGroupHistory = boolPtr(true)
 	}
 	if c.Policy.P2PSessionTTLMinutes < 0 {
 		c.Policy.P2PSessionTTLMinutes = 0
@@ -792,17 +782,6 @@ func (c *Config) FindBotByPlatformApp(platform, appID string) (BotConfig, bool) 
 		}
 	}
 	return BotConfig{}, false
-}
-
-// ShareGroupHistoryEnabled 返回指定群规则是否启用群聊前置历史共享（默认 true）。
-func (c *Config) ShareGroupHistoryEnabled(rule GroupRule) bool {
-	if rule.ShareGroupHistory != nil {
-		return *rule.ShareGroupHistory
-	}
-	if c != nil && c.Policy.ShareGroupHistory != nil {
-		return *c.Policy.ShareGroupHistory
-	}
-	return true
 }
 
 func (c *Config) pickUnusedAvatar(seed string) string {

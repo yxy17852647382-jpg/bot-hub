@@ -224,20 +224,25 @@ func searchMemeCub(ctx context.Context, client *http.Client, query, token string
 	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
 		return nil
 	}
-	var out []onlineMemeHit
+	var zhHits, fallbackHits []onlineMemeHit
 	for _, it := range payload.Data {
 		if strings.HasPrefix(it.URL, "http://") || strings.HasPrefix(it.URL, "https://") {
-			title := strings.TrimSpace(it.TitleZH)
-			if title == "" {
-				title = strings.TrimSpace(it.Title)
+			titleZH := strings.TrimSpace(it.TitleZH)
+			if titleZH != "" {
+				zhHits = append(zhHits, onlineMemeHit{URL: it.URL, Title: titleZH, Source: "memecub"})
+				continue
 			}
+			title := strings.TrimSpace(it.Title)
 			if title == "" {
 				title = query
 			}
-			out = append(out, onlineMemeHit{URL: it.URL, Title: title, Source: "memecub"})
+			fallbackHits = append(fallbackHits, onlineMemeHit{URL: it.URL, Title: title, Source: "memecub"})
 		}
 	}
-	return out
+	if len(zhHits) > 0 {
+		return zhHits
+	}
+	return fallbackHits
 }
 
 func searchKlipy(ctx context.Context, client *http.Client, query, apiKey string) []onlineMemeHit {

@@ -66,11 +66,52 @@ func buildSeatbeltPathEntries(paths []string) []string {
 	return entries
 }
 
+func isKeychainPath(raw string) bool {
+	p := strings.ToLower(filepath.Clean(config.ExpandPath(strings.TrimSpace(raw))))
+	return strings.HasSuffix(p, "/library/keychains") || strings.Contains(p, "/library/keychains/")
+}
+
+// BuildRunSandboxProfile constructs the macOS Seatbelt profile for a CLI invocation.
+// Returns "" when no sandbox restriction is required.
+//
+// Codex, Antigravity (`agy`), and Claude Code (`claude`) may read OAuth tokens,
+// TLS certificates, or git credentials via macOS Keychain (`/usr/bin/security`);
+// Keychain paths are stripped (including legacy `~/Library/Keychains` entries in
+// existing config.toml) while personal privacy folders, clipboard (`/usr/bin/pbpaste`),
+// and read-mode workspace write blocks remain enforced.
+func BuildRunSandboxProfile(cfg *config.Config, eng string, req RunRequest, workDir string) string {
+	var denyRW, denyWrite []string
+	blockClipboard := false
+
+	if !req.IsOwner && cfg != nil && len(cfg.Policy.PrivacyDenyPaths) > 0 {
+		for _, p := range cfg.Policy.PrivacyDenyPaths {
+			if isKeychainPath(p) {
+				continue
+			}
+			denyRW = append(denyRW, p)
+		}
+		blockClipboard = true
+	}
+	// Enforce kernel-level workspace read-only protection for non-Codex CLIs (Codex uses native --sandbox read-only).
+	if req.Access == "read" && eng != config.EngineCodex {
+		if workDir != "" {
+			denyWrite = append(denyWrite, workDir)
+		}
+		if req.WorkRoot != "" && req.WorkRoot != workDir {
+			denyWrite = append(denyWrite, req.WorkRoot)
+		}
+	}
+	if len(denyRW) == 0 && len(denyWrite) == 0 && !blockClipboard {
+		return ""
+	}
+	return BuildSandboxProfile(denyRW, denyWrite, blockClipboard)
+}
+
 // BuildSandboxProfile constructs an in-memory macOS Seatbelt profile that can:
 //   - kernel-block read+write on configured personal privacy paths (non-owner requests)
 //   - kernel-block writes on workspace paths (read-only排查 mode across owner & non-owner)
-//   - kernel-block keychain/clipboard tools when enforcing privacy isolation
-func BuildSandboxProfile(denyRWPaths, denyWritePaths []string, blockSystemSecrets bool) string {
+//   - kernel-block clipboard access (`/usr/bin/pbpaste`) when enforcing privacy isolation
+func BuildSandboxProfile(denyRWPaths, denyWritePaths []string, blockClipboard bool) string {
 	rwEntries := buildSeatbeltPathEntries(denyRWPaths)
 	roEntries := buildSeatbeltPathEntries(denyWritePaths)
 	var sb strings.Builder
@@ -85,8 +126,8 @@ func BuildSandboxProfile(denyRWPaths, denyWritePaths []string, blockSystemSecret
 		sb.WriteString(strings.Join(roEntries, "\n"))
 		sb.WriteString("\n)\n")
 	}
-	if blockSystemSecrets {
-		sb.WriteString(`(deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/pbpaste"))` + "\n")
+	if blockClipboard {
+		sb.WriteString(`(deny process-exec (literal "/usr/bin/pbpaste"))` + "\n")
 	}
 	return sb.String()
 }

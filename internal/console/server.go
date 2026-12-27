@@ -113,7 +113,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.7"
+	return "v0.2.8"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -1435,11 +1435,9 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			ng := config.GroupRule{
-				ChatID:         cid,
-				Name:           strings.TrimSpace(c.Name),
-				Role:           defRole,
-				ReplyPlacement: "auto",
-				AllowA2ABots:   false,
+				ChatID: cid,
+				Name:   strings.TrimSpace(c.Name),
+				Role:   defRole,
 			}
 			existingIdx[cid] = len(merged)
 			merged = append(merged, ng)
@@ -1482,18 +1480,6 @@ func (s *Server) handleConfigGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Groups != nil {
-		// Preserve per-group fields omitted by client (such as explicit share_group_history)
-		prevByID := make(map[string]config.GroupRule, len(bot.Groups))
-		for _, g := range bot.Groups {
-			prevByID[g.ChatID] = g
-		}
-		for i := range body.Groups {
-			if body.Groups[i].ShareGroupHistory == nil {
-				if prev, ok := prevByID[body.Groups[i].ChatID]; ok && prev.ShareGroupHistory != nil {
-					body.Groups[i].ShareGroupHistory = prev.ShareGroupHistory
-				}
-			}
-		}
 		bot.Groups = body.Groups
 	}
 	if strings.TrimSpace(body.DefaultGroupRole) != "" {

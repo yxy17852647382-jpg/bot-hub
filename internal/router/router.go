@@ -59,6 +59,9 @@ type Router struct {
 	a2aMu     sync.Mutex
 	a2aStreak map[string]peerBotStreak
 
+	memeMu     sync.Mutex
+	lastMemeAt map[string]time.Time
+
 	personalApprover PersonalDraftApprover
 }
 
@@ -72,7 +75,10 @@ var (
 	dtTextApprRe   = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject)\s*([a-zA-Z0-9_-]*)$`)
 	dtApprIDRe     = regexp.MustCompile(`\b([AD]-[A-Za-z0-9]{4,12})\b`)
 	newTopicCmdRe  = regexp.MustCompile(`(?i)^(/new|新话题|开启新话题|新建话题)[。！!.\s]*$`)
+	memeExplicitRe = regexp.MustCompile(`(?i)(表情包|斗图|来张图|发个图|发张图)`)
 )
+
+const casualMemeCooldown = 60 * time.Second
 
 func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls *executor.Classifier, orca *takeover.OrcaClient) *Router {
 	rCap := cfg.Policy.ReadConcurrency
@@ -101,6 +107,7 @@ func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls
 		recalled:    make(map[string]time.Time),
 		ctxBuf:      newGroupContextBuffer(defaultContextBucketCap),
 		a2aStreak:   make(map[string]peerBotStreak),
+		lastMemeAt:  make(map[string]time.Time),
 	}
 	win := time.Duration(cfg.Policy.DebounceSeconds * float64(time.Second))
 	rt.debouncer = newMessageDebouncer(win, rt.isControlMessage, rt.processMessageBatch)
@@ -490,6 +497,27 @@ func (r *Router) recordSkippedMessage(bot config.BotConfig, msg feishu.IncomingM
 	})
 }
 
+func (r *Router) canSendMemeNow(botID, chatID string, explicit bool) bool {
+	if explicit {
+		return true
+	}
+	key := botID + "|" + chatID
+	r.memeMu.Lock()
+	defer r.memeMu.Unlock()
+	last, ok := r.lastMemeAt[key]
+	if !ok {
+		return true
+	}
+	return time.Since(last) >= casualMemeCooldown
+}
+
+func (r *Router) recordMemeSent(botID, chatID string) {
+	key := botID + "|" + chatID
+	r.memeMu.Lock()
+	r.lastMemeAt[key] = time.Now()
+	r.memeMu.Unlock()
+}
+
 func (r *Router) checkAndTrackA2ALoop(chatID, senderOpenID, cleanText string) bool {
 	if a2aReceiptRe.MatchString(strings.TrimSpace(cleanText)) {
 		return true // drop pure receipt/ack messages from peer bots
@@ -568,10 +596,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				defRole = "work_mentions"
 			}
 			bot.Groups = append(bot.Groups, config.GroupRule{
-				ChatID:         msg.ChatID,
-				Name:           gName,
-				Role:           defRole,
-				ReplyPlacement: "auto",
+				ChatID: msg.ChatID,
+				Name:   gName,
+				Role:   defRole,
 			})
 			r.cfg.UpsertBot(bot)
 			_ = r.cfg.Save()
@@ -591,12 +618,8 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	cleanText := stripBotMention(msg.Text, bot.Name)
 	senderName, chatName := r.resolveDisplayNames(ctx, bot, client, msg, groupRule, isP2P, isOwner)
 
-	// Group anti-loop for peer bots
+	// Group anti-loop for peer bots (always enforced via receipt/streak guard, no hidden per-group toggle)
 	if !isP2P && msg.SenderType == "app" {
-		if !groupRule.AllowA2ABots {
-			r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "当前群未开启机器人协作")
-			return
-		}
 		if r.checkAndTrackA2ALoop(msg.ChatID, msg.SenderOpenID, cleanText) {
 			r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "机器人回执或防循环拦截")
 			return
@@ -620,9 +643,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 
 	// Filter non-mentioned group messages early, buffering them for group context sharing first
 	if !isP2P && !isMentioned && (groupRule.Role == "work_mentions" || groupRule.Role == "casual_mention") {
-		if r.cfg.ShareGroupHistoryEnabled(groupRule) {
-			r.rememberGroupBatch(ctx, bot, client, batch)
-		}
+		r.rememberGroupBatch(ctx, bot, client, batch)
 		r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "群聊未 @ 机器人（仅 @ 模式）")
 		return
 	}
@@ -729,9 +750,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 
 	// For work_follow / casual_follow without @mention, only respond when continuing an existing thread WorkItem
 	if !isP2P && !isMentioned && existing == nil && (groupRule.Role == "work_follow" || groupRule.Role == "casual_follow") {
-		if r.cfg.ShareGroupHistoryEnabled(groupRule) {
-			r.rememberGroupBatch(ctx, bot, client, batch)
-		}
+		r.rememberGroupBatch(ctx, bot, client, batch)
 		r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "未 @ 机器人且不在跟进话题内")
 		return
 	}
@@ -770,7 +789,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	chatContext := ""
 	bucketKey := contextBucketKey(bot.BotID, msg.ChatID, msg.ThreadID, msg.RootID)
 	var snapMaxSeq uint64
-	if !isP2P && r.cfg.ShareGroupHistoryEnabled(groupRule) {
+	if !isP2P {
 		historyItems, maxSeq := r.ctxBuf.Snapshot(bucketKey)
 		snapMaxSeq = maxSeq
 		if len(historyItems) == 0 && existing == nil && client != nil {
@@ -867,7 +886,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	})
 	switch dec.Route {
 	case "ignored":
-		if !isP2P && groupRule.Role != "ignore" && r.cfg.ShareGroupHistoryEnabled(groupRule) {
+		if !isP2P && groupRule.Role != "ignore" {
 			r.rememberGroupBatch(ctx, bot, client, batch)
 		}
 		modelLabel := ""
@@ -973,7 +992,13 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if quotedText != "" {
 			inText = "（引用：" + quotedText + "）\n" + cleanText
 		}
-		reply, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem)
+		botMemesOn := r.cfg.Memes.Enabled
+		if bot.MemesEnabled != nil {
+			botMemesOn = *bot.MemesEnabled
+		}
+		explicitMeme := memeExplicitRe.MatchString(cleanText)
+		allowMeme := botMemesOn && client != nil && r.canSendMemeNow(bot.BotID, msg.ChatID, explicitMeme)
+		reply, memeQuery, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem, allowMeme)
 		status := "done"
 		execExtra := ""
 		if err != nil {
@@ -981,16 +1006,15 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			reply = "抱歉，刚才走神了一下，请稍后再试试。"
 			execExtra = fmt.Sprintf("异常：%v", err)
 		}
-		inThread := !isP2P && groupRule.ReplyPlacement == "thread"
-		if _, sendErr := r.replyHelper(ctx, client, msg, reply, inThread); sendErr != nil && status == "done" {
+		if _, sendErr := r.replyHelper(ctx, client, msg, reply, false); sendErr != nil && status == "done" {
 			status = "failed"
 			execExtra = fmt.Sprintf("消息回发失败：%v", sendErr)
 		}
-		botMemesOn := r.cfg.Memes.Enabled
-		if bot.MemesEnabled != nil {
-			botMemesOn = *bot.MemesEnabled
+		if explicitMeme && memeQuery == "" {
+			memeQuery = "搞笑"
 		}
-		if status == "done" && botMemesOn && (isP2P || groupRule.MemeEnabled) && client != nil {
+		// 进入 casual 分支即表示当前私聊或群聊已开启闲聊；按总开关 + 冷却 + 语境判断选择性附发表情包
+		if status == "done" && allowMeme && memeQuery != "" {
 			memeCfg := config.Config{
 				Memes: r.cfg.Memes,
 				Proxy: r.cfg.Proxy,
@@ -1007,12 +1031,14 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				}
 			}
 			memeDir := filepath.Join(r.cfg.Service.BotHubRoot, "memes")
-			if meme := feishu.PickMemeSmart(ctx, &memeCfg, memeDir, filepath.Join(r.cfg.RuntimeDir(), "meme-cache"), cleanText); meme != nil {
-				if _, upErr := client.UploadAndSendImage(ctx, meme.Path, msg.MessageID, msg.ChatID, inThread); upErr == nil {
+			if meme := feishu.PickMemeSmart(ctx, &memeCfg, memeDir, filepath.Join(r.cfg.RuntimeDir(), "meme-cache"), memeQuery); meme != nil {
+				if _, upErr := client.UploadAndSendImage(ctx, meme.Path, msg.MessageID, msg.ChatID, false); upErr == nil {
+					r.recordMemeSent(bot.BotID, msg.ChatID)
+					tag := fmt.Sprintf("已附发表情包（%s）", memeQuery)
 					if execExtra != "" {
-						execExtra += " · 已附发表情包"
+						execExtra += " · " + tag
 					} else {
-						execExtra = "已附发表情包"
+						execExtra = tag
 					}
 				}
 			}
@@ -1337,10 +1363,8 @@ func (r *Router) resolveGroupRule(bot config.BotConfig, chatID string) config.Gr
 		defRole = "work_follow"
 	}
 	return config.GroupRule{
-		ChatID:         chatID,
-		Role:           defRole,
-		ReplyPlacement: "auto",
-		AllowA2ABots:   true,
+		ChatID: chatID,
+		Role:   defRole,
 	}
 }
 

@@ -384,23 +384,8 @@ func (p *agyPool) spawnWorker(key, scopeKey, realBin, workDir string, req RunReq
 	cliArgs := buildAgyStreamArgs(req, nativeSID)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {
-		var denyRW, denyWrite []string
-		blockSecrets := false
-		if !req.IsOwner && len(p.cfg.Policy.PrivacyDenyPaths) > 0 {
-			denyRW = p.cfg.Policy.PrivacyDenyPaths
-			blockSecrets = true
-		}
-		if req.Access == "read" {
-			if workDir != "" {
-				denyWrite = append(denyWrite, workDir)
-			}
-			if req.WorkRoot != "" && req.WorkRoot != workDir {
-				denyWrite = append(denyWrite, req.WorkRoot)
-			}
-		}
-		if len(denyRW) > 0 || len(denyWrite) > 0 || blockSecrets {
+		if profile := BuildRunSandboxProfile(p.cfg, config.EngineAntigravity, req, workDir); profile != "" {
 			if seBin, err := exec.LookPath("sandbox-exec"); err == nil && seBin != "" {
-				profile := BuildSandboxProfile(denyRW, denyWrite, blockSecrets)
 				sbArgs := append([]string{"-p", profile, realBin}, cliArgs...)
 				cmd = exec.Command(seBin, sbArgs...)
 			}

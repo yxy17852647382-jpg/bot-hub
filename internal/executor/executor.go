@@ -122,24 +122,8 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 	cliArgs, useStdinPrompt := buildCLIArgs(eng, req, workDir)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {
-		var denyRW, denyWrite []string
-		blockSecrets := false
-		if !req.IsOwner && len(e.cfg.Policy.PrivacyDenyPaths) > 0 {
-			denyRW = e.cfg.Policy.PrivacyDenyPaths
-			blockSecrets = true
-		}
-		// Enforce kernel-level workspace read-only protection for non-Codex CLIs (Codex uses native --sandbox read-only).
-		if req.Access == "read" && eng != config.EngineCodex {
-			if workDir != "" {
-				denyWrite = append(denyWrite, workDir)
-			}
-			if req.WorkRoot != "" && req.WorkRoot != workDir {
-				denyWrite = append(denyWrite, req.WorkRoot)
-			}
-		}
-		if len(denyRW) > 0 || len(denyWrite) > 0 || blockSecrets {
+		if profile := BuildRunSandboxProfile(e.cfg, eng, req, workDir); profile != "" {
 			if seBin, err := exec.LookPath("sandbox-exec"); err == nil && seBin != "" {
-				profile := BuildSandboxProfile(denyRW, denyWrite, blockSecrets)
 				sbArgs := append([]string{"-p", profile, realBin}, cliArgs...)
 				cmd = exec.CommandContext(runCtx, seBin, sbArgs...)
 			}
