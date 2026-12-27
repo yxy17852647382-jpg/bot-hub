@@ -113,6 +113,7 @@ type Client interface {
 	ListChats(ctx context.Context) ([]ChatSummary, error)
 	ResolveChatName(ctx context.Context, chatID string) string
 	ResolveUserName(ctx context.Context, openID string) string
+	ResolveUserNameInChat(ctx context.Context, chatID, openID string) string
 }
 
 // TypingReactionAck adds a lightweight emoji reaction on the triggering message

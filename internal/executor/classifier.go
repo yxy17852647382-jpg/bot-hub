@@ -12,7 +12,7 @@ import (
 )
 
 type RouteDecision struct {
-	Route      string `json:"route"`  // "work_read" | "work_write" | "casual" | "todo" | "stop" | "ignore"
+	Route      string `json:"route"` // "read" | "write" | "casual" | "todo" | "command" | "ignored"
 	Title      string `json:"title"`
 	Reason     string `json:"reason"`
 	CasualText string `json:"casual_text"`
@@ -57,14 +57,27 @@ func NewClassifier(cfg *config.Config, exec *DirectExecutor) *Classifier {
 }
 
 // Classify uses fast deterministic rules first, falling back to lightweight LLM classification
-// when the message is ambiguous.
-func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, text string, isMentioned, isP2P bool, groupRole string) RouteDecision {
-	clean := strings.TrimSpace(text)
+// ClassifyInput carries the message context needed by the intent router.
+type ClassifyInput struct {
+	Text          string
+	SenderName    string
+	RecentContext string
+	IsMentioned   bool
+	IsP2P         bool
+	IsOwner       bool
+	GroupRole     string
+}
+
+// Classify routes an incoming message using fast deterministic rules first,
+// falling back to the lightweight LLM router when the message is ambiguous
+// or when an open (mention-free) group needs to decide whether to chime in or stay silent.
+func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in ClassifyInput) RouteDecision {
+	clean := strings.TrimSpace(in.Text)
 	if clean == "" {
-		return RouteDecision{Route: "ignore", Reason: "empty"}
+		return RouteDecision{Route: "ignored", Reason: "empty"}
 	}
 	if stopCmdRe.MatchString(clean) {
-		return RouteDecision{Route: "stop", Reason: "explicit_stop"}
+		return RouteDecision{Route: "command", Reason: "explicit_stop"}
 	}
 	if todoCmdRe.MatchString(clean) {
 		prio := "normal"
@@ -79,64 +92,154 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, text st
 	}
 
 	// Blocked groups ignore all messages regardless of @mention
-	if !isP2P && groupRole == "ignore" {
-		return RouteDecision{Route: "ignore", Reason: "group_ignored"}
+	if !in.IsP2P && in.GroupRole == "ignore" {
+		return RouteDecision{Route: "ignored", Reason: "group_ignored"}
 	}
 
 	// Group role filtering for non-mentioned messages
-	if !isP2P && !isMentioned {
-		switch groupRole {
+	if !in.IsP2P && !in.IsMentioned {
+		switch in.GroupRole {
 		case "work_mentions", "work_follow", "casual_mention", "casual_follow":
-			return RouteDecision{Route: "ignore", Reason: "not_mentioned"}
+			return RouteDecision{Route: "ignored", Reason: "not_mentioned"}
+		case "casual_active":
+			if !bot.EnableCasual {
+				return RouteDecision{Route: "ignored", Reason: "casual_disabled"}
+			}
+			if dec, ok := c.classifyActiveGroupWithLLM(ctx, bot, in); ok {
+				return dec
+			}
+			return RouteDecision{Route: "ignored", Reason: "免 @ 群分流超时，保持静默"}
 		}
 	}
 
 	// Explicit read-only / do-not-modify constraint takes precedence over write keywords
 	if readOnlyDenyRe.MatchString(clean) && bot.EnableRead {
-		return RouteDecision{Route: "work_read", Title: trimTitle(clean), Reason: "read_keyword"}
+		return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "read_keyword"}
 	}
 
 	// Fast deterministic work intent detection (when both read & write keywords match, defer to LLM)
 	hasWrite := writeHintsRe.MatchString(clean)
 	hasRead := readHintsRe.MatchString(clean)
 	if hasWrite && !hasRead && bot.EnableWrite {
-		return RouteDecision{Route: "work_write", Title: trimTitle(clean), Reason: "write_keyword"}
+		return RouteDecision{Route: "write", Title: trimTitle(clean), Reason: "write_keyword"}
 	}
 	if hasRead && !hasWrite && bot.EnableRead {
-		return RouteDecision{Route: "work_read", Title: trimTitle(clean), Reason: "read_keyword"}
+		return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "read_keyword"}
 	}
 
-	// Casual-only group roles
-	if !isP2P && strings.HasPrefix(groupRole, "casual") && bot.EnableCasual {
+	// Mentioned message in casual-only group roles
+	if !in.IsP2P && strings.HasPrefix(in.GroupRole, "casual") && bot.EnableCasual {
 		return RouteDecision{Route: "casual", Title: trimTitle(clean), Reason: "casual_group"}
 	}
 
 	// Lightweight LLM classification for ambiguous direct/mentioned prompts
-	if isP2P || isMentioned {
-		if dec, ok := c.classifyWithLLM(ctx, bot, clean); ok {
+	if in.IsP2P || in.IsMentioned {
+		if dec, ok := c.classifyWithLLM(ctx, bot, in); ok {
 			return dec
 		}
 		if bot.EnableRead {
-			return RouteDecision{Route: "work_read", Title: trimTitle(clean), Reason: "fallback_read"}
+			return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "fallback_read"}
 		}
 		if bot.EnableCasual {
 			return RouteDecision{Route: "casual", Title: trimTitle(clean), Reason: "fallback_casual"}
 		}
 	}
-	return RouteDecision{Route: "ignore", Reason: "unmatched"}
+	return RouteDecision{Route: "ignored", Reason: "unmatched"}
 }
 
-func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, text string) (RouteDecision, bool) {
+func trimRecentContextForRouter(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	rs := []rune(s)
+	if len(rs) > maxRunes {
+		return string(rs[len(rs)-maxRunes:])
+	}
+	return s
+}
+
+func (c *Classifier) classifyActiveGroupWithLLM(ctx context.Context, bot config.BotConfig, in ClassifyInput) (RouteDecision, bool) {
+	roleHint := "群友"
+	if in.IsOwner {
+		roleHint = "主人"
+	}
+	ctxBlock := trimRecentContextForRouter(in.RecentContext, 1200)
+	if ctxBlock == "" {
+		ctxBlock = "(无)"
+	}
+	prompt := fmt.Sprintf(`你是群聊助手「%s」的分流判断器。当前群开启了「监听所有（免 @）」策略，但本条消息**没有 @ 你**。
+请结合群聊近期上下文，判断你是否适合自然插话回复，仅输出一行严格 JSON（不要 markdown 代码块）：
+{"route":"casual|ignored","title":"不超过20字的简短标题","reason":"一句话说明为什么接话或保持静默"}
+
+判断规则：
+- ignored（保持静默）：
+  1. 群成员之间在定向对话（例如 @ 了别人、或两人正在一对一连续沟通）；
+  2. 严肃的研发/业务/报错排查讨论但未 @ 你（严禁抢答或打扰）；
+  3. 同伴机器人已经回复过同一话题，或你刚刚连续插话，继续说会刷屏；
+  4. 纯结束语、无意义噪音或与你无关的群内旁白。
+- casual（轻量接话）：
+  群里抛出的开放性日常吐槽、接梗、打招呼或轻松话题（尤其是主人发言捧场时），自然简短插一句很合适。
+
+【近期群聊上下文】
+%s
+
+【当前消息】
+发送人：%s（%s）
+内容：%s`, bot.Name, ctxBlock, in.SenderName, roleHint, strings.TrimSpace(in.Text))
+
+	res := c.exec.Run(ctx, RunRequest{
+		BotID:   bot.BotID,
+		Engine:  bot.RouterAgent,
+		Model:   bot.RouterModel,
+		Effort:  bot.RouterEffort,
+		Fast:    bot.RouterFast,
+		Access:  "casual",
+		Prompt:  prompt,
+		Timeout: 25 * time.Second,
+	})
+	if !res.OK || res.ReplyText == "" {
+		return RouteDecision{}, false
+	}
+	obj := extractLastJSONObject(res.ReplyText)
+	if obj == nil {
+		return RouteDecision{}, false
+	}
+	route, _ := obj["route"].(string)
+	title, _ := obj["title"].(string)
+	reason, _ := obj["reason"].(string)
+	if title == "" {
+		title = trimTitle(in.Text)
+	}
+	if strings.TrimSpace(reason) == "" {
+		if route == "casual" {
+			reason = "免 @ 群适合自然接话"
+		} else {
+			reason = "免 @ 群评估无需插话"
+		}
+	}
+	switch route {
+	case "casual", "ignored":
+		return RouteDecision{Route: route, Title: title, Reason: strings.TrimSpace(reason)}, true
+	}
+	return RouteDecision{}, false
+}
+
+func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, in ClassifyInput) (RouteDecision, bool) {
+	ctxPart := ""
+	if rc := trimRecentContextForRouter(in.RecentContext, 900); rc != "" {
+		ctxPart = "\n\n近期上下文：\n" + rc
+	}
 	prompt := fmt.Sprintf(`你是消息路由分类器。请判断下面这条消息的意图，仅输出一行严格 JSON（不要 markdown 代码块）：
-{"route":"work_read|work_write|casual|ignore","title":"不超过20字的简短标题","reason":"一句话原因"}
+{"route":"read|write|casual|ignored","title":"不超过20字的简短标题","reason":"一句话原因"}
 
 规则：
-- work_read：查代码、查日志、解释业务逻辑、技术咨询、排查问题、评审方案（只读）。
-- work_write：明确要求改代码、修 bug、新建文件、改配置、发版等写操作。
+- read：查代码、查日志、解释业务逻辑、技术咨询、排查问题、评审方案（只读）。
+- write：明确要求改代码、修 bug、新建文件、改配置、发版等写操作。
 - casual：打招呼、闲聊、简单常识问答、无需查本地代码的轻松对话。
-- ignore：无需回复的噪音或已结束寒暄。
+- ignored：无需回复的噪音或已结束寒暄。%s
 
-消息内容：%s`, text)
+消息内容：%s`, ctxPart, strings.TrimSpace(in.Text))
 
 	res := c.exec.Run(ctx, RunRequest{
 		BotID:   bot.BotID,
@@ -159,11 +262,11 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 	title, _ := obj["title"].(string)
 	reason, _ := obj["reason"].(string)
 	switch route {
-	case "work_read", "work_write", "casual", "ignore":
+	case "read", "write", "casual", "ignored":
 		if title == "" {
-			title = trimTitle(text)
+			title = trimTitle(in.Text)
 		}
-		return RouteDecision{Route: route, Title: title, Reason: reason}, true
+		return RouteDecision{Route: route, Title: title, Reason: strings.TrimSpace(reason)}, true
 	}
 	return RouteDecision{}, false
 }

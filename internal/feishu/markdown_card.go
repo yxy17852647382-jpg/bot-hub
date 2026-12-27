@@ -15,8 +15,6 @@ import (
 //   - Rich Markdown via native msg_type "post" with tag "md" (renders GFM tables & code blocks
 //     inside a lightweight native chat bubble for both bot and personal user accounts)
 //   - Card 2.0 native table/markdown builder as structured fallback when post is rejected
-//
-// @author xiuyu.yi
 
 var (
 	reFenceLine   = regexp.MustCompile("^\\s*(```+|~~~+)")

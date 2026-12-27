@@ -550,10 +550,6 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			continue
 		}
 
-		routeKind := "personal_dm"
-		if item.ChatType != "p2p" {
-			routeKind = "personal_at"
-		}
 		execBot, ok := m.cfg.BotByID(botID)
 		if !ok {
 			execBot = bot
@@ -573,9 +569,9 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 				SenderName:       item.SenderName,
 				TriggerMessageID: item.MessageID,
 				TriggerText:      item.Text,
-				Route:            routeKind,
-				Status:           "ignored",
-				Note:             "个人托管判定无需回复，已静默跳过",
+				Route:            "personal",
+				Status:           "done",
+				Note:             "个人托管 · 判定无需回复",
 				BotID:            execBot.BotID,
 			})
 			continue
@@ -604,9 +600,9 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 				SenderName:       item.SenderName,
 				TriggerMessageID: item.MessageID,
 				TriggerText:      item.Text,
-				Route:            routeKind,
-				Status:           "todo",
-				Note:             fmt.Sprintf("个人托管自动收入待办 %s：%s", t.TodoID, summary),
+				Route:            "personal",
+				Status:           "done",
+				Note:             fmt.Sprintf("个人托管 · 已收入待跟进 %s · %s", t.TodoID, summary),
 				BotID:            execBot.BotID,
 			})
 			continue
@@ -647,14 +643,14 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			})
 		}
 
-		msgStatus := "drafted"
-		noteText := summary
-		if mode == "auto" || mode == "auto_reply" {
+		msgStatus := "pending_approval"
+		noteText := "个人托管 · " + summary
+		if mode == "auto_reply" {
 			if sendErr := m.SendApprovedDraft(ctx, draft.DraftID, ""); sendErr != nil {
-				msgStatus = "send_failed"
-				noteText = summary + " · 自动代发失败：" + sendErr.Error()
+				msgStatus = "failed"
+				noteText = "个人托管 · " + summary + " · 自动代发失败：" + sendErr.Error()
 			} else {
-				msgStatus = "auto_replied"
+				msgStatus = "done"
 			}
 		} else if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
 			detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", item.Text, draftText)
@@ -669,7 +665,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			SenderName:       item.SenderName,
 			TriggerMessageID: item.MessageID,
 			TriggerText:      item.Text,
-			Route:            routeKind,
+			Route:            "personal",
 			Status:           msgStatus,
 			ReplyText:        draftText,
 			Note:             noteText,
@@ -774,10 +770,6 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			m.store.MarkPersonalMessageSeen(seenKey, scopedChatID, it.ChatType)
 			continue
 		}
-		routeKind := "personal_dm"
-		if it.ChatType != "p2p" {
-			routeKind = "personal_at"
-		}
 		if mode == "todo" {
 			t, tErr := m.store.CreateTodo(store.Todo{
 				BotID:            execBot.BotID,
@@ -801,9 +793,9 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 				SenderName:       it.SenderName,
 				TriggerMessageID: it.MessageID,
 				TriggerText:      it.Text,
-				Route:            routeKind,
-				Status:           "todo",
-				Note:             fmt.Sprintf("个人托管自动收入待办 %s：%s", t.TodoID, summary),
+				Route:            "personal",
+				Status:           "done",
+				Note:             fmt.Sprintf("个人托管 · 已收入待跟进 %s · %s", t.TodoID, summary),
 				BotID:            execBot.BotID,
 			})
 			continue
@@ -844,14 +836,14 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			})
 		}
 
-		msgStatus := "drafted"
-		noteText := summary
-		if mode == "auto" || mode == "auto_reply" {
+		msgStatus := "pending_approval"
+		noteText := "个人托管 · " + summary
+		if mode == "auto_reply" {
 			if sendErr := m.SendApprovedDraft(ctx, draft.DraftID, ""); sendErr != nil {
-				msgStatus = "send_failed"
-				noteText = summary + " · 自动代发失败：" + sendErr.Error()
+				msgStatus = "failed"
+				noteText = "个人托管 · " + summary + " · 自动代发失败：" + sendErr.Error()
 			} else {
-				msgStatus = "auto_replied"
+				msgStatus = "done"
 			}
 		} else if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
 			detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", it.Text, draftText)
@@ -866,7 +858,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			SenderName:       it.SenderName,
 			TriggerMessageID: it.MessageID,
 			TriggerText:      it.Text,
-			Route:            routeKind,
+			Route:            "personal",
 			Status:           msgStatus,
 			ReplyText:        draftText,
 			Note:             noteText,
@@ -918,8 +910,10 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 	if _, err := m.SendPersonalMessage(ctx, d.ChatID, d.SenderOpenID, text); err != nil {
 		errMsg := fmt.Sprintf("代发失败: %v", err)
 		_ = m.store.UpdatePersonalDraftStatus(draftID, "failed", "", "", errMsg)
+		m.store.UpdateMessageStatusByApprovalID(draftID, "failed")
 		return fmt.Errorf("%s", errMsg)
 	}
+	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
 	return m.store.UpdatePersonalDraftStatus(draftID, "sent", text, "", "")
 }
 
@@ -948,6 +942,7 @@ func (m *Manager) ConvertDraftToTodo(ctx context.Context, draftID string) (strin
 		return "", err
 	}
 	_ = m.store.UpdatePersonalDraftStatus(draftID, "todo", "", t.TodoID, "")
+	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
 	return t.TodoID, nil
 }
 
@@ -962,5 +957,6 @@ func (m *Manager) IgnoreDraft(ctx context.Context, draftID string) error {
 	if !claimed {
 		return fmt.Errorf("草稿 %s 已处理（当前状态：%s）", draftID, d.Status)
 	}
+	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
 	return m.store.UpdatePersonalDraftStatus(draftID, "ignored", "", "", "")
 }

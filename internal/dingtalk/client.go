@@ -1378,6 +1378,10 @@ func (c *BotClient) ResolveUserName(_ context.Context, openID string) string {
 	return openID
 }
 
+func (c *BotClient) ResolveUserNameInChat(ctx context.Context, _ string, openID string) string {
+	return c.ResolveUserName(ctx, openID)
+}
+
 func sanitizeName(name string) string {
 	name = filepath.Base(strings.TrimSpace(name))
 	name = safeRe.ReplaceAllString(name, "_")

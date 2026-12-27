@@ -45,6 +45,7 @@ type BotClient struct {
 
 	nameCache     sync.Map // open_id -> display name
 	chatCache     sync.Map // chat_id -> chat name
+	chatMembersAt sync.Map // chat_id -> time.Time (last member list sync)
 	listDenyUntil sync.Map // containerType:containerID -> time.Time (24h cooldown on permission error)
 
 	onMessage       func(context.Context, IncomingMessage)
@@ -125,6 +126,11 @@ func (c *BotClient) StartWS(ctx context.Context) error {
 				return nil
 			}
 			msg := parseIncoming(c.BotID, ev.Event)
+			for _, mt := range msg.Mentions {
+				if mt.OpenID != "" && mt.Name != "" && !strings.HasPrefix(mt.Name, "ou_") {
+					c.nameCache.Store(mt.OpenID, mt.Name)
+				}
+			}
 			if c.onMessage != nil {
 				go c.onMessage(context.Background(), msg)
 			}
@@ -849,17 +855,82 @@ func (c *BotClient) ResolveUserName(ctx context.Context, openID string) string {
 		return ""
 	}
 	if v, ok := c.nameCache.Load(openID); ok {
-		return v.(string)
+		if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") {
+			return s
+		}
 	}
 	if c.api == nil {
 		return openID
 	}
 	req := larkcontact.NewGetUserReqBuilder().UserId(openID).UserIdType("open_id").Build()
 	if resp, err := c.api.Contact.User.Get(ctx, req); err == nil && resp.Success() && resp.Data != nil && resp.Data.User != nil {
-		if name := strPtr(resp.Data.User.Name); name != "" {
+		if name := strings.TrimSpace(strPtr(resp.Data.User.Name)); name != "" {
 			c.nameCache.Store(openID, name)
 			return name
 		}
 	}
 	return openID
+}
+
+// WarmChatMembers pulls member display names for a group chat via im/v1/chats/:chat_id/members.
+// Unlike contact/v3/users, this works whenever the bot is in the group without requiring org contact scopes.
+func (c *BotClient) WarmChatMembers(ctx context.Context, chatID string) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" || c.api == nil {
+		return
+	}
+	if last, ok := c.chatMembersAt.Load(chatID); ok {
+		if t, ok := last.(time.Time); ok && time.Since(t) < 30*time.Minute {
+			return
+		}
+	}
+	c.chatMembersAt.Store(chatID, time.Now())
+	pageToken := ""
+	for page := 0; page < 5; page++ {
+		b := larkim.NewGetChatMembersReqBuilder().
+			ChatId(chatID).
+			MemberIdType("open_id").
+			PageSize(100)
+		if pageToken != "" {
+			b.PageToken(pageToken)
+		}
+		resp, err := c.api.Im.ChatMembers.Get(ctx, b.Build())
+		if err != nil || !resp.Success() || resp.Data == nil {
+			break
+		}
+		for _, it := range resp.Data.Items {
+			if it == nil {
+				continue
+			}
+			mid := strings.TrimSpace(strPtr(it.MemberId))
+			name := strings.TrimSpace(strPtr(it.Name))
+			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
+				c.nameCache.Store(mid, name)
+			}
+		}
+		if resp.Data.HasMore == nil || !*resp.Data.HasMore || strPtr(resp.Data.PageToken) == "" {
+			break
+		}
+		pageToken = strPtr(resp.Data.PageToken)
+	}
+}
+
+func (c *BotClient) ResolveUserNameInChat(ctx context.Context, chatID, openID string) string {
+	if openID == "" {
+		return ""
+	}
+	if v, ok := c.nameCache.Load(openID); ok {
+		if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") {
+			return s
+		}
+	}
+	if chatID != "" {
+		c.WarmChatMembers(ctx, chatID)
+		if v, ok := c.nameCache.Load(openID); ok {
+			if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") {
+				return s
+			}
+		}
+	}
+	return c.ResolveUserName(ctx, openID)
 }

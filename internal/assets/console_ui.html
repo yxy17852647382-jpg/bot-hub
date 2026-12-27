@@ -460,10 +460,13 @@
     .router-inline-grid { grid-template-columns: 1fr 1fr; }
   }
 
-  .badge { display: inline-flex; align-items: center; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; font-weight: 600; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; line-height: 1.45; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+  .rx-glyph { display: inline-block; font-size: 13px; line-height: 1.25; flex-shrink: 0; font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
   .badge-blue { background: var(--sky-soft); color: var(--sky-ink); }
   .badge-green { background: var(--emerald-soft); color: var(--emerald-ink); }
   .badge-amber { background: var(--amber-soft); color: var(--amber-ink); }
+  .badge-teal { background: #e6f7f5; color: #0f766e; }
+  .badge-purple { background: #f3eefe; color: #6d28d9; }
   .badge-rose { background: var(--rose-soft); color: var(--rose-ink); }
   .badge-gray { background: var(--surface-subtle); color: var(--ink-2); }
   .bot-pill {
@@ -783,7 +786,7 @@
   .mon-chats-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
   @media (max-width: 1120px) { .mon-chats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .mon-funnel-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   @media (max-width: 600px) { .mon-funnel-grid, .mon-chats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .mon-mini-stat { padding: 11px 13px; border-radius: 10px; background: var(--canvas-bg); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 3px; }
+  .mon-mini-stat { min-width: 0; padding: 11px 13px; border-radius: 10px; background: var(--canvas-bg); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 3px; }
   .mon-mini-lbl { font-size: 11.5px; color: var(--ink-3); }
   .mon-mini-val { font-size: 18px; font-weight: 700; color: var(--ink); font-family: var(--font-mono); line-height: 1.25; }
   .mon-mini-sub { font-size: 11px; color: var(--ink-3); }
@@ -1431,13 +1434,11 @@
             <input id="msg-search" type="text" placeholder="搜索发送人、群名、内容或事项编号..." oninput="debouncedLoadMessages()">
             <div class="filter-pills" id="route-filters">
               <button class="active" data-route="" onclick="setRouteFilter('')">全部</button>
-              <button data-route="work" onclick="setRouteFilter('work')">研发工作</button>
-              <button data-route="casual" onclick="setRouteFilter('casual')">闲聊</button>
-              <button data-route="approval" onclick="setRouteFilter('approval')">审批</button>
-              <button data-route="todo" onclick="setRouteFilter('todo')">待跟进</button>
-              <button data-route="personal_dm" onclick="setRouteFilter('personal_dm')">个人私聊</button>
-              <button data-route="personal_at" onclick="setRouteFilter('personal_at')">群聊 @我</button>
-              <button data-route="ignored" onclick="setRouteFilter('ignored')">静默</button>
+              <button data-route="read" onclick="setRouteFilter('read')">读取排查</button>
+              <button data-route="write" onclick="setRouteFilter('write')">写入修改</button>
+              <button data-route="casual" onclick="setRouteFilter('casual')">日常闲聊</button>
+              <button data-route="personal" onclick="setRouteFilter('personal')">个人托管</button>
+              <button data-route="ignored" onclick="setRouteFilter('ignored')">已忽略</button>
             </div>
           </div>
           <div id="msg-list" class="list-scroll"><div class="empty">暂无飞书记录</div></div>
@@ -1755,7 +1756,7 @@
             <img src="/favicon.svg?v=6" alt="BotHub" style="width:52px;height:52px;border-radius:14px;margin-bottom:14px">
             <div style="font-size:17px;font-weight:700;color:var(--ink);margin-bottom:6px">还没有绑定机器人</div>
             <div style="font-size:13px;color:var(--ink-2);max-width:480px;margin:0 auto 20px;line-height:1.6">
-              支持 <b>飞书 / Lark</b> 与 <b>钉钉</b> 双平台同级接入，免公网 IP 长连接，开箱启用只读排查、代码修改、审批与定时任务。两个平台均支持扫码一键创建或手动填写凭证。
+              支持 <b>飞书 / Lark</b> 与 <b>钉钉</b> 双平台同级接入，免公网 IP 长连接，开箱启用读取排查、写入修改、审批与定时任务。两个平台均支持扫码一键创建或手动填写凭证。
             </div>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
               <button type="button" class="btn btn-primary" onclick="openAddBotModal('qr', 'feishu')">扫码创建飞书机器人</button>
@@ -2071,7 +2072,7 @@
                 <label class="wf-pill"><input type="checkbox" class="cfg-wf-scope" value="approval" onchange="autoSaveBotPrefs()"><span>审批 / 待确认</span></label>
                 <label class="wf-pill"><input type="checkbox" class="cfg-wf-scope" value="error" onchange="autoSaveBotPrefs()"><span>执行异常</span></label>
                 <label class="wf-pill"><input type="checkbox" class="cfg-wf-scope" value="write" onchange="autoSaveBotPrefs()"><span>改代码完成</span></label>
-                <label class="wf-pill"><input type="checkbox" class="cfg-wf-scope" value="read" onchange="autoSaveBotPrefs()"><span>只读排查</span></label>
+                <label class="wf-pill"><input type="checkbox" class="cfg-wf-scope" value="read" onchange="autoSaveBotPrefs()"><span>读取排查</span></label>
               </div>
             </div>
 
@@ -2204,7 +2205,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.1</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.3</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -2711,7 +2712,6 @@ let selectedRecordId = "";
 let messagesCache = [];
 let configCache = null;
 let modelCatalogCache = null;
-let socialBotsCache = [];
 let todoFilter = "active";
 let todosCache = [];
 let editingTodoId = "";
@@ -2965,106 +2965,63 @@ function safeHref(url) {
   return /^https?:\/\//i.test(u) ? esc(u) : "";
 }
 
-const FEISHU_REACTION_GLYPHS = {
-  OK: "👌", THUMBSUP: "👍", THANKS: "🙏", MUSCLE: "💪", FINGERHEART: "🫰",
-  APPLAUSE: "👏", CLAP: "👏", FISTBUMP: "🤜🤛", JIAYI: "+1", DONE: "✅",
-  SMILE: "🙂", BLUSH: "😊", LAUGH: "😄", SMIRK: "😏", LOL: "😂",
-  FACEPALM: "🤦", LOVE: "😍", WINK: "😉", PROUD: "😎", WITTY: "😜",
-  SMART: "🧐", SCOWL: "😠", THINKING: "🤔", SOB: "😭", CRY: "😢",
-  JOYFUL: "🥳", WOW: "😮", YEAH: "✌️", TEARS: "🥹", SWEAT: "😅",
-  SPEECHLESS: "😑", SIGH: "😮‍💨", LEMON: "🍋", GET: "👌", LGTM: "👍",
-  ONIT: "🫡", ONESECOND: "☝️", SALUTE: "🫡", HIGHFIVE: "🙌", THUMBSDOWN: "👎",
-  ROSE: "🌹", HEART: "❤️", PARTY: "🎉", BEER: "🍺", CAKE: "🎂",
-  COFFEE: "☕", CHECKMARK: "✔️", CROSSMARK: "❌", HUNDRED: "💯", TROPHY: "🏆",
-  FIRE: "🔥", FIREWORKS: "🎆", SHRUG: "🤷", CLOWNFACE: "🤡",
+function isRawIdText(s) {
+  const v = String(s || "").trim();
+  return /^(ou_|oc_|on_)[a-zA-Z0-9]+$/.test(v);
+}
+
+function displaySenderName(m) {
+  const raw = String((m && m.sender_name) || "").trim();
+  if (raw && !isRawIdText(raw)) return raw;
+  if (m && m.is_owner) {
+    const ownerName = (configCache && configCache.owner_name && configCache.owner_name !== "Owner") ? configCache.owner_name : "主人";
+    return ownerName;
+  }
+  return (m && m.chat_type === "p2p") ? "私聊对象" : "群成员";
+}
+
+function displayChatName(m) {
+  if (m && m.chat_type === "p2p") {
+    if (m.route === "personal") {
+      const raw = String(m.chat_name || "").trim();
+      if (raw && !isRawIdText(raw)) return raw;
+      return displaySenderName(m);
+    }
+    return resolveBotDisplayName(m.bot_name, m.bot_id) || "私聊";
+  }
+  const raw = String((m && m.chat_name) || "").trim();
+  if (raw && !isRawIdText(raw)) return raw;
+  return "群聊";
+}
+
+const ROUTE_META = {
+  read:     { label: "读取排查", cls: "badge-blue" },
+  write:    { label: "写入修改", cls: "badge-amber" },
+  casual:   { label: "日常闲聊", cls: "badge-green" },
+  personal: { label: "个人托管", cls: "badge-teal" },
+  todo:     { label: "待跟进",   cls: "badge-purple" },
+  command:  { label: "控制指令", cls: "badge-gray" },
+  ignored:  { label: "已忽略",   cls: "badge-gray" },
 };
 
-function formatReactionLabel(raw) {
-  const r = String(raw || "").trim();
-  if (!r) return "";
-  const glyph = FEISHU_REACTION_GLYPHS[r.toUpperCase()] || "✨";
-  return `${glyph} ${r}`;
-}
+const STATUS_META = {
+  done:             { label: "已完成",    cls: "badge-green" },
+  running:          { label: "处理中",    cls: "badge-blue" },
+  pending_approval: { label: "待审批",    cls: "badge-amber" },
+  taken_over:       { label: "已转 Orca", cls: "badge-green" },
+  failed:           { label: "异常",      cls: "badge-rose" },
+  cancelled:        { label: "已停止",    cls: "badge-gray" },
+  closed:           { label: "已结束",    cls: "badge-gray" },
+};
 
-function memeSourceLabel(src) {
-  const s = String(src || "").trim().toLowerCase();
-  if (s === "local") return "本地表情库";
-  if (s === "memecub" || s === "klipy") return "在线表情库";
-  if (s === "ruseo") return "搜狗表情库";
-  if (s === "apihz") return "在线表情库";
-  return s || "表情包图库";
-}
-
-function routeBadge(route, status, backend = "", isApprovalDecision = false) {
-  if (route === "work") {
-    if (status === "waiting_orca") return '<span class="badge badge-amber">Orca 等待确认</span>';
-    if (status === "taken_over") return '<span class="badge badge-green">已转 Orca 接管</span>';
-    if (status === "running") return '<span class="badge badge-blue">执行中</span>';
-    if (status === "failed") return '<span class="badge badge-rose">执行失败</span>';
-    if (backend === "orca" || backend === "native") return '<span class="badge badge-green">原生执行</span>';
-    if (backend === "orca_rw" || backend === "seatbelt_write" || backend === "write") return '<span class="badge badge-amber">隔离修改</span>';
-    if (backend === "orca_ro" || backend === "seatbelt_ro" || backend === "read") return '<span class="badge badge-blue">只读排查</span>';
-    return '<span class="badge badge-blue">研发工作</span>';
+function routeBadge(route, status = "") {
+  const meta = ROUTE_META[route] || { label: route || "其他", cls: "badge-gray" };
+  let html = `<span class="badge ${meta.cls}">${esc(meta.label)}</span>`;
+  if (status && STATUS_META[status]) {
+    const sm = STATUS_META[status];
+    html += ` <span class="badge ${sm.cls}">${esc(sm.label)}</span>`;
   }
-  if (route === "a2a") {
-    if (status === "reacted") return '<span class="badge badge-green">已贴表情</span>';
-    return '<span class="badge badge-green">机器人协作</span>';
-  }
-  if (route === "casual") {
-    if (status === "running") return '<span class="badge badge-blue">处理中…</span>';
-    if (route === "todo") {
-    if (status === "clarify") return '<span class="badge badge-amber">待补充内容</span>';
-    return '<span class="badge badge-green">📌 待跟进</span>';
-  }
-  if (route === "personal_dm") {
-    return '<span class="badge badge-blue">个人私聊</span>';
-  }
-  if (route === "personal_at") {
-    return '<span class="badge badge-amber">群聊 @我</span>';
-  }
-  if (status === "reacted") return '<span class="badge badge-green">已贴表情</span>';
-    return '<span class="badge badge-green">闲聊</span>';
-  }
-  if (route === "approval") {
-    if (status === "approved") {
-      return isApprovalDecision
-        ? '<span class="badge badge-green">已审批同意</span>'
-        : '<span class="badge badge-blue">已批准 · 执行中</span>';
-    }
-    if (status === "executed") {
-      return isApprovalDecision
-        ? '<span class="badge badge-green">已审批同意 · 已执行</span>'
-        : '<span class="badge badge-green">已批准并执行</span>';
-    }
-    if (status === "waiting_orca") return '<span class="badge badge-amber">已批准 · 等 Orca 确认</span>';
-    if (status === "rejected") {
-      return isApprovalDecision
-        ? '<span class="badge badge-rose">已审批拒绝</span>'
-        : '<span class="badge badge-rose">已拒绝</span>';
-    }
-    if (status === "expired") return '<span class="badge badge-gray">审批已过期</span>';
-    if (status === "cancelled") return '<span class="badge badge-gray">审批已取消</span>';
-    if (status === "failed") return '<span class="badge badge-rose">审批执行失败</span>';
-    if (status === "clarify") return '<span class="badge badge-amber">待指明单号</span>';
-    if (status === "already_decided") return '<span class="badge badge-gray">重复审批已忽略</span>';
-    if (status === "high_risk_blocked" || status === "forbidden" || status === "wrong_chat") {
-      return '<span class="badge badge-rose">审批已拦截</span>';
-    }
-    return '<span class="badge badge-amber">待审批</span>';
-  }
-  if (route === "todo") {
-    if (status === "clarify") return '<span class="badge badge-amber">待补充内容</span>';
-    return '<span class="badge badge-green">📌 待跟进</span>';
-  }
-  if (route === "personal_dm") {
-    return '<span class="badge badge-blue">个人私聊</span>';
-  }
-  if (route === "personal_at") {
-    return '<span class="badge badge-amber">群聊 @我</span>';
-  }
-  if (status === "reacted") return '<span class="badge badge-green">已贴表情</span>';
-  if (status === "running") return '<span class="badge badge-blue">处理中…</span>';
-  return '<span class="badge badge-gray">静默/跳过</span>';
+  return html;
 }
 
 function switchTab(tab, push = true) {
@@ -3117,10 +3074,9 @@ async function loadStatus() {
 
   const be = st.backend || {};
   lastBackendHealth = be;
-  socialBotsCache = Array.isArray(be.orca_social_bots) ? be.orca_social_bots : [];
 
   const dsEl = document.getElementById("dot-sb"), tsEl = document.getElementById("txt-sb");
-  const engCnt = Number(be.installed_engine_count || (Array.isArray(be.installed_engines) ? be.installed_engines.length : (be.seatbelt_ready ? 1 : 0)));
+  const engCnt = Number(be.installed_engine_count || (Array.isArray(be.installed_engines) ? be.installed_engines.length : 0));
   if (dsEl && tsEl) {
     if (engCnt > 0) { dsEl.className = "dot dot-ok"; tsEl.textContent = `${engCnt} 个就绪`; }
     else { dsEl.className = "dot dot-err"; tsEl.textContent = "未安装"; }
@@ -3246,11 +3202,6 @@ function buildMessageImageUrl(chatId, messageId, imageKey) {
   return "/api/message-image?" + p.toString();
 }
 
-function buildMemeImageUrl(recordId) {
-  const p = new URLSearchParams({ record_id: String(recordId || ""), token: CSRF });
-  return "/api/meme-image?" + p.toString();
-}
-
 function onMediaImgError(imgEl, fallbackText) {
   const card = imgEl && imgEl.parentElement;
   if (!card) return;
@@ -3298,17 +3249,14 @@ async function loadMessages() {
   box.innerHTML = messagesCache.map(m => `
     <div class="msg-row ${m.record_id === selectedRecordId ? 'active' : ''}" onclick="selectMessage('${esc(m.record_id)}')">
       <div class="msg-top">
-        <span class="msg-who">${esc(m.sender_name || m.sender_open_id)} · <span style="font-weight:400;color:var(--ink-3)">${esc(m.chat_name)}</span></span>
+        <span class="msg-who">${esc(displayChatName(m))} · <span style="font-weight:400;color:var(--ink-3)">${esc(displaySenderName(m))}</span></span>
         <span class="msg-time">${fmtTime(m.created_at)}</span>
       </div>
       <div class="msg-excerpt">${esc(cleanMessagePreview(m.trigger_text))}</div>
       <div class="msg-tags">
         ${renderBotBadge(m.bot_name, m.bot_id)}
-        ${routeBadge(m.route, m.status, m.backend, !!m.is_approval_decision)}
+        ${routeBadge(m.route, m.status)}
         ${m.approval_id ? `<span class="badge badge-gray">${esc(m.approval_id)}</span>` : ""}
-        ${m.meme_source ? `<span class="badge badge-green">🖼 ${esc(memeSourceLabel(m.meme_source))}</span>` : ""}
-        ${m.reaction ? `<span class="badge badge-gray">${esc(formatReactionLabel(m.reaction))}</span>` : ""}
-        ${m.work_id ? `<span class="badge badge-gray">${esc(m.work_id)}</span>` : ""}
         ${m.duration_ms ? `<span style="font-size:11px;color:var(--ink-3);font-family:var(--font-mono)">${(m.duration_ms/1000).toFixed(1)}s</span>` : ""}
       </div>
     </div>
@@ -3328,9 +3276,10 @@ function selectMessage(id) {
 function renderDetail(m) {
   const box = document.getElementById("msg-detail");
   if (!m) return;
-  const actionBtn = m.work_id
+  const hasOrca = !!(configCache && configCache.orca_available);
+  const actionBtn = (m.work_id && hasOrca)
     ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(m.work_id)}')">在 Orca 中接管 ↗</button>`
-    : (m.session_id ? `<span class="badge badge-blue">${esc(m.backend || "orca")}：${esc(String(m.session_id).slice(0, 28))}</span>` : "");
+    : "";
   const imgKeys = extractImageKeys(m.trigger_text);
   const cleanedText = imgKeys.length ? stripImagePlaceholdersForDetail(m.trigger_text) : String(m.trigger_text || "").trim();
   const mediaHtml = imgKeys.length ? `
@@ -3350,54 +3299,26 @@ function renderDetail(m) {
     : mediaHtml;
 
   const hasTextReply = Boolean(String(m.reply_text || "").trim());
-  const hasMeme = Boolean(String(m.meme_source || "").trim());
-  const hasReaction = Boolean(String(m.reaction || "").trim());
-  const memeUrl = hasMeme ? buildMemeImageUrl(m.record_id) : "";
-  const memeSrcLabel = hasMeme ? memeSourceLabel(m.meme_source) : "";
-  const memeCaptionLabel = String(m.meme_title || m.meme_query || "表情包").trim();
-
   let replyInnerHtml = "";
-  if (!hasTextReply && !hasMeme && !hasReaction) {
-    replyInnerHtml = `<span style="color:var(--ink-3)">(未回复 / 静默)</span>`;
+  if (!hasTextReply) {
+    const fullNote = String(m.note || "").trim().replace(/^(已忽略|保持静默|规则跳过)\s*[·:：]\s*/, "");
+    replyInnerHtml = `<span style="color:var(--ink-3)">未回复${fullNote ? "：" + esc(fullNote) : ""}</span>`;
   } else {
-    const parts = [];
-    if (hasTextReply) {
-      parts.push(`<div>${esc(m.reply_text)}</div>`);
-    }
-    if (hasReaction) {
-      parts.push(`
-        <div class="reply-action-bar ${parts.length ? 'with-top' : ''}">
-          <span style="font-size:12px;color:var(--ink-3)">贴出飞书表情</span>
-          <span class="reaction-pill">${esc(formatReactionLabel(m.reaction))}</span>
-        </div>`);
-    }
-    if (hasMeme) {
-      parts.push(`
-        <div class="${parts.length ? 'reply-action-bar with-top' : ''}" style="display:block">
-          <div class="meme-meta-line">
-            <span class="badge badge-green">发出表情包 · ${esc(memeSrcLabel)}</span>
-            <span>检索词：<code>${esc(m.meme_query || "-")}</code></span>
-            ${m.meme_title ? `<span>图库配文：<b>${esc(m.meme_title)}</b></span>` : ""}
-          </div>
-          <div class="msg-media-grid">
-            <a class="msg-media-card" href="${esc(memeUrl)}" target="_blank" rel="noopener" data-caption="${esc(memeSrcLabel + ' · ' + memeCaptionLabel + (m.meme_query ? '（词：' + m.meme_query + '）' : ''))}" onclick="return openLightbox(event, this)">
-              <img loading="lazy" src="${esc(memeUrl)}" alt="meme" onerror="onMediaImgError(this, '表情包原图缓存已清理')">
-              <div class="msg-media-cap" title="${esc(memeCaptionLabel)}">${esc(memeSrcLabel)} · ${esc(memeCaptionLabel)}</div>
-            </a>
-          </div>
-        </div>`);
-    }
-    replyInnerHtml = parts.join("");
+    replyInnerHtml = `<div>${esc(m.reply_text)}</div>`;
   }
 
+  const metaParts = [fmtTime(m.created_at), m.model_label, m.approval_id].filter(Boolean);
   box.innerHTML = `
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--border-soft)">
         <div>
-          <div style="font-weight:700;font-size:15px">${esc(m.sender_name)} 在 ${esc(m.chat_name)}</div>
-          <div style="font-size:12px;color:var(--ink-3);margin-top:3px;font-family:var(--font-mono)">${fmtTime(m.created_at)} · ${esc(m.model_label || '-')}${m.approval_id ? ' · ' + esc(m.approval_id) : ''}${m.work_id ? ' · ' + esc(m.work_id) : ''}</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-weight:700;font-size:15px">${esc(displayChatName(m))} <span style="font-weight:400;color:var(--ink-3)">· ${esc(displaySenderName(m))}</span></span>
+            ${m.work_id ? `<span class="badge badge-gray" style="font-family:var(--font-mono)">${esc(m.work_id)}</span>` : ""}
+          </div>
+          <div style="font-size:12px;color:var(--ink-3);margin-top:3px;font-family:var(--font-mono)">${esc(metaParts.join(" · "))}</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${renderBotBadge(m.bot_name, m.bot_id)} ${routeBadge(m.route, m.status, m.backend, !!m.is_approval_decision)} ${actionBtn}</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${renderBotBadge(m.bot_name, m.bot_id)} ${routeBadge(m.route, m.status)} ${actionBtn}</div>
       </div>
       <div class="section-kicker">收到消息</div>
       <div class="text-box">${triggerBodyHtml}</div>
@@ -3425,29 +3346,13 @@ function stripMarkdownPreview(text, maxLen = 160) {
 }
 
 function workStatusBadge(st) {
-  if (st === "completed") return '<span class="badge badge-green">已完成</span>';
-  if (st === "taken_over") return '<span class="badge badge-green">已转 Orca 接管</span>';
-  if (st === "running") return '<span class="badge badge-blue">执行中</span>';
-  if (st === "recovering") return '<span class="badge badge-blue">恢复重连中</span>';
-  if (st === "cancelled") return '<span class="badge badge-gray">已停止</span>';
-  if (st === "cancel_unconfirmed") return '<span class="badge badge-amber">停止未确认</span>';
-  if (st === "waiting_orca") return '<span class="badge badge-amber">等待 Orca 确认</span>';
-  if (st === "failed") return '<span class="badge badge-rose">执行失败</span>';
-  if (st === "interrupted") return '<span class="badge badge-gray">已中断</span>';
+  const sm = STATUS_META[st];
+  if (sm) return `<span class="badge ${sm.cls}">${esc(sm.label)}</span>`;
   return `<span class="badge badge-gray">${esc(st || "未知")}</span>`;
 }
 
-function backendBadge(be) {
-  if (be === "orca" || be === "native") return '<span class="badge badge-green">原生执行</span>';
-  if (be === "orca_social" || be === "casual") return '<span class="badge badge-green">日常闲聊</span>';
-  if (be === "orca_rw" || be === "seatbelt_write" || be === "write") return '<span class="badge badge-amber">隔离修改</span>';
-  if (be === "orca_ro" || be === "seatbelt_ro" || be === "read") return '<span class="badge badge-blue">只读排查</span>';
-  if (!be) return "";
-  return `<span class="badge badge-gray">${esc(be)}</span>`;
-}
-
 function scopeLabel(scope) {
-  if (scope === "owner_only") return "仅本人私聊";
+  if (scope === "owner_only") return "私人域";
   if (scope === "work_internal") return "工作域";
   return scope || "-";
 }
@@ -3459,7 +3364,6 @@ function approvalStatusBadge(st) {
   if (st === "rejected") return '<span class="badge badge-rose">已拒绝</span>';
   if (st === "expired") return '<span class="badge badge-gray">已过期</span>';
   if (st === "cancelled") return '<span class="badge badge-gray">已取消</span>';
-  if (st === "cancel_unconfirmed") return '<span class="badge badge-amber">停止未确认</span>';
   return `<span class="badge badge-gray">${esc(st || "-")}</span>`;
 }
 
@@ -3792,13 +3696,10 @@ async function loadTodos() {
         </div>
         ${editFormHtml}
         ${(!isEditing && t.note) ? `<div class="item-summary" style="color:var(--ink)">备注：${esc(t.note)}</div>` : ""}
-        ${(!isEditing && !t.note && t.quote_preview) ? `<div class="item-summary">引用：${esc(t.quote_preview)}</div>` : ""}
-        ${t.launch_error ? `<div class="item-summary" style="color:var(--rose-ink)">启动异常：${esc(t.launch_error)}</div>` : ""}
         ${mediaHtml}
         ${ctxHtml}
         <div class="item-meta" style="margin-top:4px">
           <span>来源：${esc(t.source_chat_name || "手动添加")}</span>
-          ${t.orca_target_label ? `<span class="sep">·</span><span>${esc(t.orca_target_label)}</span>` : ""}
           <span class="sep">·</span>
           <span style="font-family:var(--font-mono)">${fmtTime(t.updated_at || t.created_at)}</span>
         </div>
@@ -4220,18 +4121,16 @@ async function loadWorks() {
       <div class="item-main">
         <div class="item-head">
           ${renderBotBadge(w.bot_name, w.bot_id)}
+          ${routeBadge(w.access === "write" ? "write" : "read")}
           ${workStatusBadge(w.status)}
-          ${backendBadge(w.backend)}
           <code>${esc(w.work_id)}</code>
           <span class="item-title">${esc(w.title)}</span>
         </div>
         ${summary ? `<div class="item-summary">${esc(summary)}</div>` : ""}
         <div class="item-meta">
-          <span class="item-chip">${esc(w.workspace || "work")}</span>
           <span>${esc(w.source_chat_name || w.source_chat_id)}</span>
           <span class="sep">·</span>
           <span>${esc(scopeLabel(w.visibility_scope))}</span>
-          ${w.forked_from_work_id ? `<span class="sep">·</span><span>源自 ${esc(w.forked_from_work_id)}</span>` : ""}
           <span class="sep">·</span>
           <span style="font-family:var(--font-mono)">${fmtTime(w.updated_at)}</span>
         </div>
@@ -5751,11 +5650,10 @@ function fmtCronCountdown(ts) {
 
 function cronStatusBadge(st) {
   if (st === "running") return '<span class="badge badge-blue">运行中…</span>';
-  if (st === "ok" || st === "succeeded") return '<span class="badge badge-green">成功</span>';
+  if (st === "ok") return '<span class="badge badge-green">成功</span>';
   if (st === "partial_error") return '<span class="badge badge-amber">部分投递失败</span>';
   if (st === "cancelled") return '<span class="badge badge-gray">已取消</span>';
-  if (st === "interrupted") return '<span class="badge badge-amber">服务重启中断</span>';
-  if (st === "error" || st === "failed") return '<span class="badge badge-rose">失败</span>';
+  if (st === "error") return '<span class="badge badge-rose">失败</span>';
   return '<span class="badge badge-gray">未运行</span>';
 }
 
@@ -6558,12 +6456,11 @@ function switchPersonalSubTab(sub) {
 }
 
 function personalDraftStatusBadge(st) {
-  if (st === "pending") return '<span class="badge badge-blue">待确认发送</span>';
-  if (st === "approval_needed") return '<span class="badge badge-amber">涉及写操作 · 需确认</span>';
-  if (st === "sent") return '<span class="badge badge-green">已以我身份发送</span>';
-  if (st === "auto_replied") return '<span class="badge badge-green">已自动回复</span>';
-  if (st === "todo_added") return '<span class="badge badge-green">📌 已入待跟进</span>';
-  if (st === "superseded") return '<span class="badge badge-gray">已被新草稿替代</span>';
+  if (st === "pending") return '<span class="badge badge-amber">待确认发送</span>';
+  if (st === "sending") return '<span class="badge badge-blue">发送中…</span>';
+  if (st === "processing") return '<span class="badge badge-blue">处理中…</span>';
+  if (st === "sent") return '<span class="badge badge-green">已发送</span>';
+  if (st === "todo") return '<span class="badge badge-purple">已入待跟进</span>';
   if (st === "ignored") return '<span class="badge badge-gray">已忽略</span>';
   if (st === "failed") return '<span class="badge badge-rose">发送失败</span>';
   return `<span class="badge badge-gray">${esc(st || "-")}</span>`;
@@ -7419,19 +7316,7 @@ function fmtRelativePast(ts) {
 }
 
 function routeDisplayLabel(r) {
-  const map = {
-    work: "工作排查/修改",
-    work_read: "只读排查",
-    work_write: "写入修改",
-    casual: "日常闲聊",
-    todo: "待办记录",
-    approval: "审批拦截",
-    a2a: "机器人协作 (A2A)",
-    ignored: "静默忽略",
-    personal_dm: "个人私聊托管",
-    personal_at: "个人群 @我 托管",
-  };
-  return map[r] || r || "其他";
+  return (ROUTE_META[r] && ROUTE_META[r].label) || r || "其他";
 }
 
 function setMonitorWindow(win) {
@@ -7556,8 +7441,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.1")
-    : `已暂停 · ${svc.version || "v0.2.1"}`;
+    ? (svc.version || "v0.2.3")
+    : `已暂停 · ${svc.version || "v0.2.3"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");
@@ -7786,8 +7671,8 @@ function renderMonitorOverview(ov) {
     } else {
       cWrap.innerHTML = `<div class="mon-chats-grid">${chats.map(c => `
         <div class="mon-mini-stat" title="${esc(c.chat_name)}">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-            <span class="mon-mini-lbl" style="color:var(--ink);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.chat_name)}</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0">
+            <span class="mon-mini-lbl" style="color:var(--ink);font-weight:600;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.chat_name)}</span>
             ${platformBadgeHTML(c.platform)}
           </div>
           <span class="mon-mini-val">${c.total} <span style="font-size:11.5px;font-weight:500;color:var(--ink-3)">条</span></span>

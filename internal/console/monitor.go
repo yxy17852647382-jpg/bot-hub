@@ -207,7 +207,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		topChats = append(topChats, map[string]any{
 			"chat_id":         c.ChatID,
-			"chat_name":       c.ChatName,
+			"chat_name":       s.friendlyChatName(c.BotID, c.ChatID, c.ChatName, c.ChatType),
 			"chat_type":       c.ChatType,
 			"bot_id":          c.BotID,
 			"bot_name":        bname,
@@ -308,7 +308,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.1"
+		ver = "v0.2.3"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)

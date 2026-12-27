@@ -120,7 +120,7 @@ func (s *Store) initSchema() error {
 			title TEXT NOT NULL,
 			workspace TEXT NOT NULL DEFAULT 'work',
 			project_path TEXT NOT NULL DEFAULT '',
-			backend TEXT NOT NULL DEFAULT 'direct_ro',
+			backend TEXT NOT NULL DEFAULT 'local',
 			access TEXT NOT NULL DEFAULT 'read',
 			session_id TEXT NOT NULL DEFAULT '',
 			engine TEXT NOT NULL DEFAULT 'codex',
@@ -458,6 +458,19 @@ func (s *Store) CountMessages(botID string) int {
 	return cnt
 }
 
+// UpdateMessageStatusByApprovalID updates the audit message status linked to an approval/draft ID.
+func (s *Store) UpdateMessageStatusByApprovalID(approvalID, status string) {
+	if strings.TrimSpace(approvalID) == "" || strings.TrimSpace(status) == "" {
+		return
+	}
+	res, err := s.db.Exec(`UPDATE messages SET status = ? WHERE approval_id = ? AND status = 'pending_approval'`, status, approvalID)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			s.Publish("message_updated", map[string]any{"approval_id": approvalID, "status": status})
+		}
+	}
+}
+
 // --- Deduplication & Chat Memory ---
 
 func (s *Store) MarkBatchProcessed(botID, batchID, chatID string) bool {
@@ -559,11 +572,7 @@ func (s *Store) CreateWorkItem(w WorkItem) (WorkItem, error) {
 		w.Workspace = "work"
 	}
 	if w.Backend == "" {
-		if w.Access == "write" {
-			w.Backend = "direct_rw"
-		} else {
-			w.Backend = "direct_ro"
-		}
+		w.Backend = "local"
 	}
 	if w.Status == "" {
 		w.Status = "running"
@@ -729,12 +738,6 @@ func (s *Store) UpdateWorkItem(workID string, p WorkItemPatch) (*WorkItem, error
 	if p.Access != nil {
 		sets = append(sets, "access = ?")
 		args = append(args, *p.Access)
-		backend := "direct_ro"
-		if *p.Access == "write" {
-			backend = "direct_rw"
-		}
-		sets = append(sets, "backend = ?")
-		args = append(args, backend)
 	}
 	if p.Summary != nil {
 		if takeoverActive || p.ForceReleaseTakeover {
@@ -757,11 +760,12 @@ func (s *Store) UpdateWorkItem(workID string, p WorkItemPatch) (*WorkItem, error
 		args = append(args, *p.SentMessageID)
 	}
 	if p.ForceReleaseTakeover {
-		sets = append(sets, "taken_over = 0")
+		sets = append(sets, "taken_over = 0", "backend = 'local'")
 	} else if p.TakenOver != nil {
 		v := 0
 		if *p.TakenOver {
 			v = 1
+			sets = append(sets, "backend = 'orca'")
 		}
 		sets = append(sets, "taken_over = CASE WHEN taken_over = 1 THEN 1 ELSE ? END")
 		args = append(args, v)

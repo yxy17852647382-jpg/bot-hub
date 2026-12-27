@@ -168,8 +168,8 @@ func (r *Router) executeWorkTurn(
 	}
 
 	replyText := strings.TrimSpace(res.ReplyText)
-	status := "completed"
-	msgStatus := "replied"
+	status := "done"
+	msgStatus := "done"
 	if turnCtx.Err() == context.Canceled {
 		status = "cancelled"
 		msgStatus = "cancelled"
@@ -178,15 +178,15 @@ func (r *Router) executeWorkTurn(
 		}
 	} else if !res.OK {
 		status = "failed"
-		msgStatus = "error"
+		msgStatus = "failed"
 		if replyText == "" {
 			replyText = "执行遇到异常：" + res.ErrorText
 		}
 	}
 
 	sentMID, sendErr := r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
-	if sendErr != nil && msgStatus == "replied" {
-		msgStatus = "send_failed"
+	if sendErr != nil && msgStatus == "done" {
+		msgStatus = "failed"
 	}
 
 	// Only advance conversation history, handoff_return_note, and engine sync seq when turn succeeded
@@ -247,18 +247,16 @@ func (r *Router) executeWorkTurn(
 		SentMessageID: &sentMID,
 		RawContext:    rc,
 	})
-	backend := item.Backend
+	backend := "local"
 	if updatedItem != nil && updatedItem.Backend != "" {
 		backend = updatedItem.Backend
+	} else if item.Backend != "" {
+		backend = item.Backend
 	}
 	if approvalID != "" {
 		_ = r.store.UpdateApprovalResult(approvalID, item.WorkID, sum)
 	}
 
-	routeKey := "work_read"
-	if access == "write" {
-		routeKey = "work_write"
-	}
 	workModelLabel := formatModelLabel(eng, mdl, eff, fast)
 	execExtra := ""
 	if !res.OK && strings.TrimSpace(res.ErrorText) != "" {
@@ -266,7 +264,7 @@ func (r *Router) executeWorkTurn(
 	} else if sendErr != nil {
 		execExtra = "消息回发失败：" + sendErr.Error()
 	}
-	execNote := formatExecutionNote(routeKey, workModelLabel, routeNote, execExtra)
+	execNote := formatExecutionNote(access, workModelLabel, routeNote, execExtra)
 
 	_ = r.store.SaveMessage(store.MessageRecord{
 		BotID:            bot.BotID,
@@ -278,7 +276,7 @@ func (r *Router) executeWorkTurn(
 		IsOwner:          isOwner,
 		TriggerMessageID: msg.MessageID,
 		TriggerText:      cleanText,
-		Route:            "work",
+		Route:            access,
 		Status:           msgStatus,
 		ReplyText:        replyText,
 		Note:             execNote,
@@ -465,7 +463,7 @@ func (r *Router) ReleaseTakeover(ctx context.Context, workID string) (map[string
 	delete(rc, "takeover_orca_session_id")
 	delete(rc, "taken_over_at")
 
-	st := "completed"
+	st := "done"
 	sum := "已由主人交回继续托管"
 	if pulled != "" {
 		sum = "已自动同步 Orca 讨论结论并交回继续托管"

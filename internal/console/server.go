@@ -113,7 +113,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.1"
+	return "v0.2.3"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -296,6 +296,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleDecideApproval(w, r)
 	case path == "/api/works" && r.Method == http.MethodGet:
 		items, _ := s.store.ListWorkItems(r.URL.Query().Get("bot_id"), 80)
+		for i := range items {
+			ct := ""
+			if items[i].VisibilityScope == "owner_only" {
+				ct = "p2p"
+			}
+			items[i].SourceChatName = s.friendlyChatName(items[i].BotID, items[i].SourceChatID, items[i].SourceChatName, ct)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	case path == "/api/works/model" && r.Method == http.MethodPost:
 		s.handleWorkModel(w, r)
@@ -549,9 +556,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, authed boo
 		},
 		"backend": map[string]any{
 			"reachable":              true,
-			"seatbelt_ready":         len(s.detectInstalledEngines()) > 0,
-			"gatekeeper_ready":       len(s.detectInstalledEngines()) > 0,
-			"agy_gatekeeper_ready":   len(s.detectInstalledEngines()) > 0,
 			"installed_engines":      s.detectInstalledEngines(),
 			"installed_engine_count": len(s.detectInstalledEngines()),
 			"orca_available":         s.router.OrcaAvailable(),
@@ -569,7 +573,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, authed boo
 		resp["total_messages"] = s.store.CountMessages("")
 		resp["enabled_crons"] = s.store.CountEnabledCrons("")
 		resp["pending_personal_drafts"] = s.store.CountPendingPersonalDrafts()
-		resp["personal_custody_enabled"] = s.hasBoundBot() && s.custody.AccountStatus().LoggedIn && s.store.GetPersonalConfig().Enabled
+		feishuPCActive := s.hasBoundBot() && s.custody.AccountStatus().LoggedIn && s.store.GetPersonalConfig().Enabled
+		dingtalkPCActive := s.store.GetPersonalConfigFor("dingtalk").Enabled
+		resp["personal_custody_enabled"] = feishuPCActive || dingtalkPCActive
 		if upd := s.getCachedUpdate(); upd != nil {
 			resp["update"] = upd
 		}
@@ -612,10 +618,95 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func isRawIDString(s string) bool {
+	s = strings.TrimSpace(s)
+	return strings.HasPrefix(s, "ou_") || strings.HasPrefix(s, "oc_") || strings.HasPrefix(s, "on_")
+}
+
+func (s *Server) friendlyOwnerName(botID string) string {
+	if b, ok := s.cfg.BotByID(botID); ok {
+		if n := strings.TrimSpace(b.OwnerName); n != "" && !strings.EqualFold(n, "Owner") && !isRawIDString(n) {
+			return n
+		}
+	}
+	if n := strings.TrimSpace(s.cfg.Owner.Name); n != "" && !strings.EqualFold(n, "Owner") && !isRawIDString(n) {
+		return n
+	}
+	return "主人"
+}
+
+func (s *Server) friendlyBotName(botID string) string {
+	if b, ok := s.cfg.BotByID(botID); ok {
+		if n := strings.TrimSpace(b.Name); n != "" {
+			return n
+		}
+	}
+	pb := s.cfg.PrimaryBot()
+	if n := strings.TrimSpace(pb.Name); n != "" {
+		return n
+	}
+	if strings.TrimSpace(botID) != "" {
+		return strings.TrimSpace(botID)
+	}
+	return "机器人"
+}
+
+func (s *Server) friendlyChatName(botID, chatID, chatName, chatType string) string {
+	chatName = strings.TrimSpace(chatName)
+	if chatType == "p2p" {
+		if chatName == "" || isRawIDString(chatName) || strings.HasPrefix(chatName, "私聊") || chatName == "个人私聊" {
+			return s.friendlyBotName(botID)
+		}
+		return chatName
+	}
+	if chatName != "" && !isRawIDString(chatName) {
+		return chatName
+	}
+	if b, ok := s.cfg.BotByID(botID); ok {
+		for _, g := range b.Groups {
+			if g.ChatID == chatID && strings.TrimSpace(g.Name) != "" && !isRawIDString(g.Name) {
+				return strings.TrimSpace(g.Name)
+			}
+		}
+	}
+	for _, b := range s.cfg.Bots {
+		for _, g := range b.Groups {
+			if g.ChatID == chatID && strings.TrimSpace(g.Name) != "" && !isRawIDString(g.Name) {
+				return strings.TrimSpace(g.Name)
+			}
+		}
+	}
+	if strings.HasPrefix(chatName, "ou_") {
+		return s.friendlyBotName(botID)
+	}
+	return chatName
+}
+
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListMessages(r.URL.Query().Get("bot_id"), 200)
 	if err != nil || items == nil {
 		items = []store.MessageRecord{}
+	}
+	for i := range items {
+		m := &items[i]
+		if (m.SenderName == "" || isRawIDString(m.SenderName)) && m.IsOwner {
+			m.SenderName = s.friendlyOwnerName(m.BotID)
+		}
+		if m.ChatType == "p2p" {
+			if m.Route == "personal" {
+				if m.ChatName == "" || isRawIDString(m.ChatName) {
+					if m.SenderName != "" && !isRawIDString(m.SenderName) {
+						m.ChatName = m.SenderName
+					} else {
+						m.ChatName = "私聊"
+					}
+				}
+			} else {
+				m.ChatName = s.friendlyBotName(m.BotID)
+			}
+		} else {
+			m.ChatName = s.friendlyChatName(m.BotID, m.ChatID, m.ChatName, m.ChatType)
+		}
 	}
 	route := strings.TrimSpace(r.URL.Query().Get("route"))
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
@@ -626,7 +717,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if q != "" {
-				hay := strings.ToLower(m.SenderName + " " + m.ChatName + " " + m.TriggerText + " " + m.ReplyText + " " + m.WorkID + " " + m.ApprovalID)
+				hay := strings.ToLower(m.SenderName + " " + m.ChatName + " " + m.TriggerText + " " + m.ReplyText + " " + m.WorkID + " " + m.ApprovalID + " " + m.Note)
 				if !strings.Contains(hay, q) {
 					continue
 				}

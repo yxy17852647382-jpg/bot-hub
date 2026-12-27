@@ -8,7 +8,6 @@ import (
 )
 
 // MonitorStats holds real-time SQLite aggregations for the BotHub monitoring dashboard.
-// @author xiuyu.yi
 type MonitorStats struct {
 	Window          string              `json:"window"`
 	TotalMessages   int                 `json:"total_messages"`
@@ -143,8 +142,8 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 	var avgDur sql.NullFloat64
 	_ = s.db.QueryRow(`SELECT
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN status IN ('replied', 'auto_replied', 'drafted', 'sent') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status IN ('error', 'failed', 'send_failed') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN route != 'ignored' AND status IN ('done', 'pending_approval', 'taken_over') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
 		FROM messages WHERE created_at >= ?`, since).
 		Scan(&out.TotalMessages, &out.SuccessMessages, &out.ErrorMessages, &avgDur)
@@ -155,8 +154,8 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 	// 2. Per-bot message metrics within window (including ignored count and peak duration)
 	if rows, err := s.db.Query(`SELECT bot_id,
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN route = 'ignored' OR status = 'ignored' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status IN ('error', 'failed') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN route = 'ignored' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0),
 		COALESCE(MAX(duration_ms), 0),
 		MAX(created_at)
@@ -182,7 +181,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 	// 3. Per-route metrics within window
 	if rows, err := s.db.Query(`SELECT route,
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN status IN ('error', 'failed') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
 		FROM messages WHERE created_at >= ? GROUP BY route ORDER BY COUNT(*) DESC`, since); err == nil {
 		defer rows.Close()
@@ -235,7 +234,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 			var ml, st string
 			var dur int64
 			if rows.Scan(&ml, &st, &dur) == nil {
-				recordModel(ml, st == "error" || st == "failed", dur)
+				recordModel(ml, st == "failed", dur)
 			}
 		}
 	}
@@ -251,7 +250,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 				} else if eng != "" {
 					label = eng
 				}
-				recordModel(label, st == "error" || st == "failed" || st == "partial_error", dur)
+				recordModel(label, st == "error" || st == "partial_error", dur)
 			}
 		}
 	}
@@ -284,8 +283,8 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		MAX(chat_type),
 		bot_id,
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN route = 'ignored' OR status IN ('ignored', 'silent') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status IN ('replied', 'auto_replied', 'drafted', 'sent') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN route = 'ignored' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN route != 'ignored' AND status IN ('done', 'pending_approval', 'taken_over') THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
 		FROM messages WHERE created_at >= ? AND chat_id != ''
 		GROUP BY bot_id, chat_id ORDER BY COUNT(*) DESC LIMIT 5`, since); err == nil {
@@ -307,7 +306,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		f.Total += cnt
 		switch st {
 		case "sent":
-			if mode == "auto" || mode == "auto_reply" {
+			if mode == "auto_reply" {
 				f.AutoSent += cnt
 			} else {
 				f.ManualSent += cnt
@@ -371,7 +370,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 				}
 				if b, ok := bucketMap[k]; ok {
 					b.Total++
-					if st == "error" || st == "failed" || st == "send_failed" {
+					if st == "failed" {
 						b.Errors++
 					}
 				}
@@ -385,8 +384,8 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 	// 8. Cron 24h ok / failed counts (overall + per-bot)
 	since24h := float64(now.Add(-24 * time.Hour).Unix())
 	if rows, err := s.db.Query(`SELECT bot_id,
-		COALESCE(SUM(CASE WHEN status IN ('ok', 'succeeded') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status IN ('error', 'failed', 'partial_error', 'interrupted') THEN 1 ELSE 0 END), 0)
+		COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN ('error', 'partial_error') THEN 1 ELSE 0 END), 0)
 		FROM scheduled_job_runs WHERE started_at >= ? GROUP BY bot_id`, since24h); err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -402,7 +401,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 
 	// 9. Recent alerts within selected window (failed messages + failed cron runs)
 	if rows, err := s.db.Query(`SELECT record_id, bot_id, chat_name, trigger_text, reply_text, note, created_at
-		FROM messages WHERE created_at >= ? AND status IN ('error', 'failed') ORDER BY created_at DESC LIMIT 10`, since); err == nil {
+		FROM messages WHERE created_at >= ? AND status = 'failed' ORDER BY created_at DESC LIMIT 10`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var rid, bid, cname, trig, rep, note string
@@ -435,7 +434,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 	}
 
 	if rows, err := s.db.Query(`SELECT run_id, job_name, bot_id, status, error_text, delivery_summary, started_at
-		FROM scheduled_job_runs WHERE started_at >= ? AND status IN ('error', 'failed', 'partial_error', 'interrupted') ORDER BY started_at DESC LIMIT 10`, since); err == nil {
+		FROM scheduled_job_runs WHERE started_at >= ? AND status IN ('error', 'partial_error') ORDER BY started_at DESC LIMIT 10`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var runID, jname, bid, st, errTxt, deliv string

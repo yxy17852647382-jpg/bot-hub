@@ -21,7 +21,6 @@ type bufferedHistoryItem struct {
 
 // groupContextBuffer 按群聊/话题分桶缓存未 @ 机器人的前置消息，
 // 在机器人被触发时一次性注入 Prompt 并按单调序号精确消费，避免误删并发新消息或无限增长。
-// @author xiuyu.yi
 type groupContextBuffer struct {
 	mu      sync.Mutex
 	buckets map[string][]bufferedHistoryItem
