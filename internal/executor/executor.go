@@ -13,10 +13,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
-	"github.com/agent-bridge/bot-hub/internal/sandbox"
 )
 
 type RunRequest struct {
@@ -29,7 +29,6 @@ type RunRequest struct {
 	IsOwner       bool
 	WorkDir       string
 	WorkRoot      string
-	WorktreeKey   string
 	Prompt        string
 	Images        []string // local image paths passed to multimodal CLIs (e.g. codex --image)
 	NativeSession string   // optional native CLI session/thread ID for resume
@@ -81,7 +80,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 	workDir := e.resolveRunDir(req)
 	_ = os.MkdirAll(workDir, 0o700)
 
-	cliArgs := buildCLIArgs(eng, req)
+	cliArgs, useStdinPrompt := buildCLIArgs(eng, req, workDir)
 	var cmd *exec.Cmd
 	if !req.IsOwner && runtime.GOOS == "darwin" && len(e.cfg.Policy.PrivacyDenyPaths) > 0 {
 		if seBin, err := exec.LookPath("sandbox-exec"); err == nil && seBin != "" {
@@ -95,16 +94,34 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 	}
 	cmd.Dir = workDir
 	cmd.Env = buildProxyEnv(e.cfg)
+	if useStdinPrompt {
+		cmd.Stdin = strings.NewReader(req.Prompt)
+	} else {
+		// Keep stdin disconnected so headless CLIs like `agy --print` never block waiting for stdin EOF.
+		cmd.Stdin = nil
+	}
+	// Run in its own process group so timeout/cancel cleanly terminates child processes without orphans.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 3 * time.Second
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if err != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	res.DurationMs = time.Since(t0).Milliseconds()
 
 	rawOut := strings.TrimSpace(stdout.String())
 	rawErr := strings.TrimSpace(stderr.String())
-	reply, nativeSID := parseEngineOutput(eng, rawOut)
+	reply, nativeSID, parsedErr := parseEngineOutput(eng, rawOut)
 	if nativeSID == "" {
 		nativeSID = req.NativeSession
 	}
@@ -114,21 +131,34 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 	}
 
 	if err != nil {
-		if runCtx.Err() == context.DeadlineExceeded {
+		if ctx.Err() == context.Canceled {
+			res.ErrorText = "任务已手动取消"
+		} else if runCtx.Err() == context.DeadlineExceeded {
 			res.ErrorText = fmt.Sprintf("执行超时（超过 %ds）", int(req.Timeout.Seconds()))
-		} else if reply != "" {
-			res.ReplyText = reply
-			res.OK = true
+			if partial := RedactSecrets(strings.TrimSpace(reply), e.cfg); partial != "" {
+				res.ReplyText = partial + fmt.Sprintf("\n\n[执行超时（超过 %ds），以上为已输出内容]", int(req.Timeout.Seconds()))
+			}
 		} else {
-			errMsg := rawErr
+			errMsg := parsedErr
+			if errMsg == "" {
+				errMsg = rawErr
+			}
 			if errMsg == "" {
 				errMsg = rawOut
 			}
-			if len(errMsg) > 500 {
-				errMsg = errMsg[:500]
+			if len(errMsg) > 600 {
+				errMsg = errMsg[:600]
 			}
 			res.ErrorText = fmt.Sprintf("%s 执行失败: %v (%s)", eng, err, errMsg)
 		}
+		return res
+	}
+
+	if parsedErr != "" && strings.TrimSpace(reply) == "" {
+		if len(parsedErr) > 600 {
+			parsedErr = parsedErr[:600]
+		}
+		res.ErrorText = fmt.Sprintf("%s 返回错误: %s", eng, parsedErr)
 		return res
 	}
 
@@ -140,23 +170,46 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 	return res
 }
 
-func (e *DirectExecutor) resolveRunDir(req RunRequest) string {
-	bot, _ := e.cfg.BotByID(req.BotID)
-	if req.Access == "write" && req.WorktreeKey != "" {
-		return filepath.Join(e.cfg.BotWorktreesDir(bot.BotID), sandbox.SanitizeKey(req.WorktreeKey))
+// IsStaleSessionError reports whether an execution error indicates a missing/expired native CLI session
+// that should be retried once with a fresh session.
+func IsStaleSessionError(errText string) bool {
+	low := strings.ToLower(strings.TrimSpace(errText))
+	if low == "" {
+		return false
 	}
-	if req.Access == "read" {
+	for _, needle := range []string{
+		"thread/resume failed",
+		"conversation not found",
+		"no conversation found",
+		"session not found",
+		"unknown conversation",
+		"invalid session",
+		"cannot resume",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *DirectExecutor) resolveRunDir(req RunRequest) string {
+	bot, ok := e.cfg.BotByID(req.BotID)
+	if req.Access == "read" || req.Access == "write" {
 		if req.WorkRoot != "" {
 			return req.WorkRoot
 		}
-		if bot.WorkspaceRoot != "" {
+		if ok && bot.WorkspaceRoot != "" {
 			return bot.WorkspaceRoot
 		}
 	}
 	if req.WorkDir != "" {
 		return req.WorkDir
 	}
-	return bot.ConsultProject
+	if ok && bot.ConsultProject != "" {
+		return bot.ConsultProject
+	}
+	return e.cfg.Service.DefaultWorkspace
 }
 
 func (e *DirectExecutor) resolveBinary(eng string) string {
@@ -179,56 +232,89 @@ func (e *DirectExecutor) resolveBinary(eng string) string {
 	}
 }
 
-func buildCLIArgs(eng string, req RunRequest) []string {
+func buildCLIArgs(eng string, req RunRequest, workDir string) (args []string, useStdinPrompt bool) {
 	switch eng {
 	case config.EngineAntigravity:
-		mode := "plan"
-		if req.Access == "write" {
-			mode = "agent"
+		// Aligned with cc-connect (agent/antigravity/session.go):
+		// - Reuse shared CLI server (no --no-server)
+		// - Use official --dangerously-skip-permissions (never --mode plan which forces /plan approval)
+		// - Scope read/casual tool permissions via --settings; resume via --conversation; pass -p <prompt> last
+		args = []string{
+			"--dangerously-skip-permissions",
+			"--output-format=json",
 		}
-		args := []string{
-			"--no-server",
-			"--mode", mode,
-			"--settings", `{"toolPermission":"always-proceed"}`,
-			"--output-format", "json",
+		switch req.Access {
+		case "write":
+			// Full tool execution in workspace root
+		case "casual":
+			args = append(args,
+				"--disable-slash-commands",
+				"--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}`,
+			)
+		default: // "read"
+			args = append(args,
+				"--settings", `{"permissions":{"deny":["write_file(*)"]}}`,
+			)
 		}
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
 		}
-		if req.NativeSession != "" {
-			args = append(args, "--resume", req.NativeSession)
+		if req.Effort != "" {
+			args = append(args, "--effort", req.Effort)
 		}
-		args = append(args, "--print", req.Prompt)
-		return args
+		if req.NativeSession != "" {
+			args = append(args, "--conversation", req.NativeSession)
+		}
+		args = append(args, "-p", req.Prompt)
+		return args, false
 
 	case config.EngineClaude:
-		perm := "plan"
-		if req.Access == "write" {
-			perm = "acceptEdits"
+		// Aligned with cc-connect: never pass --permission-mode plan for headless execution.
+		// Use bypassPermissions (falling back to acceptEdits when running as root) plus --disallowedTools for read/casual.
+		headlessPerm := "bypassPermissions"
+		if os.Geteuid() == 0 {
+			headlessPerm = "acceptEdits"
 		}
-		args := []string{
-			"-p", req.Prompt,
-			"--output-format", "json",
-			"--permission-mode", perm,
+		args = []string{"--output-format", "json"}
+		switch req.Access {
+		case "write":
+			args = append(args, "--permission-mode", headlessPerm)
+		case "casual":
+			args = append(args, "--permission-mode", "dontAsk", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch")
+		default: // "read"
+			args = append(args, "--permission-mode", headlessPerm, "--disallowedTools", "Edit,Write,NotebookEdit")
 		}
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
 		}
+		if req.Effort != "" {
+			args = append(args, "--effort", req.Effort)
+		}
 		if req.NativeSession != "" {
 			args = append(args, "--resume", req.NativeSession)
 		}
-		return args
+		args = append(args, "-p", req.Prompt)
+		return args, false
 
-	default: // codex native sandbox mode (read-only vs workspace-write)
+	default: // codex (aligned with cc-connect buildExecArgs)
 		sbMode := "read-only"
 		if req.Access == "write" {
 			sbMode = "workspace-write"
 		}
-		var args []string
-		if req.NativeSession != "" {
-			args = append(args, "exec", "resume", req.NativeSession, "--json")
+		isResume := req.NativeSession != ""
+		if isResume {
+			// codex exec resume rejects --sandbox; pass sandbox_mode via -c instead.
+			args = []string{
+				"exec", "resume", "--skip-git-repo-check",
+				"-c", fmt.Sprintf("sandbox_mode=%q", sbMode),
+				"-c", `approval_policy="never"`,
+			}
 		} else {
-			args = append(args, "exec", "--json", "--sandbox", sbMode, "--skip-git-repo-check")
+			args = []string{
+				"exec", "--skip-git-repo-check",
+				"--sandbox", sbMode,
+				"-c", `approval_policy="never"`,
+			}
 		}
 		if req.Model != "" {
 			args = append(args, "--model", req.Model)
@@ -239,13 +325,27 @@ func buildCLIArgs(eng string, req RunRequest) []string {
 		if req.Fast {
 			args = append(args, "-c", `service_tier="fast"`)
 		}
-		for _, img := range req.Images {
-			if strings.TrimSpace(img) != "" {
-				args = append(args, "--image", img)
+		if isResume {
+			args = append(args, req.NativeSession)
+			for _, img := range req.Images {
+				if strings.TrimSpace(img) != "" {
+					args = append(args, "--image", img)
+				}
 			}
+			args = append(args, "--json", "-")
+		} else {
+			for _, img := range req.Images {
+				if strings.TrimSpace(img) != "" {
+					args = append(args, "--image", img)
+				}
+			}
+			args = append(args, "--json")
+			if workDir != "" {
+				args = append(args, "--cd", workDir)
+			}
+			args = append(args, "-")
 		}
-		args = append(args, req.Prompt)
-		return args
+		return args, true
 	}
 }
 
@@ -306,38 +406,68 @@ func buildProxyEnv(cfg *config.Config) []string {
 }
 
 // parseEngineOutput parses JSON / JSONL outputs from Codex, Antigravity, and Claude Code CLIs.
-func parseEngineOutput(eng, raw string) (reply string, sessionID string) {
+// It returns structured assistant reply (never raw error JSON), native session ID, and structured error text if any.
+func parseEngineOutput(eng, raw string) (reply string, sessionID string, parsedErr string) {
 	if raw == "" {
-		return "", ""
+		return "", "", ""
 	}
+	extractErrField := func(obj map[string]any) string {
+		if e, ok := obj["error"].(string); ok && strings.TrimSpace(e) != "" {
+			return strings.TrimSpace(e)
+		}
+		if em, ok := obj["error"].(map[string]any); ok {
+			if msg, ok2 := em["message"].(string); ok2 && strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg)
+			}
+		}
+		if isErr, ok := obj["is_error"].(bool); ok && isErr {
+			if r, ok2 := obj["result"].(string); ok2 && strings.TrimSpace(r) != "" {
+				return strings.TrimSpace(r)
+			}
+			if m, ok2 := obj["message"].(string); ok2 && strings.TrimSpace(m) != "" {
+				return strings.TrimSpace(m)
+			}
+		}
+		return ""
+	}
+
 	switch eng {
 	case config.EngineAntigravity:
 		if obj := extractLastJSONObject(raw); obj != nil {
-			if s, ok := obj["session_id"].(string); ok {
+			if s, ok := obj["conversation_id"].(string); ok && s != "" {
+				sessionID = s
+			} else if s, ok := obj["session_id"].(string); ok {
 				sessionID = s
 			}
+			if e := extractErrField(obj); e != "" {
+				return "", sessionID, e
+			}
 			if r, ok := obj["response"].(string); ok && strings.TrimSpace(r) != "" {
-				return strings.TrimSpace(r), sessionID
+				return strings.TrimSpace(r), sessionID, ""
 			}
 			if r, ok := obj["result"].(string); ok && strings.TrimSpace(r) != "" {
-				return strings.TrimSpace(r), sessionID
+				return strings.TrimSpace(r), sessionID, ""
 			}
 		}
-		return raw, ""
+		return "", sessionID, ""
 
 	case config.EngineClaude:
 		if obj := extractLastJSONObject(raw); obj != nil {
 			if s, ok := obj["session_id"].(string); ok {
 				sessionID = s
 			}
+			if e := extractErrField(obj); e != "" {
+				return "", sessionID, e
+			}
 			if r, ok := obj["result"].(string); ok && strings.TrimSpace(r) != "" {
-				return strings.TrimSpace(r), sessionID
+				return strings.TrimSpace(r), sessionID, ""
 			}
 		}
-		return raw, ""
+		return "", sessionID, ""
 
 	default: // codex JSONL events
 		var lastMsg string
+		var lastErr string
 		for _, line := range strings.Split(raw, "\n") {
 			line = strings.TrimSpace(line)
 			if !strings.HasPrefix(line, "{") {
@@ -350,6 +480,15 @@ func parseEngineOutput(eng, raw string) (reply string, sessionID string) {
 			if tid, ok := ev["thread_id"].(string); ok && tid != "" {
 				sessionID = tid
 			}
+			evType, _ := ev["type"].(string)
+			if evType == "error" || evType == "turn.failed" {
+				if e := extractErrField(ev); e != "" {
+					lastErr = e
+				} else if m, ok := ev["message"].(string); ok && strings.TrimSpace(m) != "" {
+					lastErr = strings.TrimSpace(m)
+				}
+				continue
+			}
 			if item, ok := ev["item"].(map[string]any); ok {
 				if t, _ := item["type"].(string); t == "agent_message" || t == "message" {
 					if txt, ok := item["text"].(string); ok && strings.TrimSpace(txt) != "" {
@@ -357,14 +496,8 @@ func parseEngineOutput(eng, raw string) (reply string, sessionID string) {
 					}
 				}
 			}
-			if msg, ok := ev["message"].(string); ok && strings.TrimSpace(msg) != "" {
-				lastMsg = strings.TrimSpace(msg)
-			}
 		}
-		if lastMsg != "" {
-			return lastMsg, sessionID
-		}
-		return raw, sessionID
+		return lastMsg, sessionID, lastErr
 	}
 }
 

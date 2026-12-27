@@ -3,7 +3,6 @@ package router
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 	"github.com/agent-bridge/bot-hub/internal/im"
-	"github.com/agent-bridge/bot-hub/internal/sandbox"
 	"github.com/agent-bridge/bot-hub/internal/store"
 	"github.com/agent-bridge/bot-hub/internal/takeover"
 )
@@ -21,7 +19,8 @@ func (r *Router) executeWorkTurn(
 	bot config.BotConfig,
 	client im.Client,
 	msg feishu.IncomingMessage,
-	cleanText, quotedText string,
+	cleanText, quotedText, chatContext string,
+	consumeContext func(),
 	attachments []feishu.Attachment,
 	senderName, chatName string,
 	isOwner bool,
@@ -29,22 +28,14 @@ func (r *Router) executeWorkTurn(
 	title string,
 	existing *store.WorkItem,
 	routeNote string,
+	approvalID string,
 ) {
 	t0 := time.Now()
 	if access != "write" {
 		access = "read"
 	}
 
-	// Acquire lane semaphore
-	if access == "write" {
-		r.writeSem <- struct{}{}
-		defer func() { <-r.writeSem }()
-	} else {
-		r.readSem <- struct{}{}
-		defer func() { <-r.readSem }()
-	}
-
-	// Create or reuse WorkItem
+	// Create or reuse WorkItem before acquiring global lane semaphore so per-item queueing doesn't starve other chats
 	var item *store.WorkItem
 	if existing != nil {
 		item = existing
@@ -82,31 +73,54 @@ func (r *Router) executeWorkTurn(
 	lock.Lock()
 	defer lock.Unlock()
 
-	// Refresh latest WorkItem (may have per-session engine/model override or handoff_return_note)
+	// Refresh latest WorkItem (may have been taken over, closed, or overridden while waiting)
 	if latest, err := r.store.GetWorkItem(item.WorkID); err == nil && latest != nil {
 		item = latest
 	}
+	if item.TakenOver || item.Status == "closed" {
+		return
+	}
+
+	// Establish a single unified turn deadline shared across semaphore wait, run, and stale-session retry
+	turnTimeout := time.Duration(r.cfg.Policy.WorkTimeoutSeconds) * time.Second
+	if turnTimeout <= 0 {
+		turnTimeout = 30 * time.Minute
+	}
+	turnCtx, turnCancel := context.WithTimeout(ctx, turnTimeout)
+	defer turnCancel()
+	unregRun := r.registerRunningWork(bot.BotID, msg.ChatID, item.WorkID, turnCancel)
+	defer unregRun()
+
+	// Acquire global read/write semaphore only right before invoking CLI (respects cancellation & timeout)
+	releaseLane, laneErr := r.AcquireLane(turnCtx, access)
+	if laneErr != nil {
+		return
+	}
+	defer releaseLane()
+
 	rc := item.RawContext
 	if rc == nil {
 		rc = map[string]any{}
 	}
 
 	eng, mdl, eff, fast := resolveSessionModel(bot, access, rc)
-	workDir := bot.ConsultProject
-	var wtCtx *sandbox.WorktreeContext
-	if access == "write" {
-		workDir = bot.WorkExecProject
-		wtRoot := r.cfg.BotWorktreesDir(bot.BotID)
-		wtKey := item.WorktreeKey
-		if wtKey == "" {
-			wtKey = item.WorkID
-		}
-		wtCtx, _ = sandbox.PrepareWorktree(wtRoot, wtKey, bot.WorkspaceRoot, title+"\n"+cleanText)
+	workDir := bot.WorkspaceRoot
+	if workDir == "" {
+		workDir = bot.ConsultProject
 	}
 
-	// Dual/triple-engine session lookup + delta sync when switching engines or returning from Orca takeover
+	// If workspace changed since last run on this engine, start a fresh native session carrying recent turns delta
+	prevWorkspace, _ := rc["last_workspace"].(string)
+	if prevWorkspace != "" && prevWorkspace != workDir {
+		delete(rc, "engine_sessions")
+	}
+
+	// Dual/triple-engine session lookup + monotonic seq delta sync
 	nativeSID, deltaPrefix := resolveEngineSessionAndDelta(rc, eng)
-	prompt := buildWorkPrompt(cleanText, quotedText, attachments, senderName, wtCtx, bot.WorkspaceRoot, deltaPrefix)
+	prompt := buildWorkPrompt(cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
+	if consumeContext != nil {
+		consumeContext()
+	}
 	var imgPaths []string
 	for _, a := range attachments {
 		if a.Type == "image" && a.LocalPath != "" {
@@ -114,7 +128,18 @@ func (r *Router) executeWorkTurn(
 		}
 	}
 
-	res := r.exec.Run(ctx, executor.RunRequest{
+	remainingTimeout := func() time.Duration {
+		if dl, ok := turnCtx.Deadline(); ok {
+			rem := time.Until(dl)
+			if rem > 5*time.Second {
+				return rem
+			}
+			return 5 * time.Second
+		}
+		return turnTimeout
+	}
+
+	runReq := executor.RunRequest{
 		BotID:         bot.BotID,
 		Engine:        eng,
 		Model:         mdl,
@@ -124,16 +149,34 @@ func (r *Router) executeWorkTurn(
 		IsOwner:       isOwner,
 		WorkDir:       workDir,
 		WorkRoot:      bot.WorkspaceRoot,
-		WorktreeKey:   item.WorktreeKey,
 		Prompt:        prompt,
 		Images:        imgPaths,
 		NativeSession: nativeSID,
-	})
+		Timeout:       remainingTimeout(),
+	}
+	res := r.exec.Run(turnCtx, runReq)
+	staleRetried := false
+	// If native session expired or disappeared on disk, retry once with a fresh session sharing remaining deadline.
+	if !res.OK && nativeSID != "" && turnCtx.Err() == nil && executor.IsStaleSessionError(res.ErrorText) {
+		staleRetried = true
+		freshRC := map[string]any{"turns": extractTurns(rc)}
+		_, freshDelta := resolveEngineSessionAndDelta(freshRC, eng)
+		runReq.NativeSession = ""
+		runReq.Prompt = buildWorkPrompt(cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
+		runReq.Timeout = remainingTimeout()
+		res = r.exec.Run(turnCtx, runReq)
+	}
 
 	replyText := strings.TrimSpace(res.ReplyText)
 	status := "completed"
 	msgStatus := "replied"
-	if !res.OK {
+	if turnCtx.Err() == context.Canceled {
+		status = "cancelled"
+		msgStatus = "cancelled"
+		if replyText == "" {
+			replyText = "任务已手动停止。"
+		}
+	} else if !res.OK {
 		status = "failed"
 		msgStatus = "error"
 		if replyText == "" {
@@ -141,37 +184,50 @@ func (r *Router) executeWorkTurn(
 		}
 	}
 
-	sentMID := r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
+	sentMID, sendErr := r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
+	if sendErr != nil && msgStatus == "replied" {
+		msgStatus = "send_failed"
+	}
 
-	// Persist turn history + per-engine native session mapping
-	turns := extractTurns(rc)
-	turns = append(turns, map[string]any{
-		"sender_name":  senderName,
-		"trigger_text": cleanText,
-		"reply_text":   replyText,
-		"engine":       eng,
-		"ts":           float64(time.Now().Unix()),
-	})
-	if len(turns) > 60 {
-		turns = turns[len(turns)-60:]
-	}
-	rc["turns"] = turns
-	rc["full_reply"] = replyText
-	delete(rc, "handoff_return_note")
-	if wtCtx != nil {
-		rc["isolated_worktree"] = wtCtx
-	}
-	if res.NativeSession != "" {
-		engSessions, _ := rc["engine_sessions"].(map[string]any)
-		if engSessions == nil {
-			engSessions = map[string]any{}
+	// Only advance conversation history, handoff_return_note, and engine sync seq when turn succeeded
+	if res.OK {
+		r.store.AppendChatMemory(bot.BotID, msg.ChatID, "assistant", bot.Name, replyText)
+		nextSeq := extractNextTurnSeq(rc)
+		turns := extractTurns(rc)
+		turns = append(turns, map[string]any{
+			"seq":          float64(nextSeq),
+			"sender_name":  senderName,
+			"trigger_text": cleanText,
+			"reply_text":   replyText,
+			"engine":       eng,
+			"ts":           float64(time.Now().Unix()),
+		})
+		if len(turns) > 60 {
+			turns = turns[len(turns)-60:]
 		}
-		engSessions[eng] = map[string]any{
-			"session_id":       res.SessionID,
-			"native_thread_id": res.NativeSession,
-			"last_turn_count":  len(turns),
+		rc["turns"] = turns
+		rc["turn_seq"] = float64(nextSeq)
+		rc["full_reply"] = replyText
+		rc["last_workspace"] = workDir
+		delete(rc, "handoff_return_note")
+		if res.NativeSession != "" {
+			engSessions, _ := rc["engine_sessions"].(map[string]any)
+			if engSessions == nil {
+				engSessions = map[string]any{}
+			}
+			engSessions[eng] = map[string]any{
+				"session_id":       res.SessionID,
+				"native_thread_id": res.NativeSession,
+				"last_turn_seq":    float64(nextSeq),
+			}
+			rc["engine_sessions"] = engSessions
 		}
-		rc["engine_sessions"] = engSessions
+	} else if staleRetried {
+		// Clear confirmed stale native session so next turn won't retry the broken ID again
+		if engSessions, ok := rc["engine_sessions"].(map[string]any); ok {
+			delete(engSessions, eng)
+			rc["engine_sessions"] = engSessions
+		}
 	}
 
 	sum := replyText
@@ -182,14 +238,22 @@ func (r *Router) executeWorkTurn(
 	if sessID == "" {
 		sessID = item.SessionID
 	}
-	_, _ = r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{
+	updatedItem, _ := r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{
 		Status:        &status,
+		Access:        &access,
 		Summary:       &sum,
 		SessionID:     &sessID,
 		Engine:        &eng,
 		SentMessageID: &sentMID,
 		RawContext:    rc,
 	})
+	backend := item.Backend
+	if updatedItem != nil && updatedItem.Backend != "" {
+		backend = updatedItem.Backend
+	}
+	if approvalID != "" {
+		_ = r.store.UpdateApprovalResult(approvalID, item.WorkID, sum)
+	}
 
 	routeKey := "work_read"
 	if access == "write" {
@@ -199,6 +263,8 @@ func (r *Router) executeWorkTurn(
 	execExtra := ""
 	if !res.OK && strings.TrimSpace(res.ErrorText) != "" {
 		execExtra = "异常：" + strings.TrimSpace(res.ErrorText)
+	} else if sendErr != nil {
+		execExtra = "消息回发失败：" + sendErr.Error()
 	}
 	execNote := formatExecutionNote(routeKey, workModelLabel, routeNote, execExtra)
 
@@ -218,14 +284,19 @@ func (r *Router) executeWorkTurn(
 		Note:             execNote,
 		ModelLabel:       workModelLabel,
 		WorkID:           item.WorkID,
-		Backend:          item.Backend,
+		Backend:          backend,
 		SessionID:        sessID,
+		ApprovalID:       approvalID,
 		DurationMs:       time.Since(t0).Milliseconds(),
 	})
 }
 
 // UpdateWorkSessionModel updates the engine/model override for a single work item.
 func (r *Router) UpdateWorkSessionModel(workID, engine, model, effort string) (*store.WorkItem, error) {
+	lock := r.workLock(workID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	item, err := r.store.GetWorkItem(workID)
 	if err != nil || item == nil {
 		return nil, fmt.Errorf("未找到事项 %s", workID)
@@ -256,64 +327,66 @@ func (r *Router) OrcaAvailable() bool {
 	return r.orca != nil && r.orca.Available()
 }
 
-// BuildHandoffContext returns the portable handoff prompt (with millisecond git diff --stat)
-// so any user can continue a work item in Cursor, Claude Code, Codex, Antigravity, or Terminal
-// without requiring Orca.
+// BuildHandoffContext returns the portable handoff prompt so any user can continue a work item
+// in Cursor, Claude Code, Codex, Antigravity, or Terminal without requiring Orca.
 func (r *Router) BuildHandoffContext(workID string) (string, string, error) {
 	item, err := r.store.GetWorkItem(workID)
 	if err != nil || item == nil {
 		return "", "", fmt.Errorf("未找到事项 %s", workID)
 	}
-	bot, _ := r.cfg.BotByID(item.BotID)
-	wtRoot := r.cfg.BotWorktreesDir(bot.BotID)
-	wtKey := item.WorktreeKey
-	if wtKey == "" {
-		wtKey = item.WorkID
+	bot, ok := r.cfg.BotByID(item.BotID)
+	workRoot := item.ProjectPath
+	if ok && bot.WorkspaceRoot != "" {
+		workRoot = bot.WorkspaceRoot
 	}
-	wtCtx, _ := sandbox.PrepareWorktree(wtRoot, wtKey, bot.WorkspaceRoot, item.Title+"\n"+item.Summary)
-	prompt := buildFastTakeoverPrompt(item, wtCtx, bot.WorkspaceRoot)
-	sbRoot := filepath.Join(wtRoot, sandbox.SanitizeKey(wtKey))
-	return prompt, sbRoot, nil
+	prompt := buildFastTakeoverPrompt(item, workRoot)
+	return prompt, workRoot, nil
 }
 
-// TakeoverInOrca on-demand opens Orca, prepares isolated worktree under the bot's `work` dir,
-// injects millisecond `git diff --stat` + fast turn-1 confirmation prompt, and launches an Orca Chat.
+// TakeoverInOrca on-demand opens Orca in the bot's workspace root and launches an Orca Chat with full context.
 func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effort string) (map[string]any, error) {
+	lock := r.workLock(workID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	item, err := r.store.GetWorkItem(workID)
 	if err != nil || item == nil {
 		return nil, fmt.Errorf("未找到事项 %s", workID)
 	}
-	bot, _ := r.cfg.BotByID(item.BotID)
+	bot, ok := r.cfg.BotByID(item.BotID)
+	if !ok {
+		return nil, fmt.Errorf("事项关联的机器人 %q 已不存在", item.BotID)
+	}
 	rc := item.RawContext
 	if rc == nil {
 		rc = map[string]any{}
 	}
 	effEng, effMdl, effEff, _ := resolveSessionModel(bot, "write", rc)
-	if engine != "" {
-		effEng = config.NormalizeEngine(engine, effEng)
+	if strings.TrimSpace(engine) != "" {
+		newEng := config.NormalizeEngine(engine, effEng)
+		if newEng != effEng && strings.TrimSpace(model) == "" {
+			effMdl = config.DefaultModelForEngine(newEng)
+		}
+		effEng = newEng
 	}
-	if model != "" {
-		effMdl = model
+	if strings.TrimSpace(model) != "" {
+		effMdl = strings.TrimSpace(model)
 	}
-	if effort != "" {
-		effEff = effort
+	if strings.TrimSpace(effort) != "" {
+		effEff = strings.TrimSpace(effort)
 	}
-
-	wtRoot := r.cfg.BotWorktreesDir(bot.BotID)
-	wtKey := item.WorktreeKey
-	if wtKey == "" {
-		wtKey = item.WorkID
-	}
-	wtCtx, _ := sandbox.PrepareWorktree(wtRoot, wtKey, bot.WorkspaceRoot, item.Title+"\n"+item.Summary)
-	_ = sandbox.WritePendingKey(wtRoot, wtKey)
 
 	if err := r.orca.EnsureOpen(ctx); err != nil {
 		return nil, err
 	}
 
-	handoffPrompt := buildFastTakeoverPrompt(item, wtCtx, bot.WorkspaceRoot)
+	targetDir := bot.WorkspaceRoot
+	if targetDir == "" {
+		targetDir = bot.ConsultProject
+	}
+	handoffPrompt := buildFastTakeoverPrompt(item, targetDir)
 	orcaSID, err := r.orca.LaunchChat(ctx, takeover.LaunchParams{
-		WorktreeDir: bot.WorkExecProject,
+		WorktreeDir: targetDir,
 		Engine:      effEng,
 		Model:       effMdl,
 		Effort:      effEff,
@@ -324,7 +397,6 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	if err != nil {
 		return nil, err
 	}
-	_ = sandbox.BindSessionKey(wtRoot, orcaSID, wtKey)
 
 	rc["takeover_orca_session_id"] = orcaSID
 	rc["taken_over_at"] = float64(time.Now().Unix())
@@ -332,9 +404,6 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 		"engine": effEng,
 		"model":  effMdl,
 		"effort": effEff,
-	}
-	if wtCtx != nil {
-		rc["isolated_worktree"] = wtCtx
 	}
 	taken := true
 	st := "taken_over"
@@ -347,12 +416,11 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	if err != nil {
 		return nil, err
 	}
-	sbRoot := filepath.Join(wtRoot, sandbox.SanitizeKey(wtKey))
 	return map[string]any{
 		"ok":              true,
 		"work_id":         workID,
 		"orca_session_id": orcaSID,
-		"worktree_dir":    sbRoot,
+		"workspace_dir":   targetDir,
 		"work_item":       updated,
 	}, nil
 }
@@ -360,6 +428,10 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 // ReleaseTakeover automatically reads recent Orca discussion via `orca agent read`,
 // saves it into `handoff_return_note`, and clears `taken_over` via ForceReleaseTakeover.
 func (r *Router) ReleaseTakeover(ctx context.Context, workID string) (map[string]any, error) {
+	lock := r.workLock(workID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	item, err := r.store.GetWorkItem(workID)
 	if err != nil || item == nil {
 		return nil, fmt.Errorf("未找到事项 %s", workID)
@@ -374,15 +446,21 @@ func (r *Router) ReleaseTakeover(ctx context.Context, workID string) (map[string
 		pulled = r.orca.ReadSessionSummary(ctx, orcaSID, 12)
 	}
 	if pulled != "" {
+		nextSeq := extractNextTurnSeq(rc)
 		rc["handoff_return_note"] = "【来自 Orca 接管期间的对话记录】\n" + pulled
 		turns := extractTurns(rc)
 		turns = append(turns, map[string]any{
+			"seq":          float64(nextSeq),
 			"sender_name":  "Owner",
 			"trigger_text": "在 Orca 中接管处理并交回",
 			"reply_text":   pulled,
 			"ts":           float64(time.Now().Unix()),
 		})
+		if len(turns) > 60 {
+			turns = turns[len(turns)-60:]
+		}
 		rc["turns"] = turns
+		rc["turn_seq"] = float64(nextSeq)
 	}
 	delete(rc, "takeover_orca_session_id")
 	delete(rc, "taken_over_at")
@@ -417,7 +495,11 @@ func resolveSessionModel(bot config.BotConfig, access string, rc map[string]any)
 	}
 	if ovr, ok := rc["session_override"].(map[string]any); ok {
 		if e, _ := ovr["engine"].(string); e != "" {
-			engine = config.NormalizeEngine(e, engine)
+			newEng := config.NormalizeEngine(e, engine)
+			if newEng != engine {
+				model = config.DefaultModelForEngine(newEng)
+			}
+			engine = newEng
 		}
 		if m, _ := ovr["model"].(string); m != "" {
 			model = m
@@ -432,46 +514,81 @@ func resolveSessionModel(bot config.BotConfig, access string, rc map[string]any)
 	return engine, model, effort, fast
 }
 
+func extractNextTurnSeq(rc map[string]any) int {
+	cur := 0
+	if n, ok := rc["turn_seq"].(float64); ok && int(n) > cur {
+		cur = int(n)
+	}
+	for i, t := range extractTurns(rc) {
+		seq := i + 1
+		if s, ok := t["seq"].(float64); ok && int(s) > 0 {
+			seq = int(s)
+		}
+		if seq > cur {
+			cur = seq
+		}
+	}
+	return cur + 1
+}
+
+func truncateRunes(s string, maxLen int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= maxLen {
+		return string(r)
+	}
+	return string(r[:maxLen]) + "…"
+}
+
 func resolveEngineSessionAndDelta(rc map[string]any, eng string) (nativeSID string, deltaPrefix string) {
 	turns := extractTurns(rc)
-	lastSynced := 0
+	lastSyncedSeq := 0
 	if es, ok := rc["engine_sessions"].(map[string]any); ok {
 		if entry, ok := es[eng].(map[string]any); ok {
 			nativeSID, _ = entry["native_thread_id"].(string)
-			if n, ok := entry["last_turn_count"].(float64); ok {
-				lastSynced = int(n)
+			if n, ok := entry["last_turn_seq"].(float64); ok {
+				lastSyncedSeq = int(n)
+			} else if n, ok := entry["last_turn_count"].(float64); ok {
+				lastSyncedSeq = int(n)
 			}
 		}
 	}
-	var parts []string
-	if len(turns) > lastSynced {
-		start := lastSynced
-		if len(turns)-start > 6 {
-			start = len(turns) - 6
+	var pending []map[string]any
+	for i, t := range turns {
+		seq := i + 1
+		if s, ok := t["seq"].(float64); ok && int(s) > 0 {
+			seq = int(s)
 		}
-		var lines []string
-		for _, t := range turns[start:] {
-			q, _ := t["trigger_text"].(string)
-			a, _ := t["reply_text"].(string)
-			lines = append(lines, fmt.Sprintf("- 提问：%s\n  回复：%s", q, a))
-		}
-		if len(lines) > 0 {
-			parts = append(parts, "【前置对话同步】\n"+strings.Join(lines, "\n"))
+		if seq > lastSyncedSeq {
+			pending = append(pending, t)
 		}
 	}
+	if len(pending) > 6 {
+		pending = pending[len(pending)-6:]
+	}
+	var parts []string
+	if len(pending) > 0 {
+		var lines []string
+		for _, t := range pending {
+			q, _ := t["trigger_text"].(string)
+			a, _ := t["reply_text"].(string)
+			lines = append(lines, fmt.Sprintf("- 提问：%s\n  回复：%s", truncateRunes(q, 500), truncateRunes(a, 1200)))
+		}
+		parts = append(parts, "【前置对话同步】\n"+strings.Join(lines, "\n"))
+	}
 	if handoff, ok := rc["handoff_return_note"].(string); ok && strings.TrimSpace(handoff) != "" {
-		parts = append(parts, handoff)
+		parts = append(parts, truncateRunes(handoff, 4000))
 	}
 	return nativeSID, strings.Join(parts, "\n\n")
 }
 
-func buildWorkPrompt(cleanText, quotedText string, attachments []feishu.Attachment, senderName string, wtCtx *sandbox.WorktreeContext, workRoot, deltaPrefix string) string {
+func buildWorkPrompt(cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
 	var sb strings.Builder
-	if wtCtx != nil {
-		sb.WriteString(sandbox.FormatWorktreeInstructions(wtCtx, workRoot))
-	}
 	if deltaPrefix != "" {
 		sb.WriteString(deltaPrefix)
+		sb.WriteString("\n\n")
+	}
+	if strings.TrimSpace(chatContext) != "" {
+		sb.WriteString(strings.TrimSpace(chatContext))
 		sb.WriteString("\n\n")
 	}
 	if strings.TrimSpace(quotedText) != "" {
@@ -492,22 +609,12 @@ func buildWorkPrompt(cleanText, quotedText string, attachments []feishu.Attachme
 	return sb.String()
 }
 
-func buildFastTakeoverPrompt(item *store.WorkItem, wtCtx *sandbox.WorktreeContext, workRoot string) string {
+func buildFastTakeoverPrompt(item *store.WorkItem, workRoot string) string {
 	var sb strings.Builder
-	if wtCtx != nil {
-		sb.WriteString(sandbox.FormatWorktreeInstructions(wtCtx, workRoot))
-	}
-	sb.WriteString(fmt.Sprintf("请接管继续处理飞书事项 `%s`：%s\n\n### 事项上下文\n", item.WorkID, item.Title))
+	sb.WriteString(fmt.Sprintf("请接管继续处理事项 `%s`：%s\n\n### 事项上下文\n", item.WorkID, item.Title))
 	sb.WriteString(fmt.Sprintf("- **来源会话**：%s\n", item.SourceChatName))
-	if wtCtx != nil {
-		sb.WriteString(fmt.Sprintf("- **隔离工作目录**：`%s`\n", wtCtx.SandboxRoot))
-		for _, repo := range wtCtx.PreparedRepos {
-			sb.WriteString(fmt.Sprintf("- **隔离仓库**：`%s` → `%s`（分支：`%s`，改动文件数：%d）\n",
-				repo.RelPath, repo.WorktreePath, repo.Branch, repo.ChangedCount))
-			if repo.DiffStat != "" {
-				sb.WriteString("  ```text\n  " + strings.ReplaceAll(repo.DiffStat, "\n", "\n  ") + "\n  ```\n")
-			}
-		}
+	if workRoot != "" {
+		sb.WriteString(fmt.Sprintf("- **工作区目录**：`%s`\n", workRoot))
 	}
 	turns := extractTurns(item.RawContext)
 	if len(turns) > 0 {
@@ -522,7 +629,7 @@ func buildFastTakeoverPrompt(item *store.WorkItem, wtCtx *sandbox.WorktreeContex
 			sb.WriteString(fmt.Sprintf("**第 %d 轮提问**：%s\n**回复结论**：%s\n\n", i+1, q, a))
 		}
 	}
-	sb.WriteString("【仅本轮确认】无需调用工具或读取文件，请用 1–2 句话简短确认已收到上述背景、改动清单与隔离目录约束，随后等待我的下一步指令（从下一轮起按我的指令正常查阅或修改隔离目录中的代码）。")
+	sb.WriteString("【仅本轮确认】无需调用工具或读取文件，请用 1–2 句话简短确认已收到上述背景，随后等待我的下一步指令。")
 	return sb.String()
 }
 

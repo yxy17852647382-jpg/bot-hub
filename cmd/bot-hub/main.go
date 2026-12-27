@@ -29,7 +29,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/takeover"
 )
 
-var Version = "v0.2.0"
+var Version = "v0.2.1"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -274,33 +274,37 @@ func applyFeishuCredentials(cfg *config.Config, botName, appID, appSecret, owner
 	if brand != "" {
 		cfg.Feishu.Brand = brand
 	}
-	if cfg.Feishu.AppID == "" || cfg.Feishu.AppID == appID {
-		cfg.Feishu.AppID = appID
-		cfg.Feishu.AppSecret = appSecret
-		if ownerOpenID != "" {
-			cfg.Owner.OpenID = ownerOpenID
-		}
-		pb := cfg.PrimaryBot()
+	if existing, ok := cfg.FindBotByPlatformApp(im.PlatformFeishu, appID); ok {
 		if strings.TrimSpace(botName) != "" {
-			pb.Name = strings.TrimSpace(botName)
-			cfg.Service.AssistantName = pb.Name
+			existing.Name = strings.TrimSpace(botName)
 		}
-		pb.AppID = appID
-		pb.AppSecret = appSecret
-		pb.Brand = cfg.Feishu.Brand
+		existing.AppSecret = appSecret
+		if brand != "" {
+			existing.Brand = brand
+		}
 		if ownerOpenID != "" {
-			pb.OwnerOpenID = ownerOpenID
+			existing.OwnerOpenID = ownerOpenID
 		}
-		cfg.UpsertBot(pb)
+		if existing.IsPrimary {
+			cfg.Feishu.AppID = existing.AppID
+			cfg.Feishu.AppSecret = existing.AppSecret
+			cfg.Feishu.Brand = existing.Brand
+			if ownerOpenID != "" {
+				cfg.Owner.OpenID = ownerOpenID
+			}
+		}
+		cfg.UpsertBot(existing)
 		return
 	}
+
 	name := strings.TrimSpace(botName)
 	if name == "" {
 		name = "Bot-" + appID[max(0, len(appID)-4):]
 	}
 	botID := cfg.AllocateBotID(name, appID)
 	nb := cfg.NewBotDefaults(botID, name)
-	nb.IsPrimary = false
+	nb.Platform = im.PlatformFeishu
+	nb.IsPrimary = len(cfg.BotsSnapshot()) == 0
 	nb.AppID = appID
 	nb.AppSecret = appSecret
 	if brand != "" {
@@ -308,6 +312,17 @@ func applyFeishuCredentials(cfg *config.Config, botName, appID, appSecret, owner
 	}
 	if ownerOpenID != "" {
 		nb.OwnerOpenID = ownerOpenID
+		if cfg.Owner.OpenID == "" {
+			cfg.Owner.OpenID = ownerOpenID
+		}
+	}
+	if nb.IsPrimary || cfg.Feishu.AppID == "" {
+		cfg.Feishu.AppID = appID
+		cfg.Feishu.AppSecret = appSecret
+		cfg.Feishu.Brand = nb.Brand
+		if nb.IsPrimary {
+			cfg.Service.AssistantName = nb.Name
+		}
 	}
 	cfg.UpsertBot(nb)
 }
@@ -437,6 +452,17 @@ func runDingTalk(args []string) {
 }
 
 func applyDingTalkCredentials(cfg *config.Config, botName, clientID, clientSecret, ownerUserID string) {
+	if existing, ok := cfg.FindBotByPlatformApp(im.PlatformDingTalk, clientID); ok {
+		if strings.TrimSpace(botName) != "" {
+			existing.Name = strings.TrimSpace(botName)
+		}
+		existing.AppSecret = clientSecret
+		if strings.TrimSpace(ownerUserID) != "" {
+			existing.OwnerOpenID = strings.TrimSpace(ownerUserID)
+		}
+		cfg.UpsertBot(existing)
+		return
+	}
 	name := strings.TrimSpace(botName)
 	if name == "" {
 		name = "钉钉助手-" + clientID[max(0, len(clientID)-4):]
@@ -444,10 +470,11 @@ func applyDingTalkCredentials(cfg *config.Config, botName, clientID, clientSecre
 	botID := cfg.AllocateBotID(name, clientID)
 	nb := cfg.NewBotDefaults(botID, name)
 	nb.Platform = im.PlatformDingTalk
-	nb.IsPrimary = len(cfg.Bots) == 0
+	nb.IsPrimary = len(cfg.BotsSnapshot()) == 0
 	nb.AppID = clientID
 	nb.AppSecret = clientSecret
 	nb.RobotCode = clientID
+	nb.Brand = "dingtalk"
 	nb.OwnerOpenID = strings.TrimSpace(ownerUserID)
 	nb.DefaultGroupRole = "work_mentions"
 	cfg.UpsertBot(nb)
@@ -596,16 +623,18 @@ func runServe(args []string) {
 	}
 	defer st.Close()
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	execEngine := executor.NewDirectExecutor(cfg)
 	cls := executor.NewClassifier(cfg, execEngine)
 	orca := takeover.NewOrcaClient(cfg)
 	rt := router.New(cfg, st, execEngine, cls, orca)
+	rt.SetBaseContext(ctx)
+	defer rt.Shutdown()
 	cm := custody.NewManager(cfg, st, rt, cls)
 	sc := scheduler.New(cfg, st, execEngine, rt)
 	sc.SetPersonalSender(cm)
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	var botMu sync.Mutex
 	botCancels := map[string]context.CancelFunc{}
@@ -670,7 +699,7 @@ func runServe(args []string) {
 		}()
 	}
 
-	for _, bot := range cfg.Bots {
+	for _, bot := range cfg.BotsSnapshot() {
 		startBotWS(bot)
 	}
 

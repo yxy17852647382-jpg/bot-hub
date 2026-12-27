@@ -1196,18 +1196,39 @@ func (c *BotClient) downloadToFile(ctx context.Context, dlURL, dst string) error
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	f, err := os.Create(dst)
+	tmp := dst + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(f, io.LimitReader(resp.Body, maxAttachBytes))
-	return err
+	n, err := io.Copy(f, io.LimitReader(resp.Body, maxAttachBytes+1))
+	_ = f.Close()
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if n > maxAttachBytes {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("attachment exceeds size limit (%d bytes)", maxAttachBytes)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (c *BotClient) GetMessageDetail(_ context.Context, _ string) (string, string, string, error) {
 	// DingTalk delivers quoted repliedMsg inline on the Stream callback; no extra fetch needed.
 	return "", "", "", nil
+}
+
+func (c *BotClient) GetReplyChain(_ context.Context, _ string, _ int, _ string) ([]im.HistoryMessage, []im.Attachment, error) {
+	return nil, nil, nil
+}
+
+func (c *BotClient) ListRecentMessages(_ context.Context, _, _ string, _ int) ([]im.HistoryMessage, error) {
+	return nil, nil
 }
 
 // UploadAndSendImage uploads a local image (e.g. meme) to DingTalk media API and sends it.
@@ -1250,25 +1271,32 @@ func (c *BotClient) UploadAndSendImage(ctx context.Context, imagePath, replyMess
 	}
 
 	// Fallback: send sampleImageMsg via OpenAPI
-	if chatID != "" {
-		tok, err := c.getAccessToken(ctx)
-		if err != nil {
-			return "", err
-		}
-		paramJSON, _ := json.Marshal(map[string]any{"photoURL": mediaID})
-		payload := map[string]any{
-			"robotCode":          c.RobotCode,
-			"openConversationId": chatID,
-			"msgKey":             "sampleImageMsg",
-			"msgParam":           string(paramJSON),
-		}
-		b, _ := json.Marshal(payload)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, apiBaseURL+"/v1.0/robot/groupMessages/send", bytes.NewReader(b))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-acs-dingtalk-access-token", tok)
-		if resp, rErr := c.httpClient.Do(req); rErr == nil {
-			_ = resp.Body.Close()
-		}
+	if chatID == "" {
+		return "", fmt.Errorf("dingtalk image send failed: no active webhook or chatID")
+	}
+	tok, err := c.getAccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	paramJSON, _ := json.Marshal(map[string]any{"photoURL": mediaID})
+	payload := map[string]any{
+		"robotCode":          c.RobotCode,
+		"openConversationId": chatID,
+		"msgKey":             "sampleImageMsg",
+		"msgParam":           string(paramJSON),
+	}
+	b, _ := json.Marshal(payload)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, apiBaseURL+"/v1.0/robot/groupMessages/send", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-acs-dingtalk-access-token", tok)
+	resp, rErr := c.httpClient.Do(req)
+	if rErr != nil {
+		return "", fmt.Errorf("dingtalk group image send failed: %w", rErr)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("dingtalk group image send HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return mediaID, nil
 }

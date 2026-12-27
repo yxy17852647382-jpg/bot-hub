@@ -23,7 +23,6 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/router"
-	"github.com/agent-bridge/bot-hub/internal/sandbox"
 	"github.com/agent-bridge/bot-hub/internal/scheduler"
 	"github.com/agent-bridge/bot-hub/internal/service"
 	"github.com/agent-bridge/bot-hub/internal/store"
@@ -54,6 +53,10 @@ type Server struct {
 
 	qrMu       sync.RWMutex
 	qrSessions map[string]*qrSetupSession
+
+	updateMu        sync.RWMutex
+	cachedUpdate    *service.UpdateInfo
+	updateCheckedAt time.Time
 
 	onBotAdded   func(config.BotConfig)
 	onBotDeleted func(string)
@@ -106,7 +109,61 @@ func loadOrCreateToken(path string, byteLen int) (string, error) {
 	return tok, nil
 }
 
+func (s *Server) currentVersion() string {
+	if strings.TrimSpace(s.version) != "" {
+		return strings.TrimSpace(s.version)
+	}
+	return "v0.2.1"
+}
+
+func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	info := service.CheckUpdate(checkCtx, s.cfg, s.currentVersion(), true)
+	// Only cache when remote check returned a latest version or explicitly confirmed up-to-date
+	if info.LatestVersion != "" || !strings.Contains(info.Message, "失败") {
+		s.updateMu.Lock()
+		cp := info
+		s.cachedUpdate = &cp
+		s.updateCheckedAt = time.Now()
+		s.updateMu.Unlock()
+	}
+	return info
+}
+
+func (s *Server) getCachedUpdate() *service.UpdateInfo {
+	s.updateMu.RLock()
+	defer s.updateMu.RUnlock()
+	if s.cachedUpdate == nil {
+		return nil
+	}
+	cp := *s.cachedUpdate
+	return &cp
+}
+
+func (s *Server) startUpdateChecker(ctx context.Context) {
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+			s.refreshUpdateCache(ctx)
+		}
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.refreshUpdateCache(ctx)
+			}
+		}
+	}()
+}
+
 func (s *Server) Start(ctx context.Context) error {
+	s.startUpdateChecker(ctx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleRoot)
 	addr := fmt.Sprintf("%s:%d", s.cfg.Console.Host, s.cfg.Console.Port)
@@ -248,15 +305,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleWorkRelease(w, r)
 	case path == "/api/works/handoff" && r.Method == http.MethodGet:
 		s.handleWorkHandoff(w, r)
-	case path == "/api/worktrees" && r.Method == http.MethodGet:
-		botID := r.URL.Query().Get("bot_id")
-		if botID == "" {
-			botID = s.cfg.PrimaryBot().BotID
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": sandbox.ListWorktrees(s.cfg.BotWorktreesDir(botID))})
 	case path == "/api/todos" && r.Method == http.MethodGet:
-		items, _ := s.store.ListTodos(r.URL.Query().Get("bot_id"), r.URL.Query().Get("status"), 100)
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		botID := r.URL.Query().Get("bot_id")
+		items, _ := s.store.ListTodos(botID, r.URL.Query().Get("status"), 100)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":      items,
+			"open_count": s.store.CountOpenTodos(botID),
+		})
 	case path == "/api/todos/create" && r.Method == http.MethodPost:
 		s.handleTodoCreate(w, r)
 	case path == "/api/todos/update" && r.Method == http.MethodPost:
@@ -451,18 +506,19 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/monitor/logs" && r.Method == http.MethodGet:
 		s.handleMonitorLogs(w, r)
 	case path == "/api/system/version" && r.Method == http.MethodGet:
-		ver := s.version
-		if ver == "" {
-			ver = "v0.2.0"
+		if r.URL.Query().Get("check") == "1" {
+			info := s.refreshUpdateCache(r.Context())
+			writeJSON(w, http.StatusOK, info)
+			return
 		}
-		info := service.CheckUpdate(r.Context(), s.cfg, ver, r.URL.Query().Get("check") == "1")
+		if cached := s.getCachedUpdate(); cached != nil {
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
+		info := service.CheckUpdate(r.Context(), s.cfg, s.currentVersion(), false)
 		writeJSON(w, http.StatusOK, info)
 	case path == "/api/system/update" && r.Method == http.MethodPost:
-		ver := s.version
-		if ver == "" {
-			ver = "v0.2.0"
-		}
-		info, err := service.ApplyUpdate(r.Context(), s.cfg, ver)
+		info, err := service.ApplyUpdate(r.Context(), s.cfg, s.currentVersion())
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "info": info})
 			return
@@ -514,6 +570,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, authed boo
 		resp["enabled_crons"] = s.store.CountEnabledCrons("")
 		resp["pending_personal_drafts"] = s.store.CountPendingPersonalDrafts()
 		resp["personal_custody_enabled"] = s.hasBoundBot() && s.custody.AccountStatus().LoggedIn && s.store.GetPersonalConfig().Enabled
+		if upd := s.getCachedUpdate(); upd != nil {
+			resp["update"] = upd
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -530,7 +589,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ch := s.store.Subscribe()
 	defer s.store.Unsubscribe(ch)
 
-	_, _ = fmt.Fprintf(w, "event: ready\ndata: {\"ok\":true}\n\n")
+	_, _ = fmt.Fprintf(w, "data: {\"type\":\"ready\",\"ok\":true}\n\n")
 	flusher.Flush()
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
@@ -546,7 +605,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			b, _ := json.Marshal(ev)
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, string(b))
+			// Emit default message event so EventSource.onmessage fires immediately in real time
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", string(b))
 			flusher.Flush()
 		}
 	}
@@ -647,8 +707,11 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		Decision string `json:"decision"`
 		Approve  *bool  `json:"approve"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	dec := strings.TrimSpace(body.Decision)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+	dec := strings.ToLower(strings.TrimSpace(body.Decision))
 	if dec == "" && body.Approve != nil {
 		if *body.Approve {
 			dec = "approve"
@@ -656,12 +719,26 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 			dec = "reject"
 		}
 	}
+	switch dec {
+	case "approve", "approved", "reject", "rejected", "todo":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_decision"})
+		return
+	}
 	appr, ok, err := s.router.DecideApproval(r.Context(), body.ActionID, dec, "console")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "approval": appr})
+	status := ""
+	if appr != nil {
+		status = appr.Status
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       ok,
+		"status":   status,
+		"approval": appr,
+	})
 }
 
 func (s *Server) handleWorkModel(w http.ResponseWriter, r *http.Request) {
@@ -711,12 +788,12 @@ func (s *Server) handleWorkRelease(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorkHandoff(w http.ResponseWriter, r *http.Request) {
 	workID := strings.TrimSpace(r.URL.Query().Get("work_id"))
-	prompt, wtDir, err := s.router.BuildHandoffContext(workID)
+	prompt, wsDir, err := s.router.BuildHandoffContext(workID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "work_id": workID, "worktree_dir": wtDir, "prompt": prompt})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "work_id": workID, "workspace_dir": wsDir, "prompt": prompt})
 }
 
 func (s *Server) handleTodoCreate(w http.ResponseWriter, r *http.Request) {
@@ -752,10 +829,31 @@ func (s *Server) handleTodoUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTodoDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TodoID string `json:"todo_id"`
+		TodoID    string `json:"todo_id"`
+		BotID     string `json:"bot_id"`
+		ClearDone bool   `json:"clear_done"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	_ = s.store.DeleteTodo(body.TodoID)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+	if body.ClearDone {
+		deleted, err := s.store.DeleteDoneTodos(strings.TrimSpace(body.BotID))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+		return
+	}
+	if strings.TrimSpace(body.TodoID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "todo_id_required"})
+		return
+	}
+	if err := s.store.DeleteTodo(body.TodoID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -802,14 +900,16 @@ func (s *Server) handleCronSave(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCronRunDetail(w http.ResponseWriter, r *http.Request) {
 	runID := strings.TrimSpace(r.URL.Query().Get("run_id"))
-	runs, _ := s.store.ListScheduledJobRuns("", 100)
-	for _, run := range runs {
-		if run.RunID == runID {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run": run})
-			return
-		}
+	run, err := s.store.GetScheduledJobRun(runID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
-	writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "run_not_found"})
+	if run == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "run_not_found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run": run})
 }
 
 func (s *Server) handleCronToggle(w http.ResponseWriter, r *http.Request) {
@@ -866,8 +966,8 @@ func (s *Server) handleCronCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) hasBoundBot() bool {
-	for _, b := range s.cfg.Bots {
-		if strings.TrimSpace(b.AppID) != "" {
+	for _, b := range s.cfg.BotsSnapshot() {
+		if im.NormalizePlatform(b.Platform) == im.PlatformFeishu && strings.TrimSpace(b.AppID) != "" {
 			return true
 		}
 	}
@@ -876,6 +976,11 @@ func (s *Server) hasBoundBot() bool {
 
 func (s *Server) handlePersonalState(w http.ResponseWriter, r *http.Request) {
 	plat := im.NormalizePlatform(r.URL.Query().Get("platform"))
+	botID := strings.TrimSpace(r.URL.Query().Get("bot_id"))
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	if statusFilter == "" {
+		statusFilter = "all"
+	}
 	fsCfg := s.store.GetPersonalConfigFor("feishu")
 	dtCfg := s.store.GetPersonalConfigFor("dingtalk")
 	acc := s.custody.AccountStatus()
@@ -892,7 +997,16 @@ func (s *Server) handlePersonalState(w http.ResponseWriter, r *http.Request) {
 		activeCfg = dtCfg
 	}
 	rules, _ := s.store.ListPersonalRulesFor(plat)
-	drafts, _ := s.store.ListPersonalDrafts("all", 80)
+	dmRules := make([]store.PersonalCustodyRule, 0)
+	groupRules := make([]store.PersonalCustodyRule, 0)
+	for _, rl := range rules {
+		if rl.ChatType == "p2p" {
+			dmRules = append(dmRules, rl)
+		} else {
+			groupRules = append(groupRules, rl)
+		}
+	}
+	drafts, _ := s.store.ListPersonalDraftsFiltered(botID, statusFilter, 80)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"platform":         plat,
 		"config":           activeCfg,
@@ -901,6 +1015,9 @@ func (s *Server) handlePersonalState(w http.ResponseWriter, r *http.Request) {
 		"account":          acc,
 		"dingtalk_account": dtAcc,
 		"rules":            rules,
+		"dm_rules":         dmRules,
+		"group_rules":      groupRules,
+		"pending_drafts":   s.store.CountPendingPersonalDrafts(),
 		"drafts":           drafts,
 	})
 }
@@ -970,12 +1087,16 @@ func (s *Server) handlePersonalRuleDelete(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleDraftAction(w http.ResponseWriter, r *http.Request, action string) {
 	var body struct {
-		DraftID string `json:"draft_id"`
+		DraftID   string `json:"draft_id"`
+		DraftText string `json:"draft_text"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
 	switch action {
 	case "send":
-		if err := s.custody.SendApprovedDraft(r.Context(), body.DraftID); err != nil {
+		if err := s.custody.SendApprovedDraft(r.Context(), body.DraftID, body.DraftText); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -988,7 +1109,10 @@ func (s *Server) handleDraftAction(w http.ResponseWriter, r *http.Request, actio
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "todo_id": tid})
 		return
 	default:
-		_ = s.custody.IgnoreDraft(r.Context(), body.DraftID)
+		if err := s.custody.IgnoreDraft(r.Context(), body.DraftID); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1039,8 +1163,14 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 	prev, existed := s.cfg.BotByID(body.Bot.BotID)
 	s.cfg.UpsertBot(body.Bot)
 	saved, _ := s.cfg.BotByID(body.Bot.BotID)
-	_ = s.cfg.EnsureDirs()
-	_ = s.cfg.Save()
+	if err := s.cfg.EnsureDirs(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := s.cfg.Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 
 	needReconnect := !existed ||
 		prev.Platform != saved.Platform ||
@@ -1060,15 +1190,25 @@ func (s *Server) handleBotDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		BotID string `json:"bot_id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if !s.cfg.DeleteBot(body.BotID) {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+	botID := config.SanitizeBotID(body.BotID)
+	if !s.cfg.DeleteBot(botID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
 		return
 	}
-	if s.onBotDeleted != nil {
-		s.onBotDeleted(body.BotID)
+	if err := s.cfg.Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
-	_ = s.cfg.Save()
+	// Disable any scheduled jobs bound to the deleted bot so they never fall back to another bot
+	_ = s.store.DisableScheduledJobsByBot(botID)
+	_ = s.scheduler.Reload()
+	if s.onBotDeleted != nil {
+		s.onBotDeleted(botID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bots": s.safeBoundBots()})
 }
 
@@ -1084,7 +1224,7 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.router.BotClient(bot.BotID)
 	if client == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("机器人「%s」尚未建立飞书连接，请先核对凭证", bot.Name)})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("机器人「%s」尚未建立连接，请先核对凭证", bot.Name)})
 		return
 	}
 	chats, err := client.ListChats(r.Context())
@@ -1093,10 +1233,22 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existingByID := make(map[string]config.GroupRule, len(bot.Groups))
-	for _, g := range bot.Groups {
+	// Reload latest bot snapshot after network call to avoid overwriting concurrent config edits
+	latest, ok := s.cfg.BotByID(bot.BotID)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
+		return
+	}
+	bot = latest
+
+	// Incremental merge ONLY: update names for existing chats and append newly discovered ones,
+	// never wipe previously configured group rules on partial/restarted lists.
+	existingIdx := make(map[string]int, len(bot.Groups))
+	merged := make([]config.GroupRule, len(bot.Groups))
+	copy(merged, bot.Groups)
+	for i, g := range merged {
 		if g.ChatID != "" {
-			existingByID[g.ChatID] = g
+			existingIdx[g.ChatID] = i
 		}
 	}
 	defRole := strings.TrimSpace(bot.DefaultGroupRole)
@@ -1104,20 +1256,16 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 		defRole = "work_follow"
 	}
 
-	merged := make([]config.GroupRule, 0, len(chats))
 	added := make([]config.GroupRule, 0)
-	seen := make(map[string]struct{}, len(chats))
 	for _, c := range chats {
 		cid := strings.TrimSpace(c.ChatID)
 		if cid == "" {
 			continue
 		}
-		seen[cid] = struct{}{}
-		if old, exists := existingByID[cid]; exists {
+		if idx, exists := existingIdx[cid]; exists {
 			if strings.TrimSpace(c.Name) != "" {
-				old.Name = strings.TrimSpace(c.Name)
+				merged[idx].Name = strings.TrimSpace(c.Name)
 			}
-			merged = append(merged, old)
 		} else {
 			ng := config.GroupRule{
 				ChatID:         cid,
@@ -1126,21 +1274,18 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 				ReplyPlacement: "auto",
 				AllowA2ABots:   false,
 			}
+			existingIdx[cid] = len(merged)
 			merged = append(merged, ng)
 			added = append(added, ng)
-		}
-	}
-	// Preserve any manually added groups that weren't in ListChats? Keep only active ones from Feishu + report removed count
-	removed := 0
-	for cid := range existingByID {
-		if _, ok := seen[cid]; !ok {
-			removed++
 		}
 	}
 
 	bot.Groups = merged
 	s.cfg.UpsertBot(bot)
-	_ = s.cfg.Save()
+	if err := s.cfg.Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
@@ -1148,7 +1293,7 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 		"chats":   chats,
 		"groups":  bot.Groups,
 		"added":   added,
-		"removed": removed,
+		"removed": 0,
 		"total":   len(bot.Groups),
 		"bots":    s.safeBoundBots(),
 	})
@@ -1160,21 +1305,38 @@ func (s *Server) handleConfigGroups(w http.ResponseWriter, r *http.Request) {
 		DefaultGroupRole string             `json:"default_group_role"`
 		Groups           []config.GroupRule `json:"groups"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
 	bot, ok := s.cfg.BotByID(body.BotID)
 	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
 		return
 	}
-	if body.Groups == nil {
-		body.Groups = []config.GroupRule{}
+	if body.Groups != nil {
+		// Preserve per-group fields omitted by client (such as explicit share_group_history)
+		prevByID := make(map[string]config.GroupRule, len(bot.Groups))
+		for _, g := range bot.Groups {
+			prevByID[g.ChatID] = g
+		}
+		for i := range body.Groups {
+			if body.Groups[i].ShareGroupHistory == nil {
+				if prev, ok := prevByID[body.Groups[i].ChatID]; ok && prev.ShareGroupHistory != nil {
+					body.Groups[i].ShareGroupHistory = prev.ShareGroupHistory
+				}
+			}
+		}
+		bot.Groups = body.Groups
 	}
-	bot.Groups = body.Groups
 	if strings.TrimSpace(body.DefaultGroupRole) != "" {
 		bot.DefaultGroupRole = strings.TrimSpace(body.DefaultGroupRole)
 	}
 	s.cfg.UpsertBot(bot)
-	_ = s.cfg.Save()
+	if err := s.cfg.Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	safeBots := s.safeBoundBots()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot_id": bot.BotID, "groups": bot.Groups, "default_group_role": bot.DefaultGroupRole, "bots": safeBots})
 }
@@ -1289,10 +1451,12 @@ func (s *Server) handleConfigSystem(w http.ResponseWriter, r *http.Request) {
 			Codex       *string `json:"codex"`
 			Claude      *string `json:"claude"`
 			Antigravity *string `json:"antigravity"`
-			LarkCLI     *string `json:"lark_cli"`
 		} `json:"binaries"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
 	if body.ApprovalNotifyMode != "" {
 		s.cfg.Policy.ApprovalNotifyMode = body.ApprovalNotifyMode
 	}
@@ -1313,9 +1477,11 @@ func (s *Server) handleConfigSystem(w http.ResponseWriter, r *http.Request) {
 	if body.DefaultWorkspace != nil && strings.TrimSpace(*body.DefaultWorkspace) != "" {
 		ws := config.ExpandPath(*body.DefaultWorkspace)
 		s.cfg.Service.DefaultWorkspace = ws
-		pb := s.cfg.PrimaryBot()
-		pb.WorkspaceRoot = ws
-		s.cfg.UpsertBot(pb)
+		if len(s.cfg.BotsSnapshot()) > 0 {
+			pb := s.cfg.PrimaryBot()
+			pb.WorkspaceRoot = ws
+			s.cfg.UpsertBot(pb)
+		}
 	}
 	if body.HasPrivacyPaths {
 		cleaned := make([]string, 0, len(body.PrivacyDenyPaths))
@@ -1336,11 +1502,11 @@ func (s *Server) handleConfigSystem(w http.ResponseWriter, r *http.Request) {
 		if body.Binaries.Antigravity != nil {
 			s.cfg.Binaries.Antigravity = strings.TrimSpace(*body.Binaries.Antigravity)
 		}
-		if body.Binaries.LarkCLI != nil {
-			s.cfg.Binaries.LarkCLI = strings.TrimSpace(*body.Binaries.LarkCLI)
-		}
 	}
-	_ = s.cfg.Save()
+	if err := s.cfg.Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                 true,
 		"default_workspace":  s.cfg.Service.DefaultWorkspace,
@@ -1402,59 +1568,50 @@ func (s *Server) handleQRSetupStart(w http.ResponseWriter, r *http.Request) {
 		} else {
 			sess.Status = "succeeded"
 			sess.Result = res
-			// Auto-save newly created Feishu Bot into config and start WS immediately!
+			// Auto-save newly created Feishu Bot cleanly without ever inheriting DingTalk primary bot fields
 			name := strings.TrimSpace(body.BotName)
 			if name == "" {
 				name = "BotHub"
 			}
-			botID := s.cfg.AllocateBotID(name, res.AppID)
-			isPrimary := len(s.cfg.Bots) == 0 || s.cfg.Feishu.AppID == ""
-			if isPrimary {
-				s.cfg.Feishu.AppID = res.AppID
-				s.cfg.Feishu.AppSecret = res.AppSecret
-				s.cfg.Feishu.Brand = res.Brand
+			var savedBot config.BotConfig
+			if existing, ok := s.cfg.FindBotByPlatformApp(im.PlatformFeishu, res.AppID); ok {
+				existing.Name = name
+				existing.AppSecret = res.AppSecret
+				existing.Brand = res.Brand
 				if res.OwnerOpenID != "" {
-					s.cfg.Owner.OpenID = res.OwnerOpenID
+					existing.OwnerOpenID = res.OwnerOpenID
 				}
-				pb := s.cfg.PrimaryBot()
-				if botID != "" {
-					pb.BotID = botID
-				}
-				pb.Name = name
-				pb.IsPrimary = true
-				pb.AppID = res.AppID
-				pb.AppSecret = res.AppSecret
-				pb.Brand = res.Brand
-				pb.EnableRead = true
-				pb.EnableWrite = true
-				pb.EnableCasual = false
-				pb.DefaultGroupRole = "work_follow"
-				pb.ConsultProject = filepath.Join(s.cfg.Service.BotHubRoot, "bots", pb.BotID, "consult")
-				pb.WorkExecProject = filepath.Join(s.cfg.Service.BotHubRoot, "bots", pb.BotID, "work")
-				if res.OwnerOpenID != "" {
-					pb.OwnerOpenID = res.OwnerOpenID
-				}
-				s.cfg.UpsertBot(pb)
-				_ = s.cfg.EnsureDirs()
-				_ = s.cfg.Save()
-				if s.onBotAdded != nil {
-					s.onBotAdded(pb)
-				}
+				savedBot = existing
 			} else {
+				botID := s.cfg.AllocateBotID(name, res.AppID)
 				nb := s.cfg.NewBotDefaults(botID, name)
-				nb.IsPrimary = false
+				nb.Platform = im.PlatformFeishu
+				nb.IsPrimary = len(s.cfg.BotsSnapshot()) == 0
 				nb.AppID = res.AppID
 				nb.AppSecret = res.AppSecret
 				nb.Brand = res.Brand
 				if res.OwnerOpenID != "" {
 					nb.OwnerOpenID = res.OwnerOpenID
+					if s.cfg.Owner.OpenID == "" {
+						s.cfg.Owner.OpenID = res.OwnerOpenID
+					}
 				}
-				s.cfg.UpsertBot(nb)
-				_ = s.cfg.EnsureDirs()
-				_ = s.cfg.Save()
-				if s.onBotAdded != nil {
-					s.onBotAdded(nb)
-				}
+				savedBot = nb
+			}
+			if s.cfg.Feishu.AppID == "" || savedBot.IsPrimary {
+				s.cfg.Feishu.AppID = res.AppID
+				s.cfg.Feishu.AppSecret = res.AppSecret
+				s.cfg.Feishu.Brand = res.Brand
+			}
+			s.cfg.UpsertBot(savedBot)
+			if err := s.cfg.EnsureDirs(); err != nil {
+				sess.Status = "failed"
+				sess.Error = err.Error()
+			} else if err := s.cfg.Save(); err != nil {
+				sess.Status = "failed"
+				sess.Error = err.Error()
+			} else if s.onBotAdded != nil {
+				s.onBotAdded(savedBot)
 			}
 		}
 		sess.UpdatedAt = time.Now().Unix()
@@ -1541,19 +1698,33 @@ func (s *Server) handleDingTalkQRSetupStart(w http.ResponseWriter, r *http.Reque
 			if name == "" {
 				name = "钉钉助手"
 			}
-			botID := s.cfg.AllocateBotID(name, res.ClientID)
-			nb := s.cfg.NewBotDefaults(botID, name)
-			nb.Platform = im.PlatformDingTalk
-			nb.IsPrimary = len(s.cfg.Bots) == 0
-			nb.AppID = res.ClientID
-			nb.AppSecret = res.ClientSecret
-			nb.RobotCode = res.ClientID
-			nb.DefaultGroupRole = "work_mentions"
-			s.cfg.UpsertBot(nb)
-			_ = s.cfg.EnsureDirs()
-			_ = s.cfg.Save()
-			if s.onBotAdded != nil {
-				s.onBotAdded(nb)
+			var savedBot config.BotConfig
+			if existing, ok := s.cfg.FindBotByPlatformApp(im.PlatformDingTalk, res.ClientID); ok {
+				existing.Name = name
+				existing.AppSecret = res.ClientSecret
+				savedBot = existing
+			} else {
+				botID := s.cfg.AllocateBotID(name, res.ClientID)
+				nb := s.cfg.NewBotDefaults(botID, name)
+				nb.Platform = im.PlatformDingTalk
+				nb.IsPrimary = len(s.cfg.BotsSnapshot()) == 0
+				nb.AppID = res.ClientID
+				nb.AppSecret = res.ClientSecret
+				nb.RobotCode = res.ClientID
+				nb.Brand = "dingtalk"
+				nb.OwnerOpenID = "" // Never inherit Feishu owner_open_id; auto-binds on first DingTalk DM
+				nb.DefaultGroupRole = "work_mentions"
+				savedBot = nb
+			}
+			s.cfg.UpsertBot(savedBot)
+			if err := s.cfg.EnsureDirs(); err != nil {
+				sess.Status = "failed"
+				sess.Error = err.Error()
+			} else if err := s.cfg.Save(); err != nil {
+				sess.Status = "failed"
+				sess.Error = err.Error()
+			} else if s.onBotAdded != nil {
+				s.onBotAdded(savedBot)
 			}
 		}
 		sess.UpdatedAt = time.Now().Unix()

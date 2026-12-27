@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,18 +53,6 @@ func cleanRepoSlug(s string) string {
 	s = strings.TrimSuffix(s, ".git")
 	s = strings.Trim(s, "/")
 	return s
-}
-
-func parseGitHubSlug(remote string) string {
-	remote = strings.TrimSpace(remote)
-	if strings.HasPrefix(remote, "git@github.com:") {
-		return cleanRepoSlug(strings.TrimPrefix(remote, "git@github.com:"))
-	}
-	if strings.Contains(remote, "github.com/") {
-		idx := strings.Index(remote, "github.com/")
-		return cleanRepoSlug(remote[idx+len("github.com/"):])
-	}
-	return ""
 }
 
 func buildUpdateHTTPClient(cfg *config.Config, timeout time.Duration) *http.Client {
@@ -109,6 +98,47 @@ func normalizeSemver(v string) string {
 	v = strings.TrimSpace(v)
 	v = strings.TrimPrefix(v, "v")
 	return v
+}
+
+// compareSemver compares two semantic versions (ignoring -dirty / git describe suffixes after core major.minor.patch).
+// Returns 1 if a > b, -1 if a < b, 0 if equal or unparseable.
+func compareSemver(a, b string) int {
+	parse := func(raw string) ([3]int, bool) {
+		s := normalizeSemver(raw)
+		if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+			s = s[:idx]
+		}
+		parts := strings.Split(s, ".")
+		if len(parts) < 2 {
+			return [3]int{}, false
+		}
+		var nums [3]int
+		for i := 0; i < 3 && i < len(parts); i++ {
+			n, err := strconv.Atoi(parts[i])
+			if err != nil {
+				return [3]int{}, false
+			}
+			nums[i] = n
+		}
+		return nums, true
+	}
+	va, oka := parse(a)
+	vb, okb := parse(b)
+	if !oka || !okb {
+		if normalizeSemver(a) != normalizeSemver(b) {
+			return 1
+		}
+		return 0
+	}
+	for i := 0; i < 3; i++ {
+		if va[i] > vb[i] {
+			return 1
+		}
+		if va[i] < vb[i] {
+			return -1
+		}
+	}
+	return 0
 }
 
 // CheckUpdate checks GitHub Releases for a newer binary version without modifying any local files.
@@ -192,7 +222,7 @@ func CheckUpdate(ctx context.Context, cfg *config.Config, currentVersion string,
 
 	curNorm := normalizeSemver(currentVersion)
 	latNorm := normalizeSemver(info.LatestVersion)
-	if latNorm != "" && latNorm != curNorm {
+	if latNorm != "" && compareSemver(latNorm, curNorm) > 0 {
 		info.HasUpdate = true
 		info.CanAutoApply = info.DownloadURL != ""
 		if info.CanAutoApply {
@@ -205,6 +235,8 @@ func CheckUpdate(ctx context.Context, cfg *config.Config, currentVersion string,
 	}
 	return info
 }
+
+const maxUpdatePackageBytes = 128 << 20 // 128 MiB
 
 // ApplyUpdate downloads and atomically replaces ONLY the bot-hub binary (with .bak backup).
 // Local config.toml, SQLite state, and ~/.bot-hub/ data are NEVER touched or overwritten.
@@ -237,9 +269,12 @@ func ApplyUpdate(ctx context.Context, cfg *config.Config, currentVersion string)
 		return info, fmt.Errorf("下载更新包返回 HTTP %d", resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20)) // 128 MB max safety cap
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxUpdatePackageBytes+1))
 	if err != nil {
 		return info, fmt.Errorf("读取更新包失败：%w", err)
+	}
+	if int64(len(raw)) > maxUpdatePackageBytes {
+		return info, fmt.Errorf("更新包超过安全上限（128 MB），已中止升级")
 	}
 
 	var binData []byte
@@ -256,21 +291,35 @@ func ApplyUpdate(ctx context.Context, cfg *config.Config, currentVersion string)
 		return info, fmt.Errorf("校验失败：下载内容不是有效的可执行二进制文件，已中止升级")
 	}
 
-	// Atomic replacement in same directory; config.toml & state DB are completely untouched.
+	// Write unique temp binary in same directory, back up existing binary, then atomically rename into place.
 	dir := filepath.Dir(exePath)
-	tmpNew := filepath.Join(dir, ".bot-hub.upgrade.tmp")
-	bakPath := exePath + ".bak"
-	if err := os.WriteFile(tmpNew, binData, 0o755); err != nil {
-		return info, fmt.Errorf("写入新版本失败（请检查 %s 写权限）：%w", dir, err)
+	tmpFile, err := os.CreateTemp(dir, ".bot-hub.upgrade-*.tmp")
+	if err != nil {
+		return info, fmt.Errorf("创建临时升级文件失败（请检查 %s 写权限）：%w", dir, err)
 	}
-	_ = os.Remove(bakPath)
-	if err := os.Rename(exePath, bakPath); err != nil {
+	tmpNew := tmpFile.Name()
+	if _, err := tmpFile.Write(binData); err != nil {
+		_ = tmpFile.Close()
 		_ = os.Remove(tmpNew)
-		return info, fmt.Errorf("备份旧版本失败：%w", err)
+		return info, fmt.Errorf("写入新版本失败：%w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpNew)
+		return info, fmt.Errorf("关闭临时文件失败：%w", err)
+	}
+	if err := os.Chmod(tmpNew, 0o755); err != nil {
+		_ = os.Remove(tmpNew)
+		return info, fmt.Errorf("设置可执行权限失败：%w", err)
+	}
+
+	// Copy backup first so exePath is never absent on disk during rename
+	bakPath := exePath + ".bak"
+	if curBytes, rErr := os.ReadFile(exePath); rErr == nil {
+		_ = os.WriteFile(bakPath, curBytes, 0o755)
 	}
 	if err := os.Rename(tmpNew, exePath); err != nil {
-		_ = os.Rename(bakPath, exePath)
-		return info, fmt.Errorf("替换可执行文件失败（已回滚旧版本）：%w", err)
+		_ = os.Remove(tmpNew)
+		return info, fmt.Errorf("替换可执行文件失败：%w", err)
 	}
 
 	info.Message = fmt.Sprintf("已升级到 %s（旧版本已备份至 %s，本地配置与数据完整保留）", info.LatestVersion, bakPath)
@@ -297,7 +346,20 @@ func extractBinaryFromTarGz(raw []byte) ([]byte, error) {
 		}
 		base := filepath.Base(hdr.Name)
 		if base == "bot-hub" || strings.HasPrefix(base, "bot-hub-") || strings.HasPrefix(base, "bot-hub_") {
-			return io.ReadAll(io.LimitReader(tr, 128<<20))
+			if hdr.Size > maxUpdatePackageBytes {
+				return nil, fmt.Errorf("归档内二进制文件超过安全上限（128 MB）")
+			}
+			data, err := io.ReadAll(io.LimitReader(tr, maxUpdatePackageBytes+1))
+			if err != nil {
+				return nil, fmt.Errorf("读取归档二进制失败：%w", err)
+			}
+			if int64(len(data)) > maxUpdatePackageBytes {
+				return nil, fmt.Errorf("归档内二进制文件超过安全上限（128 MB）")
+			}
+			if hdr.Size > 0 && int64(len(data)) != hdr.Size {
+				return nil, fmt.Errorf("归档内二进制文件长度不完整（期望 %d，实际 %d）", hdr.Size, len(data))
+			}
+			return data, nil
 		}
 	}
 	return nil, fmt.Errorf("更新包中未找到 bot-hub 二进制文件")

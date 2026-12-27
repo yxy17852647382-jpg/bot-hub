@@ -20,11 +20,32 @@ type RouteDecision struct {
 }
 
 var (
-	todoCmdRe    = regexp.MustCompile(`(?i)(记个?待办|加个?待办|记录一下|记一下|待办[:：\s]|/todo\b)`)
-	stopCmdRe    = regexp.MustCompile(`(?i)^(/stop|停止|停一下|取消任务|别查了|不用查了)$`)
-	writeHintsRe = regexp.MustCompile(`(?i)(帮我改|修改代码|修复|重构|写代码|新增功能|提交|建个表|改一下|实现一下|加上|删掉|更新配置|提个\s*PR|提个\s*MR|fix\s+bug|implement|refactor)`)
-	readHintsRe  = regexp.MustCompile(`(?i)(查一下|排查|看看代码|日志|报错|异常|怎么实现|逻辑|链路|架构|接口|数据库|SQL|为什么|原因|分析一下|review|评审|代码里)`)
+	todoCmdRe      = regexp.MustCompile(`(?i)(记个?待办|加个?待办|记录一下|记一下|待办[:：\s]|/todo\b)`)
+	stopCmdRe      = regexp.MustCompile(`(?i)^(/stop|停止|停一下|取消任务|别查了|不用查了)$`)
+	readOnlyDenyRe = regexp.MustCompile(`(?i)(不要改|别改|先别改|先不改|不要修改|别修改|不用改|只读|只查|只看|仅分析|仅评审|先评审|先看方案|不要提交|别提交|不要动代码|不改代码)`)
+	writeHintsRe   = regexp.MustCompile(`(?i)(帮我改|开始改|去改|直接改|改吧|先改|动手改|修改代码|修复|重构|写代码|新增功能|提交|建个表|改一下|实现一下|加上|删掉|更新配置|提个\s*PR|提个\s*MR|fix\s+bug|implement|refactor)`)
+	readHintsRe    = regexp.MustCompile(`(?i)(查一下|排查|看看代码|日志|报错|异常|怎么实现|逻辑|链路|架构|接口|数据库|SQL|为什么|原因|分析一下|review|评审|代码里)`)
 )
+
+// IsStopCommand reports whether text is an explicit stop instruction.
+func IsStopCommand(text string) bool {
+	return stopCmdRe.MatchString(strings.TrimSpace(text))
+}
+
+// IsTodoCommand reports whether text is an explicit todo creation instruction.
+func IsTodoCommand(text string) bool {
+	return todoCmdRe.MatchString(strings.TrimSpace(text))
+}
+
+// IsWriteHint reports whether text explicitly requests code/config modifications
+// without explicit read-only / do-not-modify constraints.
+func IsWriteHint(text string) bool {
+	clean := strings.TrimSpace(text)
+	if clean == "" || readOnlyDenyRe.MatchString(clean) {
+		return false
+	}
+	return writeHintsRe.MatchString(clean)
+}
 
 type Classifier struct {
 	cfg  *config.Config
@@ -57,19 +78,31 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, text st
 		return RouteDecision{Route: "todo", Title: trimTitle(title), Priority: prio, Reason: "todo_command"}
 	}
 
+	// Blocked groups ignore all messages regardless of @mention
+	if !isP2P && groupRole == "ignore" {
+		return RouteDecision{Route: "ignore", Reason: "group_ignored"}
+	}
+
 	// Group role filtering for non-mentioned messages
 	if !isP2P && !isMentioned {
 		switch groupRole {
-		case "ignore", "work_mentions", "casual_mention":
+		case "work_mentions", "work_follow", "casual_mention", "casual_follow":
 			return RouteDecision{Route: "ignore", Reason: "not_mentioned"}
 		}
 	}
 
-	// Fast deterministic work intent detection
-	if writeHintsRe.MatchString(clean) && bot.EnableWrite {
+	// Explicit read-only / do-not-modify constraint takes precedence over write keywords
+	if readOnlyDenyRe.MatchString(clean) && bot.EnableRead {
+		return RouteDecision{Route: "work_read", Title: trimTitle(clean), Reason: "read_keyword"}
+	}
+
+	// Fast deterministic work intent detection (when both read & write keywords match, defer to LLM)
+	hasWrite := writeHintsRe.MatchString(clean)
+	hasRead := readHintsRe.MatchString(clean)
+	if hasWrite && !hasRead && bot.EnableWrite {
 		return RouteDecision{Route: "work_write", Title: trimTitle(clean), Reason: "write_keyword"}
 	}
-	if readHintsRe.MatchString(clean) && bot.EnableRead {
+	if hasRead && !hasWrite && bot.EnableRead {
 		return RouteDecision{Route: "work_read", Title: trimTitle(clean), Reason: "read_keyword"}
 	}
 
@@ -160,7 +193,11 @@ func (c *Classifier) GenerateCasualReply(ctx context.Context, bot config.BotConf
 
 // GeneratePersonalDraft decides whether an incoming personal message actually needs a reply,
 // and if so generates a concise summary + draft on behalf of the owner.
-func (c *Classifier) GeneratePersonalDraft(ctx context.Context, bot config.BotConfig, senderName, chatName, text string) (needReply bool, summary string, draft string, err error) {
+func (c *Classifier) GeneratePersonalDraft(ctx context.Context, bot config.BotConfig, senderName, chatName, text string, allowCasual bool) (needReply bool, summary string, draft string, err error) {
+	casualRule := "3. 如果是纯寒暄、打招呼、闲聊或非工作事务，不需要回复 -> need_reply=false。"
+	if allowCasual {
+		casualRule = "3. 允许回复日常寒暄或轻松提问，礼貌简洁即可。"
+	}
 	prompt := fmt.Sprintf(`你正在帮用户「%s」判断是否需要回复一条消息，并在需要时起草回复草稿。
 来源：%s（%s）
 对方发来：%s
@@ -168,10 +205,11 @@ func (c *Classifier) GeneratePersonalDraft(ctx context.Context, bot config.BotCo
 判断规则：
 1. 如果是系统通知、发布成功播报、告警/监控推送、审批结果通知、机器人自动推送，或纯结束语（如「好的」「收到」「谢谢」「OK」），不需要回复 -> need_reply=false。
 2. 只有当对方确实在向用户提问、请求协助、需要确认或有明确互动需求时 -> need_reply=true。
+%s
 
 请只输出严格 JSON：
 {"need_reply":true,"summary":"一句话概括对方核心诉求","draft":"可直接发出的自然得体回复草稿（中文，简洁；need_reply为false时留空）"}`,
-		bot.OwnerName, senderName, chatName, text)
+		bot.OwnerName, senderName, chatName, text, casualRule)
 	res := c.exec.Run(ctx, RunRequest{
 		BotID:   bot.BotID,
 		Engine:  bot.CasualAgent,
@@ -179,26 +217,31 @@ func (c *Classifier) GeneratePersonalDraft(ctx context.Context, bot config.BotCo
 		Effort:  bot.CasualEffort,
 		Fast:    bot.CasualFast,
 		Access:  "casual",
+		IsOwner: true,
 		Prompt:  prompt,
 		Timeout: 45 * time.Second,
 	})
 	if !res.OK {
 		return false, "", "", fmt.Errorf("%s", res.ErrorText)
 	}
+	obj := extractLastJSONObject(res.ReplyText)
+	if obj == nil {
+		return false, "", "", fmt.Errorf("模型未返回合法 JSON")
+	}
 	var parsed struct {
 		NeedReply *bool  `json:"need_reply"`
 		Summary   string `json:"summary"`
 		Draft     string `json:"draft"`
 	}
-	if obj := extractLastJSONObject(res.ReplyText); obj != nil {
-		b, _ := json.Marshal(obj)
-		_ = json.Unmarshal(b, &parsed)
+	b, _ := json.Marshal(obj)
+	if err := json.Unmarshal(b, &parsed); err != nil || parsed.NeedReply == nil {
+		return false, "", "", fmt.Errorf("模型返回缺少 need_reply 字段")
 	}
-	if parsed.NeedReply != nil && !*parsed.NeedReply {
+	if !*parsed.NeedReply {
 		return false, "", "", nil
 	}
 	if strings.TrimSpace(parsed.Draft) == "" {
-		return false, "", "", nil
+		return false, "", "", fmt.Errorf("模型判定需回复但草稿为空")
 	}
 	if parsed.Summary == "" {
 		parsed.Summary = trimTitle(text)

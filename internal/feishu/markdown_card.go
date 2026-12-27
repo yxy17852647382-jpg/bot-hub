@@ -100,35 +100,96 @@ func ShouldRenderMarkdown(text string) bool {
 }
 
 // SanitizeMarkdownURLs rewrites non-HTTP(S) markdown links (e.g. file:// or relative paths)
-// to plain text so Feishu never rejects the message with code 230001 (invalid href).
+// to plain text ONLY outside fenced and inline code blocks so Feishu never rejects code examples or links.
 func SanitizeMarkdownURLs(md string) string {
-	var b strings.Builder
-	last := 0
-	for _, loc := range reMdLink.FindAllStringSubmatchIndex(md, -1) {
-		if len(loc) < 6 {
+	sanitizeInline := func(line string) string {
+		// Split by inline code spans (`...`) so code literals stay untouched
+		var out strings.Builder
+		i := 0
+		for i < len(line) {
+			if line[i] == '`' {
+				tickEnd := i
+				for tickEnd < len(line) && line[tickEnd] == '`' {
+					tickEnd++
+				}
+				ticks := line[i:tickEnd]
+				closeIdx := strings.Index(line[tickEnd:], ticks)
+				if closeIdx >= 0 {
+					end := tickEnd + closeIdx + len(ticks)
+					out.WriteString(line[i:end])
+					i = end
+					continue
+				}
+			}
+			nextTick := strings.IndexByte(line[i:], '`')
+			segEnd := len(line)
+			if nextTick >= 0 {
+				segEnd = i + nextTick
+			}
+			seg := line[i:segEnd]
+			last := 0
+			for _, loc := range reMdLink.FindAllStringSubmatchIndex(seg, -1) {
+				if len(loc) < 6 {
+					continue
+				}
+				start, end := loc[0], loc[1]
+				if start > 0 && seg[start-1] == '!' {
+					continue
+				}
+				out.WriteString(seg[last:start])
+				label := seg[loc[2]:loc[3]]
+				href := strings.TrimSpace(seg[loc[4]:loc[5]])
+				if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") {
+					out.WriteString(seg[start:end])
+				} else if label != "" {
+					out.WriteString("`" + label + "`")
+				} else {
+					out.WriteString(href)
+				}
+				last = end
+			}
+			out.WriteString(seg[last:])
+			i = segEnd
+		}
+		return out.String()
+	}
+
+	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	var fenceChar byte
+	fenceLen := 0
+	for idx, line := range lines {
+		if ch, n := parseFenceMarker(line); n > 0 {
+			if fenceLen == 0 {
+				fenceChar, fenceLen = ch, n
+			} else if ch == fenceChar && n >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(ch))) == "" {
+				fenceChar, fenceLen = 0, 0
+			}
 			continue
 		}
-		start, end := loc[0], loc[1]
-		if start > 0 && md[start-1] == '!' {
-			continue
+		if fenceLen == 0 {
+			lines[idx] = sanitizeInline(line)
 		}
-		b.WriteString(md[last:start])
-		label := md[loc[2]:loc[3]]
-		href := strings.TrimSpace(md[loc[4]:loc[5]])
-		if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") {
-			b.WriteString(md[start:end])
-		} else if label != "" {
-			b.WriteString("`" + label + "`")
-		} else {
-			b.WriteString(href)
-		}
-		last = end
 	}
-	if last == 0 {
-		return md
+	return strings.Join(lines, "\n")
+}
+
+func parseFenceMarker(line string) (byte, int) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 {
+		return 0, 0
 	}
-	b.WriteString(md[last:])
-	return b.String()
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0
+	}
+	return ch, n
 }
 
 // PreprocessFeishuMarkdown normalizes line endings and guarantees code fences begin on a new line
@@ -136,28 +197,34 @@ func SanitizeMarkdownURLs(md string) string {
 func PreprocessFeishuMarkdown(md string) string {
 	norm := strings.ReplaceAll(md, "\r\n", "\n")
 
-	// Ensure ``` starts on a fresh line unless already at start of string/line.
+	// Ensure ``` starts on a fresh line only when preceded by non-backtick non-newline char.
 	var fenceFixed strings.Builder
 	fenceFixed.Grow(len(norm) + 32)
 	for i := 0; i < len(norm); i++ {
-		if i > 0 && norm[i] == '`' && i+2 < len(norm) && norm[i+1] == '`' && norm[i+2] == '`' && norm[i-1] != '\n' {
+		if i > 0 && norm[i] == '`' && norm[i-1] != '\n' && norm[i-1] != '`' &&
+			i+2 < len(norm) && norm[i+1] == '`' && norm[i+2] == '`' {
 			fenceFixed.WriteByte('\n')
 		}
 		fenceFixed.WriteByte(norm[i])
 	}
 
-	// Ensure a blank line before GFM table headers (outside code fences).
+	// Ensure a blank line before GFM table headers (outside matched code fences).
 	lines := strings.Split(fenceFixed.String(), "\n")
 	out := make([]string, 0, len(lines)+4)
-	inFence := false
+	var fenceChar byte
+	fenceLen := 0
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if reFenceLine.MatchString(line) {
-			inFence = !inFence
+		if ch, n := parseFenceMarker(line); n > 0 {
+			if fenceLen == 0 {
+				fenceChar, fenceLen = ch, n
+			} else if ch == fenceChar && n >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(ch))) == "" {
+				fenceChar, fenceLen = 0, 0
+			}
 			out = append(out, line)
 			continue
 		}
-		if !inFence && i+1 < len(lines) && strings.Contains(line, "|") && reTableSep.MatchString(lines[i+1]) {
+		if fenceLen == 0 && i+1 < len(lines) && strings.Contains(line, "|") && reTableSep.MatchString(lines[i+1]) {
 			if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
 				out = append(out, "")
 			}
@@ -346,11 +413,9 @@ func computeTableColumnWidths(headers []string, parsedRows [][]string) []string 
 
 func buildFeishuTableElement(headerLine, sepLine string, bodyLines []string) map[string]any {
 	headers := splitTableRow(headerLine)
-	if len(headers) == 0 {
+	if len(headers) == 0 || len(headers) > maxTableColumns {
+		// Never silently drop columns when table exceeds Feishu's 50-column limit; caller falls back to fenced block.
 		return nil
-	}
-	if len(headers) > maxTableColumns {
-		headers = headers[:maxTableColumns]
 	}
 	colCount := len(headers)
 	aligns := parseTableAlignments(sepLine, colCount)
@@ -429,16 +494,21 @@ func BuildRichMarkdownCard(text string) map[string]any {
 		}
 	}
 
-	inFence := false
+	var fenceChar byte
+	fenceLen := 0
 	tableCount := 0
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if reFenceLine.MatchString(line) {
-			inFence = !inFence
+		if ch, n := parseFenceMarker(line); n > 0 {
+			if fenceLen == 0 {
+				fenceChar, fenceLen = ch, n
+			} else if ch == fenceChar && n >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(ch))) == "" {
+				fenceChar, fenceLen = 0, 0
+			}
 			mdBuf = append(mdBuf, line)
 			continue
 		}
-		if !inFence && i+1 < len(lines) && strings.Contains(line, "|") && reTableSep.MatchString(lines[i+1]) {
+		if fenceLen == 0 && i+1 < len(lines) && strings.Contains(line, "|") && reTableSep.MatchString(lines[i+1]) {
 			headerLine := line
 			sepLine := lines[i+1]
 			var bodyLines []string
@@ -459,17 +529,16 @@ func BuildRichMarkdownCard(text string) map[string]any {
 					i = j - 1
 					continue
 				}
-			} else {
-				// Feishu rejects a 6th native table in one card; preserve remaining tables cleanly as fenced block.
-				flushMD()
-				rawTbl := strings.Join(lines[i:j], "\n")
-				elements = append(elements, map[string]any{
-					"tag":     "markdown",
-					"content": "```\n" + rawTbl + "\n```",
-				})
-				i = j - 1
-				continue
 			}
+			// Exceeds native table count or column limit: preserve full raw table cleanly as fenced block.
+			flushMD()
+			rawTbl := strings.Join(lines[i:j], "\n")
+			elements = append(elements, map[string]any{
+				"tag":     "markdown",
+				"content": "```\n" + rawTbl + "\n```",
+			})
+			i = j - 1
+			continue
 		}
 		mdBuf = append(mdBuf, line)
 	}

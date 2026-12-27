@@ -71,6 +71,7 @@ var DefaultUserScopes = []string{
 // DefaultBotEvents lists the Feishu long-connection event subscriptions pre-bound on creation.
 var DefaultBotEvents = []string{
 	"im.message.receive_v1",
+	"im.message.recalled_v1",
 	"im.chat.access_event.bot_p2p_chat_entered_v1",
 }
 

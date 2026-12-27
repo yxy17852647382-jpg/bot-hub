@@ -1,6 +1,7 @@
 package takeover
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -83,12 +84,20 @@ func (c *OrcaClient) LaunchChat(ctx context.Context, p LaunchParams) (string, er
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(runCtx, bin, args...).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("orca agent launch 失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		errOut := strings.TrimSpace(stderr.String())
+		if errOut == "" {
+			errOut = strings.TrimSpace(stdout.String())
+		}
+		return "", fmt.Errorf("orca agent launch 失败: %v (%s)", err, errOut)
 	}
+	rawOut := strings.TrimSpace(stdout.String())
 	var parsed map[string]any
-	if err := json.Unmarshal(out, &parsed); err == nil {
+	if err := json.Unmarshal([]byte(rawOut), &parsed); err == nil {
 		if res, ok := parsed["result"].(map[string]any); ok {
 			for _, k := range []string{"orcaSessionId", "sessionId", "id"} {
 				if s, ok := res[k].(string); ok && s != "" {
@@ -96,8 +105,13 @@ func (c *OrcaClient) LaunchChat(ctx context.Context, p LaunchParams) (string, er
 				}
 			}
 		}
+		for _, k := range []string{"orcaSessionId", "sessionId", "id"} {
+			if s, ok := parsed[k].(string); ok && s != "" {
+				return s, nil
+			}
+		}
 	}
-	return fmt.Sprintf("orca-%d", time.Now().Unix()), nil
+	return "", fmt.Errorf("orca agent launch 未返回有效会话 ID (%s)", rawOut)
 }
 
 func (c *OrcaClient) FocusSession(ctx context.Context, orcaSessionID string) error {

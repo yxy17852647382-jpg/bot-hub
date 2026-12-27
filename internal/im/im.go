@@ -27,6 +27,7 @@ type IncomingMessage struct {
 	MessageID      string
 	RootID         string
 	ParentID       string
+	ThreadID       string
 	ChatID         string
 	ChatName       string // optional inline chat title (e.g. DingTalk conversationTitle)
 	ChatType       string // "p2p" | "group"
@@ -69,6 +70,25 @@ type ChatSummary struct {
 	ChatMode    string `json:"chat_mode"`
 }
 
+// HistoryMessage 表示一条可用于上下文注入的历史或引用消息。
+type HistoryMessage struct {
+	MessageID    string
+	ParentID     string
+	RootID       string
+	ThreadID     string
+	SenderID     string
+	SenderName   string
+	SenderType   string // "user" | "app"
+	MessageType  string
+	Text         string
+	CreateTimeMs int64
+}
+
+// RecallAware 表示支持消息撤回回调的 IM 客户端。
+type RecallAware interface {
+	SetRecallHandler(onRecall func(botID, chatID, messageID string))
+}
+
 // Client is the unified IM transport implemented by both Feishu and DingTalk bot clients.
 type Client interface {
 	Platform() string
@@ -87,6 +107,8 @@ type Client interface {
 	DeleteReaction(ctx context.Context, messageID, reactionID string) error
 	DownloadAttachments(ctx context.Context, messageID, msgType, contentRaw, destRoot string) []Attachment
 	GetMessageDetail(ctx context.Context, messageID string) (text string, msgType string, contentRaw string, err error)
+	GetReplyChain(ctx context.Context, parentID string, maxDepth int, destRoot string) ([]HistoryMessage, []Attachment, error)
+	ListRecentMessages(ctx context.Context, containerType, containerID string, limit int) ([]HistoryMessage, error)
 	UploadAndSendImage(ctx context.Context, imagePath, replyMessageID, chatID string, inThread bool) (string, error)
 	ListChats(ctx context.Context) ([]ChatSummary, error)
 	ResolveChatName(ctx context.Context, chatID string) string

@@ -16,55 +16,6 @@ type DeliveryTarget struct {
 	SendAs string `json:"send_as,omitempty"` // "bot" | "user"
 }
 
-// UnmarshalJSON accepts both the canonical frontend schema (kind/chat_id/open_id/label/send_as)
-// and legacy Go fields (type/chat_name/sender_mode) so historical rows migrate seamlessly.
-func (d *DeliveryTarget) UnmarshalJSON(data []byte) error {
-	var raw struct {
-		Kind       string `json:"kind"`
-		Type       string `json:"type"`
-		ChatID     string `json:"chat_id"`
-		OpenID     string `json:"open_id"`
-		Target     string `json:"target"`
-		Label      string `json:"label"`
-		ChatName   string `json:"chat_name"`
-		SendAs     string `json:"send_as"`
-		SenderMode string `json:"sender_mode"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	kind := strings.TrimSpace(raw.Kind)
-	if kind == "" {
-		kind = strings.TrimSpace(raw.Type)
-	}
-	switch kind {
-	case "group":
-		kind = "chat"
-	}
-	d.Kind = kind
-	d.ChatID = strings.TrimSpace(raw.ChatID)
-	d.OpenID = strings.TrimSpace(raw.OpenID)
-	if d.Kind == "chat" && d.ChatID == "" {
-		d.ChatID = strings.TrimSpace(raw.Target)
-	}
-	if d.Kind == "user" && d.OpenID == "" {
-		d.OpenID = strings.TrimSpace(raw.Target)
-	}
-	d.Label = strings.TrimSpace(raw.Label)
-	if d.Label == "" {
-		d.Label = strings.TrimSpace(raw.ChatName)
-	}
-	sendAs := strings.TrimSpace(raw.SendAs)
-	if sendAs == "" {
-		sendAs = strings.TrimSpace(raw.SenderMode)
-	}
-	if sendAs == "personal" {
-		sendAs = "user"
-	}
-	d.SendAs = sendAs
-	return nil
-}
-
 func NormalizeDeliveryTargets(in []DeliveryTarget) []DeliveryTarget {
 	out := make([]DeliveryTarget, 0, len(in))
 	seen := make(map[string]struct{}, len(in))
@@ -191,9 +142,6 @@ func (s *Store) UpsertScheduledJob(j ScheduledJob) (ScheduledJob, error) {
 	if j.Access == "" {
 		j.Access = "read"
 	}
-	if j.DeliveryMode == "record_only" {
-		j.DeliveryMode = "none"
-	}
 	if j.DeliveryMode == "" {
 		j.DeliveryMode = "targets"
 	}
@@ -287,9 +235,6 @@ func (s *Store) ListScheduledJobs(botID string) ([]ScheduledJob, error) {
 		}
 		j.Enabled = en != 0
 		j.NotifyOnFailure = nof != 0
-		if j.DeliveryMode == "record_only" {
-			j.DeliveryMode = "none"
-		}
 		if ls.Valid {
 			v := ls.Float64
 			j.LastScheduledAt = &v
@@ -311,16 +256,53 @@ func (s *Store) ListScheduledJobs(botID string) ([]ScheduledJob, error) {
 }
 
 func (s *Store) GetScheduledJob(jobID string) (*ScheduledJob, error) {
-	jobs, err := s.ListScheduledJobs("")
-	if err != nil {
+	if strings.TrimSpace(jobID) == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT job_id, name, enabled, bot_id, cron_expr, timezone, prompt, access,
+		agent_override, model_override, effort_override, fast_override,
+		delivery_mode, delivery_targets_json, notify_on_failure, timeout_seconds, missed_grace_minutes,
+		last_scheduled_at, last_run_at, last_status, last_error, last_run_id, next_run_at,
+		created_at, updated_at FROM scheduled_jobs WHERE job_id = ?`, jobID)
+	var j ScheduledJob
+	var en, nof int
+	var tj string
+	var ls, lr, nr sql.NullFloat64
+	if err := row.Scan(
+		&j.JobID, &j.Name, &en, &j.BotID, &j.CronExpr, &j.Timezone, &j.Prompt, &j.Access,
+		&j.AgentOverride, &j.ModelOverride, &j.EffortOverride, &j.FastOverride,
+		&j.DeliveryMode, &tj, &nof, &j.TimeoutSeconds, &j.MissedGraceMinutes,
+		&ls, &lr, &j.LastStatus, &j.LastError, &j.LastRunID, &nr,
+		&j.CreatedAt, &j.UpdatedAt,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
 		return nil, err
 	}
-	for i := range jobs {
-		if jobs[i].JobID == jobID {
-			return &jobs[i], nil
-		}
+	j.Enabled = en != 0
+	j.NotifyOnFailure = nof != 0
+	if ls.Valid {
+		v := ls.Float64
+		j.LastScheduledAt = &v
 	}
-	return nil, nil
+	if lr.Valid {
+		v := lr.Float64
+		j.LastRunAt = &v
+	}
+	if nr.Valid {
+		v := nr.Float64
+		j.NextRunAt = &v
+	}
+	var rawTargets []DeliveryTarget
+	_ = json.Unmarshal([]byte(tj), &rawTargets)
+	j.DeliveryTargets = NormalizeDeliveryTargets(rawTargets)
+	return &j, nil
+}
+
+func (s *Store) DisableScheduledJobsByBot(botID string) error {
+	_, err := s.db.Exec(`UPDATE scheduled_jobs SET enabled = 0, next_run_at = NULL, updated_at = ? WHERE bot_id = ?`, nowFloat(), botID)
+	return err
 }
 
 func (s *Store) ToggleScheduledJob(jobID string, enabled bool) error {
@@ -338,7 +320,8 @@ func (s *Store) DeleteScheduledJob(jobID string) error {
 }
 
 func (s *Store) RecordScheduledJobRun(r ScheduledJobRun) (ScheduledJobRun, error) {
-	if r.RunID == "" {
+	isNew := r.RunID == ""
+	if isNew {
 		r.RunID = newShortID("RUN")
 	}
 	if r.StartedAt == 0 {
@@ -348,24 +331,78 @@ func (s *Store) RecordScheduledJobRun(r ScheduledJobRun) (ScheduledJobRun, error
 		r.Delivered = []DeliveryReceipt{}
 	}
 	dbBytes, _ := json.Marshal(r.Delivered)
-	_, err := s.db.Exec(`INSERT OR REPLACE INTO scheduled_job_runs (
-		run_id, job_id, job_name, bot_id, trigger_kind, status, engine, model, access,
-		session_id, output_text, error_text, delivery_summary, delivered_json, started_at, finished_at, duration_ms
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.RunID, r.JobID, r.JobName, r.BotID, r.TriggerKind, r.Status, r.Engine, r.Model, r.Access,
-		r.SessionID, r.OutputText, r.ErrorText, r.DeliverySummary, string(dbBytes), r.StartedAt, r.FinishedAt, r.DurationMs,
-	)
-	if err == nil {
-		if r.Status == "running" {
-			_, _ = s.db.Exec(`UPDATE scheduled_jobs SET last_status = 'running', last_run_id = ?, updated_at = ? WHERE job_id = ?`,
-				r.RunID, nowFloat(), r.JobID)
-		} else {
-			_, _ = s.db.Exec(`UPDATE scheduled_jobs SET last_run_at = ?, last_status = ?, last_error = ?, last_run_id = ?, updated_at = ? WHERE job_id = ?`,
-				nowFloat(), r.Status, r.ErrorText, r.RunID, nowFloat(), r.JobID)
-		}
-		s.Publish("cron_updated", r)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return r, err
 	}
-	return r, err
+	if isNew {
+		_, err = tx.Exec(`INSERT INTO scheduled_job_runs (
+			run_id, job_id, job_name, bot_id, trigger_kind, status, engine, model, access,
+			session_id, output_text, error_text, delivery_summary, delivered_json, started_at, finished_at, duration_ms
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.RunID, r.JobID, r.JobName, r.BotID, r.TriggerKind, r.Status, r.Engine, r.Model, r.Access,
+			r.SessionID, r.OutputText, r.ErrorText, r.DeliverySummary, string(dbBytes), r.StartedAt, r.FinishedAt, r.DurationMs,
+		)
+	} else {
+		_, err = tx.Exec(`UPDATE scheduled_job_runs SET
+			status = ?, engine = ?, model = ?, access = ?, session_id = ?, output_text = ?,
+			error_text = ?, delivery_summary = ?, delivered_json = ?, finished_at = ?, duration_ms = ?
+			WHERE run_id = ?`,
+			r.Status, r.Engine, r.Model, r.Access, r.SessionID, r.OutputText,
+			r.ErrorText, r.DeliverySummary, string(dbBytes), r.FinishedAt, r.DurationMs, r.RunID,
+		)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return r, err
+	}
+	now := nowFloat()
+	if r.Status == "running" {
+		_, err = tx.Exec(`UPDATE scheduled_jobs SET last_status = 'running', last_run_id = ?, updated_at = ? WHERE job_id = ?`,
+			r.RunID, now, r.JobID)
+	} else {
+		_, err = tx.Exec(`UPDATE scheduled_jobs SET last_run_at = ?, last_status = ?, last_error = ?, last_run_id = ?, updated_at = ? WHERE job_id = ?`,
+			now, r.Status, r.ErrorText, r.RunID, now, r.JobID)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return r, err
+	}
+	if err = tx.Commit(); err != nil {
+		return r, err
+	}
+	s.Publish("cron_updated", r)
+	return r, nil
+}
+
+func (s *Store) GetScheduledJobRun(runID string) (*ScheduledJobRun, error) {
+	if strings.TrimSpace(runID) == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT run_id, job_id, job_name, bot_id, trigger_kind, status, engine, model, access,
+		session_id, output_text, error_text, delivery_summary, delivered_json, started_at, finished_at, duration_ms
+		FROM scheduled_job_runs WHERE run_id = ?`, runID)
+	var r ScheduledJobRun
+	var fin sql.NullFloat64
+	var dj string
+	if err := row.Scan(
+		&r.RunID, &r.JobID, &r.JobName, &r.BotID, &r.TriggerKind, &r.Status, &r.Engine, &r.Model, &r.Access,
+		&r.SessionID, &r.OutputText, &r.ErrorText, &r.DeliverySummary, &dj, &r.StartedAt, &fin, &r.DurationMs,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if fin.Valid {
+		v := fin.Float64
+		r.FinishedAt = &v
+	}
+	_ = json.Unmarshal([]byte(dj), &r.Delivered)
+	if r.Delivered == nil {
+		r.Delivered = []DeliveryReceipt{}
+	}
+	return &r, nil
 }
 
 func (s *Store) ListScheduledJobRuns(jobID string, limit int) ([]ScheduledJobRun, error) {
@@ -628,6 +665,59 @@ func (s *Store) DeletePersonalRule(chatID string) error {
 	return err
 }
 
+// UpdatePersonalRuntimeState updates ONLY polling runtime fields (cursors, last_poll_at, last_error)
+// without touching user-editable custody settings so concurrent UI saves are never overwritten.
+func (s *Store) UpdatePersonalRuntimeState(platform string, lastPollAt float64, lastDM, lastGroup *float64, lastErr string) error {
+	now := nowFloat()
+	if strings.EqualFold(strings.TrimSpace(platform), "dingtalk") {
+		cur := s.GetPersonalConfigFor("dingtalk")
+		if lastPollAt > 0 {
+			cur.LastPollAt = lastPollAt
+		}
+		if lastDM != nil {
+			cur.LastDMCursorTs = *lastDM
+		}
+		if lastGroup != nil {
+			cur.LastGroupCursorTs = *lastGroup
+		}
+		cur.LastError = lastErr
+		cur.UpdatedAt = now
+		raw, _ := json.Marshal(cur)
+		_, err := s.db.Exec(`INSERT OR REPLACE INTO personal_custody_platform_configs (platform, config_json, updated_at) VALUES ('dingtalk', ?, ?)`,
+			string(raw), now)
+		return err
+	}
+	// Ensure row id=1 exists before partial update
+	cur := s.GetPersonalConfigFor("feishu")
+	if cur.UpdatedAt == 0 {
+		_ = s.SavePersonalConfigFor("feishu", cur)
+	}
+	sets := []string{"last_error = ?", "updated_at = ?"}
+	args := []any{lastErr, now}
+	if lastPollAt > 0 {
+		sets = append(sets, "last_poll_at = ?")
+		args = append(args, lastPollAt)
+	}
+	if lastDM != nil {
+		sets = append(sets, "last_dm_cursor_ts = ?")
+		args = append(args, *lastDM)
+	}
+	if lastGroup != nil {
+		sets = append(sets, "last_group_cursor_ts = ?")
+		args = append(args, *lastGroup)
+	}
+	_, err := s.db.Exec(`UPDATE personal_custody_config SET `+strings.Join(sets, ", ")+` WHERE id = 1`, args...)
+	return err
+}
+
+func (s *Store) IsPersonalMessageSeen(messageID string) bool {
+	if strings.TrimSpace(messageID) == "" {
+		return false
+	}
+	var one int
+	return s.db.QueryRow(`SELECT 1 FROM personal_seen_messages WHERE message_id = ?`, messageID).Scan(&one) == nil
+}
+
 func (s *Store) MarkPersonalMessageSeen(messageID, chatID, chatType string) bool {
 	res, err := s.db.Exec(`INSERT OR IGNORE INTO personal_seen_messages (message_id, chat_id, chat_type, created_at) VALUES (?,?,?,?)`,
 		messageID, chatID, chatType, nowFloat())
@@ -668,12 +758,22 @@ func (s *Store) CreatePersonalDraft(d PersonalDraft) (PersonalDraft, error) {
 }
 
 func (s *Store) ListPersonalDrafts(status string, limit int) ([]PersonalDraft, error) {
+	return s.ListPersonalDraftsFiltered("", status, limit)
+}
+
+func (s *Store) ListPersonalDraftsFiltered(botID, status string, limit int) ([]PersonalDraft, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 80
 	}
 	where := []string{"1=1"}
 	args := []any{}
-	if status != "" && status != "all" {
+	if strings.TrimSpace(botID) != "" {
+		where = append(where, "bot_id = ?")
+		args = append(args, strings.TrimSpace(botID))
+	}
+	if status == "pending" {
+		where = append(where, "status IN ('pending', 'approval_needed')")
+	} else if status != "" && status != "all" {
 		where = append(where, "status = ?")
 		args = append(args, status)
 	}
@@ -711,16 +811,49 @@ func (s *Store) ListPersonalDrafts(status string, limit int) ([]PersonalDraft, e
 }
 
 func (s *Store) GetPersonalDraft(draftID string) (*PersonalDraft, error) {
-	list, err := s.ListPersonalDrafts("all", 200)
-	if err != nil {
+	if strings.TrimSpace(draftID) == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT draft_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
+		trigger_message_id, reply_target_message_id, trigger_text, context_preview,
+		bot_id, bot_name, route_kind, analysis_summary, draft_text, sent_text,
+		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text,
+		created_at, updated_at, decided_at
+		FROM personal_drafts WHERE draft_id = ?`, draftID)
+	var d PersonalDraft
+	var dec sql.NullFloat64
+	if err := row.Scan(
+		&d.DraftID, &d.ChatID, &d.ChatType, &d.ChatName, &d.SenderOpenID, &d.SenderName, &d.TopicTitle,
+		&d.TriggerMessageID, &d.ReplyTargetMessageID, &d.TriggerText, &d.ContextPreview,
+		&d.BotID, &d.BotName, &d.RouteKind, &d.AnalysisSummary, &d.DraftText, &d.SentText,
+		&d.Status, &d.Mode, &d.ChatAppLink, &d.CardMessageID, &d.TodoID, &d.WorkID, &d.ErrorText,
+		&d.CreatedAt, &d.UpdatedAt, &dec,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
 		return nil, err
 	}
-	for i := range list {
-		if list[i].DraftID == draftID {
-			return &list[i], nil
-		}
+	if dec.Valid {
+		v := dec.Float64
+		d.DecidedAt = &v
 	}
-	return nil, nil
+	return &d, nil
+}
+
+// ClaimPersonalDraft atomically transitions a pending draft into targetStatus (e.g. "sending"/"processing"/"ignored")
+// so concurrent clicks or card callbacks never double-send or duplicate todos.
+func (s *Store) ClaimPersonalDraft(draftID, targetStatus string) (*PersonalDraft, bool, error) {
+	now := nowFloat()
+	res, err := s.db.Exec(`UPDATE personal_drafts SET status = ?, updated_at = ?
+		WHERE draft_id = ? AND status IN ('pending', 'approval_needed')`,
+		targetStatus, now, draftID)
+	if err != nil {
+		return nil, false, err
+	}
+	n, _ := res.RowsAffected()
+	d, err := s.GetPersonalDraft(draftID)
+	return d, n > 0, err
 }
 
 func (s *Store) UpdatePersonalDraftStatus(draftID, status, sentText, todoID, errText string) error {
@@ -737,6 +870,6 @@ func (s *Store) UpdatePersonalDraftStatus(draftID, status, sentText, todoID, err
 
 func (s *Store) CountPendingPersonalDrafts() int {
 	var cnt int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM personal_drafts WHERE status = 'pending'`).Scan(&cnt)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM personal_drafts WHERE status IN ('pending', 'approval_needed')`).Scan(&cnt)
 	return cnt
 }

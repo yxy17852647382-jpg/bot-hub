@@ -36,6 +36,8 @@ var (
 // Config is the clean, single-architecture configuration for bot-hub.
 // No legacy runtime_mode, no old cache/orca-sandbox paths, no hardcoded personal names.
 type Config struct {
+	mu sync.RWMutex `toml:"-" json:"-"`
+
 	ConfigPath string `toml:"-" json:"config_path"`
 
 	Service  ServiceConfig  `toml:"service" json:"service"`
@@ -57,7 +59,6 @@ type ServiceConfig struct {
 	AssistantName    string `toml:"assistant_name" json:"assistant_name"`
 	UpdateRepo       string `toml:"update_repo" json:"update_repo"`
 	PersistConfig    bool   `toml:"persist_config" json:"persist_config"`
-	AllowSimulate    bool   `toml:"allow_simulate" json:"allow_simulate"`
 }
 
 type FeishuConfig struct {
@@ -104,8 +105,7 @@ type BinariesConfig struct {
 	Antigravity string `toml:"antigravity" json:"antigravity"`
 	Claude      string `toml:"claude" json:"claude"`
 	Orca        string `toml:"orca" json:"orca"` // Optional: only used for on-demand desktop takeover
-	LarkCLI     string `toml:"lark_cli" json:"lark_cli"`
-	Dws         string `toml:"dws" json:"dws"` // Optional: official DingTalk Workspace CLI (dws) for personal custody
+	Dws         string `toml:"dws" json:"dws"`   // Optional: official DingTalk Workspace CLI (dws) for personal custody
 }
 
 type ProxyConfig struct {
@@ -133,27 +133,27 @@ type PolicyConfig struct {
 	EnableWrite         bool     `toml:"enable_write" json:"enable_write"`
 	EnableCasual        bool     `toml:"enable_casual" json:"enable_casual"`
 	DebounceSeconds     float64  `toml:"debounce_seconds" json:"debounce_seconds"`
-	ApprovalTTLSeconds  int      `toml:"approval_ttl_seconds" json:"approval_ttl_seconds"`
-	ApprovalNotifyMode  string   `toml:"approval_notify_mode" json:"approval_notify_mode"` // "card" | "off"
-	WorkFooterScopes    []string `toml:"work_footer_scopes" json:"work_footer_scopes"`
-	TypingAckEnabled    bool     `toml:"typing_ack_enabled" json:"typing_ack_enabled"`
+	ApprovalTTLSeconds   int      `toml:"approval_ttl_seconds" json:"approval_ttl_seconds"`
+	ApprovalNotifyMode   string   `toml:"approval_notify_mode" json:"approval_notify_mode"` // "card" | "off"
+	TypingAckEnabled     bool     `toml:"typing_ack_enabled" json:"typing_ack_enabled"`
 	TypingAckEmoji      string   `toml:"typing_ack_emoji" json:"typing_ack_emoji"`
 	DefaultGroupRole    string   `toml:"default_group_role" json:"default_group_role"`
 	PrivacyDenyPaths    []string `toml:"privacy_deny_paths" json:"privacy_deny_paths"`
-	WorkTimeoutSeconds  int      `toml:"work_timeout_seconds" json:"work_timeout_seconds"`
-	ReadConcurrency     int      `toml:"read_concurrency" json:"read_concurrency"`
-	WriteConcurrency    int      `toml:"write_concurrency" json:"write_concurrency"`
+	WorkTimeoutSeconds   int      `toml:"work_timeout_seconds" json:"work_timeout_seconds"`
+	ReadConcurrency      int      `toml:"read_concurrency" json:"read_concurrency"`
+	WriteConcurrency     int      `toml:"write_concurrency" json:"write_concurrency"`
+	ShareGroupHistory    *bool    `toml:"share_group_history" json:"share_group_history"`
+	P2PSessionTTLMinutes int      `toml:"p2p_session_ttl_minutes" json:"p2p_session_ttl_minutes"`
 }
 
 type GroupRule struct {
-	ChatID           string `toml:"chat_id" json:"chat_id"`
-	Name             string `toml:"name" json:"name"`
-	Role             string `toml:"role" json:"role"`
-	ReplyPlacement   string `toml:"reply_placement" json:"reply_placement"` // "auto" | "thread" | "direct"
-	DefaultWorkspace string `toml:"default_workspace" json:"default_workspace"`
-	MemeEnabled      bool   `toml:"meme_enabled" json:"meme_enabled"`
-	OwnerBoost       bool   `toml:"owner_boost" json:"owner_boost"`
-	AllowA2ABots     bool   `toml:"allow_a2a_bots" json:"allow_a2a_bots"`
+	ChatID            string `toml:"chat_id" json:"chat_id"`
+	Name              string `toml:"name" json:"name"`
+	Role              string `toml:"role" json:"role"`
+	ReplyPlacement    string `toml:"reply_placement" json:"reply_placement"` // "auto" | "thread" | "direct"
+	MemeEnabled       bool   `toml:"meme_enabled" json:"meme_enabled"`
+	AllowA2ABots      bool   `toml:"allow_a2a_bots" json:"allow_a2a_bots"`
+	ShareGroupHistory *bool  `toml:"share_group_history,omitempty" json:"share_group_history,omitempty"`
 }
 
 type MemeWeights struct {
@@ -178,7 +178,6 @@ type BotConfig struct {
 	OwnerName        string       `toml:"owner_name" json:"owner_name"`
 	WorkspaceRoot    string       `toml:"workspace_root" json:"workspace_root"`
 	ConsultProject   string       `toml:"consult_project" json:"consult_project"`
-	WorkExecProject  string       `toml:"work_exec_project" json:"work_exec_project"`
 	EnableRead       bool         `toml:"enable_read" json:"enable_read"`
 	EnableWrite      bool         `toml:"enable_write" json:"enable_write"`
 	EnableCasual     bool         `toml:"enable_casual" json:"enable_casual"`
@@ -199,7 +198,6 @@ type BotConfig struct {
 	CasualModel      string       `toml:"casual_model" json:"casual_model"`
 	CasualEffort     string       `toml:"casual_effort" json:"casual_effort"`
 	CasualFast       bool         `toml:"casual_fast" json:"casual_fast"`
-	WorkFooterScopes []string     `toml:"work_footer_scopes" json:"work_footer_scopes"`
 	NotifyOwnerDM    *bool        `toml:"notify_owner_dm" json:"notify_owner_dm"`
 	ActionTTLSeconds int          `toml:"action_ttl_seconds" json:"action_ttl_seconds"`
 	MemesEnabled     *bool        `toml:"memes_enabled" json:"memes_enabled"`
@@ -325,7 +323,6 @@ func DefaultConfig() *Config {
 	agyBin := DetectBinary("agy")
 	claudeBin := DetectBinary("claude")
 	orcaBin := DetectBinary("orca", "/Applications/Orca.app/Contents/Resources/bin/orca")
-	larkBin := DetectBinary("lark-cli")
 
 	// Pick best available default engine automatically
 	defaultEngine := EngineCodex
@@ -344,7 +341,6 @@ func DefaultConfig() *Config {
 			DefaultWorkspace: wsDefault,
 			AssistantName:    "BotHub",
 			PersistConfig:    true,
-			AllowSimulate:    false,
 		},
 		Feishu: FeishuConfig{
 			Brand: "feishu",
@@ -375,7 +371,6 @@ func DefaultConfig() *Config {
 			Antigravity: agyBin,
 			Claude:      claudeBin,
 			Orca:        orcaBin,
-			LarkCLI:     larkBin,
 		},
 		Proxy: ProxyConfig{
 			NoProxy: DefaultNoProxy,
@@ -385,17 +380,18 @@ func DefaultConfig() *Config {
 			EnableRead:         true,
 			EnableWrite:        true,
 			EnableCasual:       false,
-			DebounceSeconds:    2.0,
-			ApprovalTTLSeconds: 1800,
-			ApprovalNotifyMode: "card",
-			WorkFooterScopes:   []string{"approval", "error"},
-			TypingAckEnabled:   true,
+			DebounceSeconds:      2.0,
+			ApprovalTTLSeconds:   86400,
+			ApprovalNotifyMode:   "card",
+			TypingAckEnabled:     true,
 			TypingAckEmoji:     "Typing",
 			DefaultGroupRole:   "work_follow",
 			PrivacyDenyPaths:   DefaultPrivacyDenyPaths(),
-			WorkTimeoutSeconds: 900,
-			ReadConcurrency:    4,
-			WriteConcurrency:   1,
+			WorkTimeoutSeconds:   1800,
+			ReadConcurrency:      4,
+			WriteConcurrency:     1,
+			ShareGroupHistory:    boolPtr(true),
+			P2PSessionTTLMinutes: 0, // 0 = 永不空闲过期（与 cc-connect 一致，通过 /new 或「新话题」手动重置）
 		},
 		Memes: MemesConfig{
 			Enabled:        true,
@@ -435,8 +431,10 @@ func Load(path string) (*Config, error) {
 func (c *Config) Save() error {
 	ioMu.Lock()
 	defer ioMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	c.Normalize()
+	c.normalizeLocked()
 	path := c.ConfigPath
 	if path == "" {
 		path = DefaultConfigPath()
@@ -462,6 +460,12 @@ func (c *Config) Save() error {
 }
 
 func (c *Config) Normalize() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.normalizeLocked()
+}
+
+func (c *Config) normalizeLocked() {
 	if c.Service.BotHubRoot == "" {
 		c.Service.BotHubRoot = DefaultBotHubRoot()
 	}
@@ -490,19 +494,25 @@ func (c *Config) Normalize() {
 		c.Feishu.Brand = "feishu"
 	}
 	if c.Policy.ApprovalTTLSeconds <= 0 {
-		c.Policy.ApprovalTTLSeconds = 1800
+		c.Policy.ApprovalTTLSeconds = 86400
 	}
-	if c.Policy.DebounceSeconds <= 0 {
-		c.Policy.DebounceSeconds = 2.0
+	if c.Policy.DebounceSeconds < 0 {
+		c.Policy.DebounceSeconds = 0
 	}
 	if c.Policy.WorkTimeoutSeconds <= 0 {
-		c.Policy.WorkTimeoutSeconds = 900
+		c.Policy.WorkTimeoutSeconds = 1800
 	}
 	if c.Policy.ReadConcurrency <= 0 {
 		c.Policy.ReadConcurrency = 4
 	}
 	if c.Policy.WriteConcurrency <= 0 {
 		c.Policy.WriteConcurrency = 1
+	}
+	if c.Policy.ShareGroupHistory == nil {
+		c.Policy.ShareGroupHistory = boolPtr(true)
+	}
+	if c.Policy.P2PSessionTTLMinutes < 0 {
+		c.Policy.P2PSessionTTLMinutes = 0
 	}
 	if c.Policy.TypingAckEmoji == "" {
 		c.Policy.TypingAckEmoji = "Typing"
@@ -531,42 +541,39 @@ func (c *Config) Normalize() {
 	// Sync a primary bot from top-level [feishu] only when real credentials are configured.
 	if len(c.Bots) == 0 && strings.TrimSpace(c.Feishu.AppID) != "" {
 		botID := SanitizeBotID(c.Service.AssistantName)
-		if botID == "" {
-			botID = "main"
-		}
 		c.Bots = []BotConfig{
 			{
-				BotID:           botID,
-				Name:            c.Service.AssistantName,
-				IsPrimary:       true,
-				AppID:           c.Feishu.AppID,
-				AppSecret:       c.Feishu.AppSecret,
-				Brand:           c.Feishu.Brand,
-				BotOpenID:       c.Feishu.BotOpenID,
-				OwnerOpenID:     c.Owner.OpenID,
-				OwnerName:       c.Owner.Name,
-				WorkspaceRoot:   c.Service.DefaultWorkspace,
-				ConsultProject:  filepath.Join(c.Service.BotHubRoot, "bots", botID, "consult"),
-				WorkExecProject: filepath.Join(c.Service.BotHubRoot, "bots", botID, "work"),
-				EnableRead:      c.Policy.EnableRead,
-				EnableWrite:     c.Policy.EnableWrite,
-				EnableCasual:    c.Policy.EnableCasual,
-				RouterAgent:     c.Engines.RouterAgent,
-				RouterModel:     c.Engines.RouterModel,
-				RouterEffort:    c.Engines.RouterEffort,
-				RouterFast:      c.Engines.RouterFast,
-				ReadAgent:       c.Engines.ReadAgent,
-				ReadModel:       c.Engines.ReadModel,
-				ReadEffort:      c.Engines.ReadEffort,
-				ReadFast:        c.Engines.ReadFast,
-				WriteAgent:      c.Engines.WriteAgent,
-				WriteModel:      c.Engines.WriteModel,
-				WriteEffort:     c.Engines.WriteEffort,
-				WriteFast:       c.Engines.WriteFast,
-				CasualAgent:     c.Engines.CasualAgent,
-				CasualModel:     c.Engines.CasualModel,
-				CasualEffort:    c.Engines.CasualEffort,
-				CasualFast:      c.Engines.CasualFast,
+				BotID:          botID,
+				Name:           c.Service.AssistantName,
+				Platform:       "feishu",
+				IsPrimary:      true,
+				AppID:          c.Feishu.AppID,
+				AppSecret:      c.Feishu.AppSecret,
+				Brand:          c.Feishu.Brand,
+				BotOpenID:      c.Feishu.BotOpenID,
+				OwnerOpenID:    c.Owner.OpenID,
+				OwnerName:      c.Owner.Name,
+				WorkspaceRoot:  c.Service.DefaultWorkspace,
+				ConsultProject: filepath.Join(c.Service.BotHubRoot, "bots", botID, "consult"),
+				EnableRead:     c.Policy.EnableRead,
+				EnableWrite:    c.Policy.EnableWrite,
+				EnableCasual:   c.Policy.EnableCasual,
+				RouterAgent:    c.Engines.RouterAgent,
+				RouterModel:    c.Engines.RouterModel,
+				RouterEffort:   c.Engines.RouterEffort,
+				RouterFast:     c.Engines.RouterFast,
+				ReadAgent:      c.Engines.ReadAgent,
+				ReadModel:      c.Engines.ReadModel,
+				ReadEffort:     c.Engines.ReadEffort,
+				ReadFast:       c.Engines.ReadFast,
+				WriteAgent:     c.Engines.WriteAgent,
+				WriteModel:     c.Engines.WriteModel,
+				WriteEffort:    c.Engines.WriteEffort,
+				WriteFast:      c.Engines.WriteFast,
+				CasualAgent:    c.Engines.CasualAgent,
+				CasualModel:    c.Engines.CasualModel,
+				CasualEffort:   c.Engines.CasualEffort,
+				CasualFast:     c.Engines.CasualFast,
 			},
 		}
 	}
@@ -602,10 +609,6 @@ func (c *Config) Normalize() {
 			b.ConsultProject = filepath.Join(c.Service.BotHubRoot, "bots", b.BotID, "consult")
 		}
 		b.ConsultProject = ExpandPath(b.ConsultProject)
-		if b.WorkExecProject == "" {
-			b.WorkExecProject = filepath.Join(c.Service.BotHubRoot, "bots", b.BotID, "work")
-		}
-		b.WorkExecProject = ExpandPath(b.WorkExecProject)
 		b.RouterAgent = NormalizeEngine(b.RouterAgent, c.Engines.RouterAgent)
 		if strings.TrimSpace(b.RouterModel) == "" {
 			b.RouterModel = DefaultModelForEngine(b.RouterAgent)
@@ -625,18 +628,11 @@ func (c *Config) Normalize() {
 		if strings.TrimSpace(b.DefaultGroupRole) == "" {
 			b.DefaultGroupRole = c.Policy.DefaultGroupRole
 		}
-		if b.WorkFooterScopes == nil {
-			b.WorkFooterScopes = append([]string(nil), c.Policy.WorkFooterScopes...)
-		}
 		if b.NotifyOwnerDM == nil {
 			b.NotifyOwnerDM = boolPtr(c.Policy.ApprovalNotifyMode != "off")
 		}
 		if b.ActionTTLSeconds <= 0 {
-			if c.Policy.ApprovalTTLSeconds > 0 {
-				b.ActionTTLSeconds = c.Policy.ApprovalTTLSeconds
-			} else {
-				b.ActionTTLSeconds = 86400
-			}
+			b.ActionTTLSeconds = c.Policy.ApprovalTTLSeconds
 		}
 		if b.MemesEnabled == nil {
 			b.MemesEnabled = boolPtr(c.Memes.Enabled)
@@ -673,14 +669,47 @@ func (c *Config) Normalize() {
 	}
 }
 
+func cloneBot(b BotConfig) BotConfig {
+	if b.Groups != nil {
+		cp := make([]GroupRule, len(b.Groups))
+		copy(cp, b.Groups)
+		b.Groups = cp
+	}
+	if b.NotifyOwnerDM != nil {
+		v := *b.NotifyOwnerDM
+		b.NotifyOwnerDM = &v
+	}
+	if b.MemesEnabled != nil {
+		v := *b.MemesEnabled
+		b.MemesEnabled = &v
+	}
+	if b.MemeWeights != nil {
+		w := *b.MemeWeights
+		b.MemeWeights = &w
+	}
+	return b
+}
+
+func (c *Config) BotsSnapshot() []BotConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]BotConfig, len(c.Bots))
+	for i, b := range c.Bots {
+		out[i] = cloneBot(b)
+	}
+	return out
+}
+
 func (c *Config) PrimaryBot() BotConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	for _, b := range c.Bots {
 		if b.IsPrimary {
-			return b
+			return cloneBot(b)
 		}
 	}
 	if len(c.Bots) > 0 {
-		return c.Bots[0]
+		return cloneBot(c.Bots[0])
 	}
 	defRole := c.Policy.DefaultGroupRole
 	if defRole == "" {
@@ -689,11 +718,13 @@ func (c *Config) PrimaryBot() BotConfig {
 	return BotConfig{
 		BotID:            "main",
 		Name:             c.Service.AssistantName,
+		Platform:         "feishu",
 		IsPrimary:        true,
 		Brand:            c.Feishu.Brand,
 		OwnerOpenID:      c.Owner.OpenID,
 		OwnerName:        c.Owner.Name,
 		WorkspaceRoot:    c.Service.DefaultWorkspace,
+		ConsultProject:   filepath.Join(c.Service.BotHubRoot, "bots", "main", "consult"),
 		EnableRead:       true,
 		EnableWrite:      true,
 		EnableCasual:     false,
@@ -718,13 +749,50 @@ func (c *Config) PrimaryBot() BotConfig {
 }
 
 func (c *Config) BotByID(botID string) (BotConfig, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	id := SanitizeBotID(botID)
 	for _, b := range c.Bots {
 		if b.BotID == id {
-			return b, true
+			return cloneBot(b), true
 		}
 	}
-	return c.PrimaryBot(), false
+	return BotConfig{}, false
+}
+
+// FindBotByPlatformApp finds an existing bot by platform ("feishu" | "dingtalk") and appID.
+func (c *Config) FindBotByPlatformApp(platform, appID string) (BotConfig, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	plat := strings.ToLower(strings.TrimSpace(platform))
+	if plat != "dingtalk" {
+		plat = "feishu"
+	}
+	appID = strings.TrimSpace(appID)
+	if appID == "" {
+		return BotConfig{}, false
+	}
+	for _, b := range c.Bots {
+		bp := strings.ToLower(strings.TrimSpace(b.Platform))
+		if bp != "dingtalk" {
+			bp = "feishu"
+		}
+		if bp == plat && strings.TrimSpace(b.AppID) == appID {
+			return cloneBot(b), true
+		}
+	}
+	return BotConfig{}, false
+}
+
+// ShareGroupHistoryEnabled 返回指定群规则是否启用群聊前置历史共享（默认 true）。
+func (c *Config) ShareGroupHistoryEnabled(rule GroupRule) bool {
+	if rule.ShareGroupHistory != nil {
+		return *rule.ShareGroupHistory
+	}
+	if c != nil && c.Policy.ShareGroupHistory != nil {
+		return *c.Policy.ShareGroupHistory
+	}
+	return true
 }
 
 func (c *Config) pickUnusedAvatar(seed string) string {
@@ -751,18 +819,21 @@ func (c *Config) pickUnusedAvatar(seed string) string {
 
 // NewBotDefaults constructs a clean, isolated BotConfig for a newly added bot.
 // It deliberately starts with empty Groups and empty BotOpenID so it never inherits
-// another bot's group policies or Feishu identity.
+// another bot's group policies or identity.
 func (c *Config) NewBotDefaults(botID, name string) BotConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	id := SanitizeBotID(botID)
-	if id == "" {
-		id = "bot"
-	}
 	if strings.TrimSpace(name) == "" {
 		name = id
 	}
 	defRole := strings.TrimSpace(c.Policy.DefaultGroupRole)
 	if defRole == "" {
 		defRole = "work_follow"
+	}
+	ttl := c.Policy.ApprovalTTLSeconds
+	if ttl <= 0 {
+		ttl = 86400
 	}
 	return BotConfig{
 		BotID:            id,
@@ -774,7 +845,6 @@ func (c *Config) NewBotDefaults(botID, name string) BotConfig {
 		OwnerName:        c.Owner.Name,
 		WorkspaceRoot:    c.Service.DefaultWorkspace,
 		ConsultProject:   filepath.Join(c.Service.BotHubRoot, "bots", id, "consult"),
-		WorkExecProject:  filepath.Join(c.Service.BotHubRoot, "bots", id, "work"),
 		EnableRead:       true,
 		EnableWrite:      true,
 		EnableCasual:     false,
@@ -795,9 +865,8 @@ func (c *Config) NewBotDefaults(botID, name string) BotConfig {
 		CasualModel:      c.Engines.CasualModel,
 		CasualEffort:     c.Engines.CasualEffort,
 		CasualFast:       c.Engines.CasualFast,
-		WorkFooterScopes: []string{"approval", "error"},
-		NotifyOwnerDM:    boolPtr(true),
-		ActionTTLSeconds: 86400,
+		NotifyOwnerDM:    boolPtr(c.Policy.ApprovalNotifyMode != "off"),
+		ActionTTLSeconds: ttl,
 		MemesEnabled:     boolPtr(c.Memes.Enabled),
 		MemeStrategy:     c.Memes.Strategy,
 		MemeWeights: &MemeWeights{
@@ -809,9 +878,9 @@ func (c *Config) NewBotDefaults(botID, name string) BotConfig {
 }
 
 // AllocateBotID generates a guaranteed-unique internal bot_id for a new bot.
-// Pure-Chinese names or colliding slugs fall back to app_id suffix (bot-<last6>)
-// or numeric suffixes so adding a new bot never overwrites an existing one.
 func (c *Config) AllocateBotID(name, appID string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	appID = strings.TrimSpace(appID)
 	if appID != "" {
 		for _, b := range c.Bots {
@@ -858,6 +927,8 @@ func (c *Config) AllocateBotID(name, appID string) string {
 }
 
 func (c *Config) UpsertBot(bot BotConfig) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	bot.BotID = SanitizeBotID(bot.BotID)
 	for i := range c.Bots {
 		if c.Bots[i].BotID == bot.BotID {
@@ -877,9 +948,6 @@ func (c *Config) UpsertBot(bot BotConfig) {
 			if bot.Groups == nil {
 				bot.Groups = prev.Groups
 			}
-			if bot.WorkFooterScopes == nil {
-				bot.WorkFooterScopes = prev.WorkFooterScopes
-			}
 			if bot.NotifyOwnerDM == nil {
 				bot.NotifyOwnerDM = prev.NotifyOwnerDM
 			}
@@ -896,15 +964,17 @@ func (c *Config) UpsertBot(bot BotConfig) {
 				bot.MemeWeights = prev.MemeWeights
 			}
 			c.Bots[i] = bot
-			c.Normalize()
+			c.normalizeLocked()
 			return
 		}
 	}
 	c.Bots = append(c.Bots, bot)
-	c.Normalize()
+	c.normalizeLocked()
 }
 
 func (c *Config) DeleteBot(botID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	id := SanitizeBotID(botID)
 	for i, b := range c.Bots {
 		if b.BotID == id {
@@ -916,10 +986,12 @@ func (c *Config) DeleteBot(botID string) bool {
 				c.Feishu.BotOpenID = ""
 			} else if wasPrimary {
 				c.Bots[0].IsPrimary = true
-				c.Feishu.AppID = c.Bots[0].AppID
-				c.Feishu.AppSecret = c.Bots[0].AppSecret
-				c.Feishu.BotOpenID = c.Bots[0].BotOpenID
-				c.Feishu.Brand = c.Bots[0].Brand
+				if c.Bots[0].Platform == "feishu" {
+					c.Feishu.AppID = c.Bots[0].AppID
+					c.Feishu.AppSecret = c.Bots[0].AppSecret
+					c.Feishu.BotOpenID = c.Bots[0].BotOpenID
+					c.Feishu.Brand = c.Bots[0].Brand
+				}
 			}
 			return true
 		}
@@ -927,16 +999,23 @@ func (c *Config) DeleteBot(botID string) bool {
 	return false
 }
 
-func (c *Config) BotWorktreesDir(botID string) string {
-	return filepath.Join(c.Service.BotHubRoot, "bots", SanitizeBotID(botID), "worktrees")
-}
-
-func (c *Config) BotSessionsDir(botID string) string {
-	return filepath.Join(c.Service.BotHubRoot, "bots", SanitizeBotID(botID), "sessions")
+// Mutate acquires the config write lock, runs fn, normalizes, and atomically persists to disk.
+func (c *Config) Mutate(fn func(*Config)) error {
+	c.mu.Lock()
+	fn(c)
+	c.normalizeLocked()
+	c.mu.Unlock()
+	return c.Save()
 }
 
 func (c *Config) RuntimeDir() string {
 	return filepath.Join(c.Service.BotHubRoot, "runtime")
+}
+
+// AttachmentsDir stores downloaded IM attachments outside StateDir so default
+// PrivacyDenyPaths (~/.bot-hub/state) never blocks non-owner requests from reading attachments.
+func (c *Config) AttachmentsDir() string {
+	return filepath.Join(c.RuntimeDir(), "attachments")
 }
 
 func (c *Config) LogsDir() string {
@@ -944,20 +1023,20 @@ func (c *Config) LogsDir() string {
 }
 
 func (c *Config) EnsureDirs() error {
+	c.mu.RLock()
 	dirs := []string{
 		c.Service.BotHubRoot,
 		c.Service.StateDir,
 		c.RuntimeDir(),
+		c.AttachmentsDir(),
 		c.LogsDir(),
 	}
 	for _, b := range c.Bots {
-		dirs = append(dirs,
-			b.ConsultProject,
-			b.WorkExecProject,
-			c.BotWorktreesDir(b.BotID),
-			c.BotSessionsDir(b.BotID),
-		)
+		if b.ConsultProject != "" {
+			dirs = append(dirs, b.ConsultProject)
+		}
 	}
+	c.mu.RUnlock()
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return fmt.Errorf("mkdir %s: %w", d, err)

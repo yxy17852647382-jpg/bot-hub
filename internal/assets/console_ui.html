@@ -143,6 +143,39 @@
   .nav-btn.active .nav-badge.alert { background: #d97706; color: #ffffff; font-weight: 700; box-shadow: 0 1px 4px rgba(217, 119, 6, 0.28); }
   .nav-badge.alert-danger,
   .nav-btn.active .nav-badge.alert-danger { background: #e11d48; color: #ffffff; font-weight: 700; box-shadow: 0 1px 4px rgba(225, 29, 72, 0.30); }
+  .nav-dot-update {
+    width: 8px; height: 8px; border-radius: 50%; background: #e11d48;
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16); flex-shrink: 0; display: none;
+  }
+  .sidebar-update-wrap {
+    margin-top: auto;
+    padding-top: 10px;
+    display: none;
+  }
+  .sidebar-update-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 9px 12px;
+    border: none;
+    border-radius: 10px;
+    background: #e11d48;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(225, 29, 72, 0.26);
+    transition: background-color 150ms var(--ease), transform 120ms var(--ease), box-shadow 150ms var(--ease);
+  }
+  .sidebar-update-btn:hover {
+    background: #be123c;
+    box-shadow: 0 4px 12px rgba(225, 29, 72, 0.34);
+  }
+  .sidebar-update-btn:active { transform: scale(0.985); }
+  .sidebar-update-btn:disabled { opacity: 0.65; cursor: wait; }
 
   .runtime-card {
     margin-top: auto;
@@ -1224,6 +1257,7 @@
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
             <span>系统配置</span>
           </span>
+          <span id="dot-system-update" class="nav-dot-update" title="发现新版本可升级"></span>
         </button>
         <button class="nav-btn" data-tab="deps" onclick="switchTab('deps')">
           <span class="nav-btn-left">
@@ -1231,13 +1265,13 @@
             <span>环境依赖</span>
           </span>
         </button>
-        <button class="nav-btn" data-tab="worktrees" onclick="switchTab('worktrees')">
-          <span class="nav-btn-left">
-            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
-            <span>隔离分支</span>
-          </span>
-        </button>
       </div>
+    </div>
+    <div id="sidebar-update-wrap" class="sidebar-update-wrap">
+      <button type="button" id="sidebar-update-btn" class="sidebar-update-btn" onclick="triggerSidebarUpdate()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+        <span id="sidebar-update-label">升级新版本</span>
+      </button>
     </div>
   </aside>
 
@@ -1726,7 +1760,7 @@
             <img src="/favicon.svg?v=6" alt="BotHub" style="width:52px;height:52px;border-radius:14px;margin-bottom:14px">
             <div style="font-size:17px;font-weight:700;color:var(--ink);margin-bottom:6px">还没有绑定机器人</div>
             <div style="font-size:13px;color:var(--ink-2);max-width:480px;margin:0 auto 20px;line-height:1.6">
-              支持 <b>飞书 / Lark</b> 与 <b>钉钉</b> 双平台同级接入，免公网 IP 长连接，开箱启用只读排查、隔离改代码、审批与定时任务。两个平台均支持扫码一键创建或手动填写凭证。
+              支持 <b>飞书 / Lark</b> 与 <b>钉钉</b> 双平台同级接入，免公网 IP 长连接，开箱启用只读排查、代码修改、审批与定时任务。两个平台均支持扫码一键创建或手动填写凭证。
             </div>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
               <button type="button" class="btn btn-primary" onclick="openAddBotModal('qr', 'feishu')">扫码创建飞书机器人</button>
@@ -1934,8 +1968,8 @@
               <div class="model-lane-card lane-rw" id="card-lane-write">
                 <div class="lane-top">
                   <div class="lane-title-row">
-                    <div class="lane-title"><span>写入修改</span><span class="badge badge-amber">隔离分支</span></div>
-                    <span class="info-tip tip-right" data-tip="本人改代码或同事审批通过后执行；所有修改严格隔离在 worktrees/<work_id>/ 分支">i</span>
+                    <div class="lane-title"><span>写入修改</span><span class="badge badge-amber">工作区</span></div>
+                    <span class="info-tip tip-right" data-tip="本人改代码或同事审批通过后，统一在机器人配置的工作区目录执行">i</span>
                   </div>
                 </div>
                 <div class="lane-controls">
@@ -2175,7 +2209,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.0</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.1</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -2294,27 +2328,6 @@
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 9: ISOLATED GIT WORKTREES -->
-    <section id="view-worktrees" class="view-body">
-      <div class="stage-header">
-        <div class="stage-title-row">
-          <h1 class="stage-title">隔离分支（Worktrees）</h1>
-          <span class="info-tip tip-left" data-tip="由写入修改通道按工作事项自动创建的独立 Git 分支目录，确保绝不污染主代码仓">i</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:10px">
-          <span id="sys-wt-count" class="badge badge-gray">0</span>
-          <button class="btn" onclick="loadWorktreesView()">刷新</button>
-        </div>
-      </div>
-      <div class="scroll-pane">
-        <div class="container-narrow">
-          <div class="card card-flush">
-            <div id="sys-wt-box"></div>
           </div>
         </div>
       </div>
@@ -2662,87 +2675,6 @@
     <div class="sbm-foot">
       <button type="button" class="btn" onclick="closePersonalPickerModal()">取消</button>
       <button type="button" class="btn btn-primary" id="btn-pc-picker-confirm" onclick="confirmAddPersonalOverride()" disabled>添加特殊配置</button>
-    </div>
-  </div>
-</div>
-
-<div id="social-bot-modal" class="studio-modal-backdrop" onclick="if(event.target===this)closeSocialBotModal()">
-  <div class="studio-modal" onclick="event.stopPropagation()">
-    <div class="sbm-head">
-      <div>
-        <div class="sbm-title-row">
-          <div style="font-size:15.5px;font-weight:700;letter-spacing:-0.01em" id="sbm-title">专属闲聊 Bot 配置</div>
-          <span id="sbm-bound-pill" class="badge badge-green" style="display:none">1:1 已绑定</span>
-        </div>
-        <div style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono);margin-top:3px" id="sbm-sub"></div>
-      </div>
-      <button class="sbm-close" onclick="closeSocialBotModal()" title="关闭 (Esc)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
-    </div>
-
-    <div class="sbm-body">
-      <div class="sbm-step-card" id="sbm-step1-box">
-        <div class="sbm-step-top">
-          <div class="sbm-step-title"><span class="sbm-step-num">01</span><span>在 Orca 客户端创建空壳 Bot</span></div>
-          <button class="btn" id="sbm-refresh-btn" style="padding:4px 10px;font-size:11.5px;height:27px" onclick="refreshSocialBotCandidates()">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-            <span>刷新列表</span>
-          </button>
-        </div>
-        <div style="font-size:12.2px;color:var(--ink-2);line-height:1.6">
-          打开 <b>Orca</b> → 左侧 <b>Bots</b> 点 <b><code>+</code> → 新建 bot</b>，建议填目录名
-          <code class="sbm-slug-chip" id="sbm-suggest-slug" onclick="copyTextWithToast(this.textContent,'已复制建议目录名')" title="点击复制">team-social</code>（<b>勿关联代码项目</b>），创建后点右上角「刷新列表」。
-        </div>
-      </div>
-
-      <div class="sbm-step-card" style="background:var(--surface)">
-        <div class="sbm-step-top" style="margin-bottom:10px">
-          <div class="sbm-step-title"><span class="sbm-step-num" id="sbm-step2-num">02</span><span id="sbm-step2-label">选择 Bot 并初始化内核沙箱</span></div>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:11px">
-          <div>
-            <label style="display:block;font-size:11.5px;font-weight:600;color:var(--ink-2);margin-bottom:5px">绑定目标 Bot</label>
-            <select id="sbm-bot-select" style="width:100%" onchange="onSbmBotSelectChange()"></select>
-            <div id="sbm-empty-hint" style="display:none;margin-top:7px;font-size:12px;color:var(--amber-ink);background:var(--amber-soft);padding:8px 11px;border-radius:8px;line-height:1.5">
-              当前没有空闲的未绑定 Bot（已绑定其他群的 Bot 因长期记忆隔离不可共用）。请先在 Orca 新建一个空 Bot 后点击「刷新列表」。
-            </div>
-          </div>
-          <div>
-            <label style="display:block;font-size:11.5px;font-weight:600;color:var(--ink-2);margin-bottom:5px">Orca 侧栏显示名称</label>
-            <input type="text" id="sbm-bot-name" placeholder="例如：研发助手·测试群" style="width:100%">
-          </div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);cursor:pointer;user-select:none;padding-top:2px">
-            <input type="checkbox" id="sbm-overwrite-soul">
-            <span>重写为标准全中文群聊协议 <code>SOUL.md</code>（新空 Bot 会自动初始化，无需勾选）</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="sbm-guarantees">
-        <div class="sbm-g-item">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-          <span>注册 <code>social-bots.txt</code> 并启用 <code>social-bot.sb</code> 内核沙箱，物理禁读代码库与其他群</span>
-        </div>
-        <div class="sbm-g-item">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-          <span>固定切换至受门卫保护的 <code>Codex</code> 引擎、同步闲聊模型并开启凌晨自动整理记忆</span>
-        </div>
-        <div class="sbm-g-item">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-          <span>独立维护本群专属 <code>MEMORY.md</code> 长期记忆，1:1 永久锁定不串群</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="sbm-foot">
-      <div>
-        <button class="btn btn-danger" id="sbm-unbind-btn" style="display:none;padding:6px 11px;font-size:12px" onclick="unbindSocialBotFromModal()">切回轻量无状态</button>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn" onclick="closeSocialBotModal()">取消</button>
-        <button class="btn btn-primary" id="sbm-submit-btn" onclick="submitSocialBotSetup()">初始化沙箱并绑定</button>
-      </div>
     </div>
   </div>
 </div>
@@ -3136,7 +3068,7 @@ function switchTab(tab, push = true) {
   currentTab = tab;
   if (push) history.replaceState(null, "", "/" + tab);
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-  ["monitor", "messages", "approvals", "todos", "works", "crons", "personal", "models", "system", "deps", "worktrees"].forEach(t => {
+  ["monitor", "messages", "approvals", "todos", "works", "crons", "personal", "models", "system", "deps"].forEach(t => {
     const el = document.getElementById("view-" + t);
     if (el) el.classList.toggle("active", t === tab);
   });
@@ -3150,7 +3082,6 @@ function switchTab(tab, push = true) {
   if (tab === "models") loadModelsView();
   if (tab === "system") loadSystemView(false);
   if (tab === "deps") { loadSystemView(false); loadSystemDeps(false); }
-  if (tab === "worktrees") loadWorktreesView();
   updateNoBotGlobalBanner();
 }
 
@@ -3210,6 +3141,42 @@ async function loadStatus() {
     dc.className = "dot " + (enabledCrons > 0 ? "dot-ok" : "");
     tc.textContent = enabledCrons > 0 ? `${enabledCrons} 个生效` : "暂无任务";
   }
+
+  if (st.update) {
+    renderSidebarUpdateNotice(st.update);
+  }
+}
+
+let latestUpdateInfo = null;
+
+function renderSidebarUpdateNotice(info) {
+  latestUpdateInfo = info || null;
+  const hasUpd = !!(info && info.has_update && info.latest_version);
+  const dot = document.getElementById("dot-system-update");
+  const wrap = document.getElementById("sidebar-update-wrap");
+  const label = document.getElementById("sidebar-update-label");
+  if (dot) {
+    dot.style.display = hasUpd ? "inline-block" : "none";
+    if (hasUpd) dot.title = `发现新版本 ${info.latest_version}`;
+  }
+  if (wrap) wrap.style.display = hasUpd ? "block" : "none";
+  if (label && hasUpd) {
+    label.textContent = `升级 ${info.latest_version}`;
+  }
+}
+
+async function triggerSidebarUpdate() {
+  const info = latestUpdateInfo;
+  if (!info || !info.has_update) {
+    switchTab("system");
+    return;
+  }
+  if (!info.can_auto_apply) {
+    switchTab("system");
+    checkSystemUpdate(true);
+    return;
+  }
+  await applySystemUpdate(info);
 }
 
 async function toggleGlobal(enabled) {
@@ -3309,7 +3276,7 @@ function closeLightbox(ev) {
 }
 
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") { closeLightbox(); closeSocialBotModal(); }
+  if (e.key === "Escape") { closeLightbox(); }
 });
 
 async function loadMessages() {
@@ -3660,9 +3627,10 @@ async function loadApprovals() {
 async function decideApproval(id, approve) {
   try {
     const res = await api("/api/approvals/decide", { method: "POST", body: JSON.stringify({ action_id: id, approve }) });
-    if (res.status === "approved") toast("已批准并提交执行");
-    else if (res.status === "rejected") toast("已拒绝该请求");
-    else toast("审批未执行：" + (res.reason || res.current_status || res.status || "未知状态"));
+    const st = (res && (res.status || (res.approval && res.approval.status))) || "";
+    if (res && res.ok && st === "approved") toast("已批准并提交执行");
+    else if (res && res.ok && st === "rejected") toast("已拒绝该请求");
+    else toast("审批未执行：" + ((res && (res.error || res.reason)) || st || "该审批单已处理或已过期"));
   } catch (e) {
     toast("操作失败：" + e.message);
   }
@@ -3793,28 +3761,15 @@ async function loadTodos() {
       </div>` : "";
 
     let actionsHtml = "";
-    if (isLaunching) {
-      actionsHtml = `<button class="btn" disabled>正在启动 Orca…</button>`;
-    } else if (hasSession && !isDone) {
+    if (!isDone) {
       actionsHtml = `
         ${prioSelectHtml}
-        <button class="btn btn-primary" onclick="focusTodoInOrca('${esc(t.todo_id)}')">定位处理窗口 ↗</button>
-        <button class="btn" onclick="launchTodoInOrca('${esc(t.todo_id)}', 'work_main', true)" title="在 work 默认工作区重新开启一个新 Orca 会话">新开窗口</button>
-        <button class="btn btn-emerald" onclick="updateTodoStatus('${esc(t.todo_id)}', 'done')">完成</button>
-        <button class="btn" onclick="startTodoEdit('${esc(t.todo_id)}')">编辑</button>
-        <button class="btn btn-danger" onclick="deleteTodoInUi('${esc(t.todo_id)}')">删除</button>`;
-    } else if (!isDone) {
-      actionsHtml = `
-        ${prioSelectHtml}
-        <button class="btn btn-primary" onclick="launchTodoInOrca('${esc(t.todo_id)}', 'work_main', false)" title="在 Orca work 默认工作区打开聊天窗口（首轮仅只读分析给方案）">开窗处理 ↗</button>
-        <button class="btn" onclick="launchTodoInOrca('${esc(t.todo_id)}', 'consult_ro', false)" title="在 feishu-consult 只读内核沙箱中安全预排查">只读先查</button>
         <button class="btn btn-emerald" onclick="updateTodoStatus('${esc(t.todo_id)}', 'done')">完成</button>
         <button class="btn" onclick="startTodoEdit('${esc(t.todo_id)}')">编辑</button>
         <button class="btn btn-danger" onclick="deleteTodoInUi('${esc(t.todo_id)}')">删除</button>`;
     } else {
       actionsHtml = `
         ${prioSelectHtml}
-        ${hasSession ? `<button class="btn" onclick="focusTodoInOrca('${esc(t.todo_id)}')">原窗口 ↗</button>` : ""}
         <button class="btn" onclick="updateTodoStatus('${esc(t.todo_id)}', 'open')">重新打开</button>
         <button class="btn" onclick="startTodoEdit('${esc(t.todo_id)}')">编辑</button>
         <button class="btn btn-danger" onclick="deleteTodoInUi('${esc(t.todo_id)}')">删除</button>`;
@@ -3966,118 +3921,13 @@ async function clearDoneTodosInUi() {
   try {
     const res = await api("/api/todos/delete", {
       method: "POST",
-      body: JSON.stringify({ clear_done: true }),
+      body: JSON.stringify({ clear_done: true, bot_id: botTabFilter.todos || "" }),
     });
-    toast(`已清空 ${res.cleared_count || 0} 条已完成待办`);
+    toast(`已清空 ${res.deleted || 0} 条已完成待办`);
     await loadTodos();
     loadStatus();
   } catch (e) {
     toast("清空失败：" + e.message);
-  }
-}
-
-async function launchTodoInOrca(todoId, mode = "work_main", allowRelaunch = false) {
-  try {
-    const res = await api("/api/todos/launch", {
-      method: "POST",
-      body: JSON.stringify({
-        todo_id: todoId,
-        mode,
-        allow_relaunch: allowRelaunch,
-        focus: true,
-      }),
-    });
-    if (res.reused_existing) {
-      toast(`已切换到 Orca 现有会话：${todoId}`);
-    } else if (res.launching) {
-      toast(`正在 Orca「${res.target_label || "工作区"}」启动会话并注入待办上下文…`);
-    } else {
-      toast(`已在 Orca「${res.target_label || "工作区"}」打开待办 ${todoId}`);
-    }
-    await loadTodos();
-  } catch (e) {
-    toast("启动 Orca 失败：" + e.message);
-    loadTodos();
-  }
-}
-
-async function focusTodoInOrca(todoId) {
-  try {
-    const res = await api("/api/todos/focus", {
-      method: "POST",
-      body: JSON.stringify({ todo_id: todoId, focus: true }),
-    });
-    if (res.ok) {
-      const ws = res.workspace || "Orca 工作区";
-      const title = res.title || todoId;
-      if (res.folder_only) {
-        toast(res.tab_open
-          ? `已打开 Orca（请在「${ws}」查看会话：${title}）`
-          : `已打开 Orca（原标签已关，可在「${ws}」历史会话重新点开）`);
-      } else if (res.tab_open) {
-        toast(`已定位到 Orca「${ws}」：${title}`);
-      } else if (res.resumed_terminal) {
-        toast(`原标签已关，已在 Orca「${ws}」零消耗恢复原会话`);
-      } else {
-        toast(`已打开 Orca「${ws}」（原标签已关闭，可在历史会话重新点开）`);
-      }
-    } else {
-      toast("定位失败：" + (res.error || "未知错误"));
-    }
-  } catch (e) {
-    toast("定位失败：" + e.message);
-  }
-}
-
-async function focusInOrca(workId) {
-  try {
-    const res = await api("/api/works/focus", {
-      method: "POST",
-      body: JSON.stringify({ work_id: workId, focus: true }),
-    });
-    if (res.ok) {
-      const ws = res.workspace || "Orca 工作区";
-      if (res.tab_open) {
-        toast(`已定位到 Orca「${ws}」：${res.title || workId}`);
-      } else if (res.resumed_terminal) {
-        toast(res.reused_terminal
-          ? `已切换到 Orca「${ws}」恢复页：${res.title || workId}`
-          : `原标签页已关，已在 Orca「${ws}」零消耗恢复原会话：${res.title || workId}`);
-      } else {
-        toast(`已打开 Orca「${ws}」（可在历史会话或按 Cmd+Shift+T 重新点开原标签页）`);
-      }
-    } else {
-      toast("定位失败：" + (res.error || "未知错误"));
-    }
-  } catch (e) {
-    toast("定位失败：" + e.message);
-  }
-}
-
-function applyWorkFooterCheckboxes(scopes) {
-  const active = new Set(Array.isArray(scopes) ? scopes : ["approval", "error"]);
-  document.querySelectorAll(".cfg-wf-scope").forEach(cb => {
-    cb.checked = active.has(cb.value);
-  });
-}
-
-async function autoSaveWorkFooter() {
-  flashSaveStatus("work-footer", "保存中…", "saving");
-  try {
-    const scopes = Array.from(document.querySelectorAll(".cfg-wf-scope"))
-      .filter(cb => cb.checked)
-      .map(cb => cb.value);
-    const res = await api("/api/config/work-footer", {
-      method: "POST",
-      body: JSON.stringify({ work_footer_scopes: scopes }),
-    });
-    if (configCache) {
-      configCache.work_footer_scopes = (res && Array.isArray(res.work_footer_scopes)) ? res.work_footer_scopes : scopes;
-    }
-    flashSaveStatus("work-footer", "✓ 已自动生效");
-  } catch (e) {
-    flashSaveStatus("work-footer", "保存失败", "err");
-    toast("保存失败：" + e.message);
   }
 }
 
@@ -4323,7 +4173,7 @@ async function copyWorkHandoff(workId) {
     const res = await api("/api/works/handoff?work_id=" + encodeURIComponent(workId));
     if (res && res.prompt) {
       await navigator.clipboard.writeText(res.prompt);
-      toast(`已复制事项 ${workId} 的完整接管上下文与隔离目录路径`);
+      toast(`已复制事项 ${workId} 的完整接管上下文与工作区路径`);
     } else {
       toast("获取上下文失败：" + ((res && res.error) || "未知错误"));
     }
@@ -4345,7 +4195,6 @@ async function loadWorks() {
   ]);
   configCache = cfg;
   renderAllBotFilterBars();
-  applyWorkFooterCheckboxes(cfg && cfg.work_footer_scopes);
   const items = res.items || [];
   const box = document.getElementById("works-box");
   if (!items.length) { box.innerHTML = '<div class="empty">暂无工作事项（飞书触发排查任务后会自动记录）</div>'; return; }
@@ -4363,7 +4212,7 @@ async function loadWorks() {
     const isTakenOver = !!w.taken_over || w.status === "taken_over";
     const hasOrca = !!(cfg && cfg.orca_available);
     const actionHtml = isTakenOver
-      ? `${hasOrca ? `<button class="btn" onclick="focusInOrca('${esc(w.work_id)}')">打开 Orca 对话 ↗</button>` : ""}
+      ? `<button class="btn" onclick="copyWorkHandoff('${esc(w.work_id)}')">复制上下文</button>
          <button class="btn btn-primary" onclick="releaseWorkTakeover('${esc(w.work_id)}')">交回 Bot</button>`
       : `<button class="btn" onclick="copyWorkHandoff('${esc(w.work_id)}')">复制上下文</button>
          ${hasOrca ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(w.work_id)}')">在 Orca 中接管 ↗</button>` : ""}`;
@@ -4527,7 +4376,7 @@ function updateNoBotGlobalBanner() {
   if (!el || !configCache) return;
   const allBots = Array.isArray(configCache.bots) ? configCache.bots : [];
   const hasBound = allBots.some(b => (b.bot_app_id || "").trim() !== "");
-  const show = !hasBound && !["models", "system", "deps", "worktrees"].includes(currentTab);
+  const show = !hasBound && !["models", "system", "deps"].includes(currentTab);
   el.style.display = show ? "flex" : "none";
 }
 
@@ -5185,8 +5034,6 @@ async function loadSystemView(forceRefresh = false) {
   if (bClaude) bClaude.value = bins.claude || "";
   const bAgy = document.getElementById("cfg-bin-agy");
   if (bAgy) bAgy.value = bins.antigravity || "";
-  const bLark = document.getElementById("cfg-bin-lark");
-  if (bLark) bLark.value = bins.lark_cli || "";
   renderOnlineMemeProviderStatus((cfg && cfg.memes) || {});
 }
 
@@ -5270,32 +5117,6 @@ async function saveOnlineMemeProviders() {
     flashSaveStatus("deps", "保存失败", "err");
     toast("保存失败：" + e.message);
   }
-}
-
-async function loadWorktreesView() {
-  const wt = await api("/api/worktrees").catch(() => ({ items: [] }));
-  const wts = Array.isArray(wt.items) ? wt.items : [];
-  const cntEl = document.getElementById("sys-wt-count");
-  if (cntEl) cntEl.textContent = wts.length;
-  const wtBox = document.getElementById("sys-wt-box");
-  if (!wtBox) return;
-  if (!wts.length) {
-    wtBox.innerHTML = '<div style="padding:36px 20px;text-align:center;color:var(--ink-3)">当前无隔离改代码分支（触发写入修改任务后会自动创建）</div>';
-    return;
-  }
-  wtBox.innerHTML = wts.map(w => {
-    const repos = Array.isArray(w.repos) ? w.repos : [];
-    const repoTags = repos.map(r => `<span class="badge badge-blue">${esc(r.name)} (${r.changed_count || 0} 改动)</span>`).join(" ");
-    return `<div class="item-row">
-      <div class="item-main">
-        <div class="item-head">
-          <span style="font-weight:600;font-size:13.5px">${esc(w.key || w.repo || w.name || "worktree")}</span>
-          ${repoTags}
-        </div>
-        <div style="font-size:12px;color:var(--ink-3);font-family:var(--font-mono)">${esc(w.path || "")}</div>
-      </div>
-    </div>`;
-  }).join("");
 }
 
 async function loadSystemDeps(showToast) {
@@ -5396,13 +5217,14 @@ async function checkSystemUpdate(checkRemote = false) {
   if (checkRemote && btn) { btn.disabled = true; btn.textContent = "检查中…"; }
   try {
     const info = await api("/api/system/version" + (checkRemote ? "?check=1" : ""));
+    renderSidebarUpdateNotice(info);
     if (badge && info.current_version) badge.textContent = `${info.current_version} (${info.os}/${info.arch})`;
     if (applyBtn) {
       applyBtn.style.display = (info.has_update && info.can_auto_apply) ? "inline-flex" : "none";
       if (info.latest_version) applyBtn.textContent = `升级到 ${info.latest_version}`;
     }
     if (box) {
-      if (checkRemote) {
+      if (checkRemote || info.has_update) {
         box.style.display = "block";
         let html = `<div>${esc(info.message || "检查完成")}</div>`;
         if (info.release_notes) {
@@ -5420,16 +5242,26 @@ async function checkSystemUpdate(checkRemote = false) {
   }
 }
 
-async function applySystemUpdate() {
+async function applySystemUpdate(infoArg = null) {
+  const info = infoArg || latestUpdateInfo;
+  const verLabel = (info && info.latest_version) ? info.latest_version : "最新版本";
+  let msg = `即将升级到 ${verLabel}。\n升级仅原子替换程序二进制并保留旧版本备份，不会覆盖本地配置与数据库，完成后将自动重启服务。`;
+  if (info && info.release_notes) {
+    msg += `\n\n更新说明：\n${info.release_notes}`;
+  }
   const ok = await uiConfirm({
-    title: "升级到最新版本",
-    message: "升级仅原子替换程序二进制并保留备份，不会覆盖本地配置与数据库，完成后将自动重启服务。",
-    confirmText: "立即升级",
+    title: `升级到 ${verLabel}`,
+    message: msg,
+    confirmText: `立即升级`,
   });
   if (!ok) return;
   const btn = document.getElementById("btn-apply-update");
+  const sideBtn = document.getElementById("sidebar-update-btn");
+  const sideLbl = document.getElementById("sidebar-update-label");
   const box = document.getElementById("sys-update-status");
   if (btn) { btn.disabled = true; btn.textContent = "升级中…"; }
+  if (sideBtn) sideBtn.disabled = true;
+  if (sideLbl) sideLbl.textContent = "升级中…";
   if (box) { box.style.display = "block"; box.textContent = "正在下载并校验新版本二进制，请稍候…"; }
   try {
     const res = await api("/api/system/update", { method: "POST", body: JSON.stringify({}) });
@@ -5448,7 +5280,9 @@ async function applySystemUpdate() {
     if (box) box.textContent = "升级失败：" + e.message;
     toast("升级失败：" + e.message);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "立即升级"; }
+    if (btn) { btn.disabled = false; btn.textContent = `升级到 ${verLabel}`; }
+    if (sideBtn) sideBtn.disabled = false;
+    if (sideLbl) sideLbl.textContent = `升级 ${verLabel}`;
   }
 }
 
@@ -5481,7 +5315,6 @@ async function autoSaveSystemConfig() {
     const bCodex = document.getElementById("cfg-bin-codex");
     const bClaude = document.getElementById("cfg-bin-claude");
     const bAgy = document.getElementById("cfg-bin-agy");
-    const bLark = document.getElementById("cfg-bin-lark");
     if (pxEl) body.proxy_url = pxEl.value.trim();
     if (sysConfigLoaded && document.getElementById("sys-noproxy-chips")) {
       body.no_proxy = sysNoProxyItems.join(",");
@@ -5491,12 +5324,11 @@ async function autoSaveSystemConfig() {
       body.has_privacy_paths = true;
       body.privacy_deny_paths = sysPrivacyPaths.slice();
     }
-    if (bCodex || bClaude || bAgy || bLark) {
+    if (bCodex || bClaude || bAgy) {
       body.binaries = {
         codex: bCodex ? bCodex.value.trim() : undefined,
         claude: bClaude ? bClaude.value.trim() : undefined,
         antigravity: bAgy ? bAgy.value.trim() : undefined,
-        lark_cli: bLark ? bLark.value.trim() : undefined,
       };
     }
     await api("/api/config/system", { method: "POST", body: JSON.stringify(body) });
@@ -5557,8 +5389,6 @@ function onCasualToggle(idx) {
   }
 }
 
-let activeSbmGroupIdx = -1;
-
 function copyTextWithToast(txt, msg = "已复制") {
   const s = String(txt || "").trim();
   if (!s) return;
@@ -5578,228 +5408,31 @@ function groupMonogram(name, chatId) {
   return first;
 }
 
-function resolveBotDisplayMeta(selector) {
-  const sel = String(selector || "").trim();
-  if (!sel) return null;
-  const hit = (socialBotsCache || []).find(b => b.id === sel);
-  if (hit) {
-    const rawName = String(hit.bot_name || hit.label || hit.folder || "").replace(/^Bot\s*·\s*/i, "").replace(/\s*\([^)]+\)\s*$/, "").trim();
-    return {
-      id: hit.id,
-      name: rawName || hit.folder || "专属 Bot",
-      folder: String(hit.folder || "").trim(),
-      path: String(hit.path || "").trim(),
-    };
-  }
-  return {
-    id: sel,
-    name: "已绑定专属 Bot",
-    folder: sel.replace(/^folder:/, "").slice(0, 10),
-    path: "",
-  };
-}
-
-function suggestSlugForGroup(name, chatId) {
-  const clean = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  if (clean && clean.length >= 2) return clean.slice(0, 18) + "-social";
-  const tail = String(chatId || "").replace(/^oc_/, "").slice(0, 6).toLowerCase() || "group";
-  return "chat-" + tail + "-social";
-}
-
-function populateSbmBotSelect(chatId, preferredSelector = "") {
-  const selEl = document.getElementById("sbm-bot-select");
-  const emptyEl = document.getElementById("sbm-empty-hint");
-  const submitBtn = document.getElementById("sbm-submit-btn");
-  if (!selEl) return;
-
-  const available = [];
-  const occupied = [];
-  for (const b of (socialBotsCache || [])) {
-    if (b.bound_chat_id && b.bound_chat_id !== chatId) {
-      occupied.push(b);
-    } else {
-      available.push(b);
-    }
-  }
-
-  let html = "";
-  if (available.length) {
-    html += `<optgroup label="可绑定 / 本群专属 Bot">`;
-    for (const b of available) {
-      const statePrefix = (b.bound_chat_id === chatId)
-        ? "[当前绑定] "
-        : (b.registered === false ? "[新建待初始化] " : "[可绑定] ");
-      const sel = (preferredSelector && b.id === preferredSelector) ? " selected" : "";
-      html += `<option value="${esc(b.id)}"${sel}>${esc(statePrefix + (b.bot_name || b.folder) + " (" + b.folder + ")")}</option>`;
-    }
-    html += `</optgroup>`;
-  } else {
-    html += `<option value="">（暂未检测到空闲的未绑定 Orca Bot）</option>`;
-  }
-  if (occupied.length) {
-    html += `<optgroup label="已被其他群 1:1 锁定（不可共用）">`;
-    for (const b of occupied) {
-      html += `<option value="${esc(b.id)}" disabled>${esc((b.bot_name || b.folder) + " — 已归属「" + (b.bound_chat_name || b.bound_chat_id) + "」")}</option>`;
-    }
-    html += `</optgroup>`;
-  }
-  selEl.innerHTML = html;
-  if (!preferredSelector && available.length) {
-    const unreg = available.find(b => b.registered === false);
-    selEl.value = (unreg || available[0]).id;
-  }
-  const hasChoice = Boolean(selEl.value);
-  if (emptyEl) emptyEl.style.display = available.length ? "none" : "block";
-  if (submitBtn) submitBtn.disabled = !hasChoice;
-}
-
-function onSbmBotSelectChange() {
-  const selEl = document.getElementById("sbm-bot-select");
-  const submitBtn = document.getElementById("sbm-submit-btn");
-  if (submitBtn && selEl) submitBtn.disabled = !selEl.value;
-}
-
-async function openSocialBotModal(idx, preselectedSelector = "") {
-  syncGroupsFromDOM();
-  const g = (configCache && configCache.groups || [])[idx];
-  if (!g || !g.chat_id) {
-    toast("请先填写并添加该群的 chat_id");
-    return;
-  }
-  activeSbmGroupIdx = idx;
-  const gName = g.name || g.chat_id;
-  const curSel = String(g.social_bot_selector || "").trim();
-  const isBound = Boolean(curSel);
-  const meta = isBound ? resolveBotDisplayMeta(curSel) : null;
-
-  document.getElementById("sbm-title").textContent = isBound
-    ? `专属闲聊 Bot · ${gName}`
-    : `为「${gName}」接入专属闲聊 Bot`;
-  document.getElementById("sbm-bound-pill").style.display = isBound ? "inline-flex" : "none";
-  document.getElementById("sbm-sub").textContent = (meta && meta.path) ? `${g.chat_id} · ${meta.path}` : g.chat_id;
-  document.getElementById("sbm-step1-box").style.display = isBound ? "none" : "block";
-  document.getElementById("sbm-step2-num").textContent = isBound ? "BOT" : "02";
-  document.getElementById("sbm-step2-label").textContent = isBound ? "当前绑定与同步设置" : "选择 Bot 并初始化内核沙箱";
-  document.getElementById("sbm-unbind-btn").style.display = isBound ? "inline-flex" : "none";
-  document.getElementById("sbm-submit-btn").textContent = isBound ? "保存并同步配置" : "初始化沙箱并绑定";
-
-  document.getElementById("sbm-suggest-slug").textContent = suggestSlugForGroup(g.name, g.chat_id);
-  document.getElementById("sbm-bot-name").value = (meta && meta.name && meta.name !== "已绑定专属 Bot")
-    ? meta.name
-    : `Bot·${gName}`.slice(0, 36);
-  document.getElementById("sbm-overwrite-soul").checked = false;
-
-  populateSbmBotSelect(g.chat_id, preselectedSelector || curSel);
-  document.getElementById("social-bot-modal").classList.add("show");
-  await refreshSocialBotCandidates(preselectedSelector || curSel, true);
-}
-
-function closeSocialBotModal() {
-  const m = document.getElementById("social-bot-modal");
-  if (m) m.classList.remove("show");
-  activeSbmGroupIdx = -1;
-}
-
-async function unbindSocialBotFromModal() {
-  const g = (configCache && configCache.groups || [])[activeSbmGroupIdx];
-  if (!g || !g.chat_id) return;
-  g.social_bot_selector = "";
-  renderGroupsTable(configCache.groups);
-  closeSocialBotModal();
-  await autoSaveGroups(true);
-  toast(`已将「${g.name || g.chat_id}」切回轻量无状态通道`);
-}
-
-async function refreshSocialBotCandidates(preferredSelector = "", silent = false) {
-  const btn = document.getElementById("sbm-refresh-btn");
-  const origHtml = btn ? btn.innerHTML : "";
-  if (btn) { btn.disabled = true; btn.textContent = "检测中…"; }
-  try {
-    const st = await api("/api/status?refresh=1");
-    if (st && st.backend && Array.isArray(st.backend.orca_social_bots)) {
-      socialBotsCache = st.backend.orca_social_bots;
-    }
-    const g = (configCache && configCache.groups || [])[activeSbmGroupIdx];
-    if (g) {
-      const curSel = preferredSelector || (document.getElementById("sbm-bot-select") || {}).value || g.social_bot_selector || "";
-      populateSbmBotSelect(g.chat_id, curSel);
-      if (!silent) {
-        const freeCount = (socialBotsCache || []).filter(b => !b.bound_chat_id || b.bound_chat_id === g.chat_id).length;
-        toast(freeCount > 0 ? `已检测到 ${freeCount} 个可用 Bot` : "暂未检测到新空 Bot，请先在 Orca 新建");
-      }
-    }
-    if (configCache && Array.isArray(configCache.groups)) renderGroupsTable(configCache.groups);
-  } catch (e) {
-    if (!silent) toast("刷新失败：" + e.message);
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = origHtml || `<span>刷新列表</span>`;
-    }
-  }
-}
-
-async function submitSocialBotSetup() {
-  const g = (configCache && configCache.groups || [])[activeSbmGroupIdx];
-  const sel = (document.getElementById("sbm-bot-select") || {}).value || "";
-  const dispName = ((document.getElementById("sbm-bot-name") || {}).value || "").trim();
-  const overwriteSoul = !!((document.getElementById("sbm-overwrite-soul") || {}).checked);
-  if (!g || !g.chat_id || !sel) {
-    toast("请先选择一个可用的 Orca Bot");
-    return;
-  }
-  const btn = document.getElementById("sbm-submit-btn");
-  const prevTxt = btn ? btn.textContent : "初始化沙箱并绑定";
-  if (btn) { btn.disabled = true; btn.textContent = "正在同步沙箱与主会话…"; }
-  try {
-    const res = await api("/api/social-bots/setup", {
-      method: "POST",
-      body: JSON.stringify({
-        chat_id: g.chat_id,
-        chat_name: g.name || g.chat_id,
-        selector: sel,
-        bot_display_name: dispName,
-        overwrite_soul: overwriteSoul,
-      }),
-    });
-    if (res && Array.isArray(res.orca_social_bots)) {
-      socialBotsCache = res.orca_social_bots;
-    }
-    closeSocialBotModal();
-    toast(`已绑定「${(res.bot && res.bot.bot_name) || dispName || sel}」`);
-    await loadGroupsView();
-  } catch (e) {
-    toast("操作失败：" + e.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
-  }
-}
-
 function syncGroupsFromDOM() {
   const bot = getCurrentBotObj();
   if (!bot) return;
   const rows = Array.from(document.querySelectorAll("#groups-tbody tr.g-main-row"));
   if (!rows.length) return;
   const prevList = Array.isArray(bot.groups) ? bot.groups : [];
+  const prevByCid = new Map(prevList.filter(g => g && g.chat_id).map(g => [g.chat_id, g]));
   bot.groups = rows.map((tr, i) => {
-    const prev = prevList[i] || {};
     const nameEl = tr.querySelector(".g-name");
     const cidEl = tr.querySelector(".g-cid");
+    const cid = cidEl ? cidEl.value.trim() : "";
+    const prev = (cid && prevByCid.get(cid)) || prevList[i] || {};
     const listen = tr.querySelector(".g-listen").value;
     const casual = tr.querySelector(".g-casual").checked;
-    const dsBot = tr.dataset.socialBot !== undefined ? tr.dataset.socialBot.trim() : (prev.social_bot_selector || "");
     const role = listenAndCasualToRole(listen, casual);
-    return {
+    const next = {
+      ...prev,
       name: nameEl ? nameEl.value.trim() : (prev.name || ""),
-      chat_id: cidEl ? cidEl.value.trim() : (prev.chat_id || ""),
+      chat_id: cid || (prev.chat_id || ""),
       role,
       reply_placement: prev.reply_placement || "auto",
-      default_workspace: prev.default_workspace || "work",
-      meme_enabled: casual,
-      owner_boost: prev.owner_boost !== undefined ? !!prev.owner_boost : true,
+      meme_enabled: prev.meme_enabled !== undefined ? !!prev.meme_enabled : casual,
       allow_a2a_bots: prev.allow_a2a_bots !== undefined ? !!prev.allow_a2a_bots : true,
-      social_bot_selector: dsBot,
     };
+    return next;
   });
 }
 
@@ -6880,6 +6513,7 @@ function personalDraftStatusBadge(st) {
 }
 
 let personalPlatform = "feishu";
+let personalLoadSeq = 0;
 
 function switchPersonalPlatform(plat) {
   personalPlatform = (plat === "dingtalk") ? "dingtalk" : "feishu";
@@ -6895,6 +6529,7 @@ function switchPersonalPlatform(plat) {
 }
 
 async function loadPersonalView() {
+  const reqSeq = ++personalLoadSeq;
   await ensureBotsLoaded();
   const plat = personalPlatform || "feishu";
   const isDT = plat === "dingtalk";
@@ -6905,6 +6540,8 @@ async function loadPersonalView() {
   if (titleEl) titleEl.textContent = isDT ? "钉钉个人消息托管" : "飞书个人消息托管";
 
   const res = await api("/api/personal/state?platform=" + encodeURIComponent(plat));
+  // Drop stale response if user already switched platform tab while request was in flight
+  if (reqSeq !== personalLoadSeq || personalPlatform !== plat) return;
   personalStateCache = res;
   const cfg = res.config || {};
   const fsCfg = res.feishu_config || {};
@@ -7083,70 +6720,7 @@ async function loadPersonalView() {
   }
 
   renderPersonalRulesTable("p2p", res.dm_rules || [], bots, {});
-  renderPersonalRulesTable("group", res.group_rules || [], bots, res.bot_presence || {});
-}
-
-function renderPersonalDrafts(drafts) {
-  const box = document.getElementById("pc-drafts-box");
-  if (!box) return;
-  if (!drafts.length) {
-    box.innerHTML = '<div class="card"><div class="empty">暂无匹配草稿（开启托管并在「私聊规则 / 群聊 @我」中配置监听对象后，新消息将自动进入分流并在此生成草稿）</div></div>';
-    return;
-  }
-  box.innerHTML = drafts.map(d => {
-    const isPending = d.status === "pending" || d.status === "approval_needed";
-    const srcBadge = d.chat_type === "p2p"
-      ? `<span class="badge badge-blue">个人私聊 · ${esc(d.sender_name || d.chat_name)}</span>`
-      : `<span class="badge badge-amber">群聊 @我 · ${esc(d.chat_name || d.chat_id)}（${esc(d.sender_name || "同事")}）</span>`;
-    const linkHtml = d.chat_app_link
-      ? `<a class="btn" href="${esc(safeHref(d.chat_app_link))}" target="_blank" rel="noopener" style="padding:4px 10px;font-size:12px">打开飞书会话 ↗</a>`
-      : "";
-    const anaHtml = d.analysis_summary ? `
-      <details ${isPending ? "open" : ""} style="font-size:12.5px;color:var(--ink-2)">
-        <summary style="cursor:pointer;color:var(--ink-3);user-select:none">排查与分流结论${d.session_id ? "（已绑定可续接会话）" : ""}</summary>
-        <div class="pc-draft-quote" style="margin-top:6px;background:#faf9f6">${esc(d.analysis_summary)}</div>
-      </details>` : "";
-    const ctxHtml = d.context_preview ? `
-      <details style="font-size:12px;color:var(--ink-3)">
-        <summary style="cursor:pointer;user-select:none">展开近期飞书双向对话上下文</summary>
-        <div class="pc-draft-quote" style="margin-top:6px;font-family:var(--font-mono);font-size:11.5px">${esc(d.context_preview)}</div>
-      </details>` : "";
-
-    const bodyHtml = isPending
-      ? `<textarea id="pc-draft-ta-${esc(d.draft_id)}" class="pc-draft-textarea" placeholder="可在此微调回复内容后以你本人身份发送…">${esc(d.draft_text || "")}</textarea>`
-      : `<div class="pc-draft-quote" style="background:var(--surface-subtle);color:var(--ink)">${esc(d.sent_text || d.draft_text || "(无回复正文)")}</div>`;
-
-    const actionHtml = isPending
-      ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-           <button class="btn btn-primary" onclick="sendPersonalDraft('${esc(d.draft_id)}')">以我身份发送</button>
-           <button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入待跟进</button>
-           <button class="btn btn-danger" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
-         </div>`
-      : `<span style="font-size:12px;color:var(--ink-3)">${d.todo_id ? ("已入待办 " + esc(d.todo_id)) : (d.superseded_by ? ("已由 " + esc(d.superseded_by) + " 替代") : fmtTime(d.decided_at || d.updated_at))}</span>`;
-
-    return `
-      <div class="pc-draft-card ${d.status === 'approval_needed' ? 'is-approval' : ''} ${!isPending ? 'is-done' : ''}">
-        <div class="pc-draft-head">
-          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-            ${personalDraftStatusBadge(d.status)}
-            ${srcBadge}
-            ${renderBotBadge(d.bot_name, d.bot_id)}
-            <code>${esc(d.draft_id)}</code>
-            ${d.topic_title ? `<span style="font-weight:600;font-size:13.5px;color:var(--ink)">${esc(d.topic_title)}</span>` : ""}
-          </div>
-          <span style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono)">${fmtTime(d.created_at)}</span>
-        </div>
-        <div class="pc-draft-quote">${esc(d.trigger_text || "(无正文)")}</div>
-        ${anaHtml}
-        ${ctxHtml}
-        ${bodyHtml}
-        ${d.error_text ? `<div style="font-size:12px;color:var(--rose-ink)">异常：${esc(d.error_text)}</div>` : ""}
-        <div class="pc-draft-actions">
-          ${actionHtml}
-          ${linkHtml}
-        </div>
-      </div>`;
-  }).join("");
+  renderPersonalRulesTable("group", res.group_rules || [], bots, {});
 }
 
 function personalModeLabel(m) {
@@ -7691,14 +7265,19 @@ async function ignorePersonalDraft(draftId) {
   }
 }
 
+function isEditingApprovalDraft() {
+  const active = document.activeElement;
+  return !!(active && active.classList && active.classList.contains("pc-draft-textarea"));
+}
+
 function refreshActiveViews() {
   clearTimeout(refreshCoalesceTimer);
   refreshCoalesceTimer = setTimeout(() => {
     loadStatus().catch(() => {});
     if (currentTab === "monitor") loadMonitorView(false).catch(() => {});
     if (currentTab === "messages") loadMessages().catch(() => {});
-    if (currentTab === "approvals") loadApprovals().catch(() => {});
-    if (currentTab === "todos") loadTodos().catch(() => {});
+    if (currentTab === "approvals" && !isEditingApprovalDraft()) loadApprovals().catch(() => {});
+    if (currentTab === "todos" && !editingTodoId) loadTodos().catch(() => {});
     if (currentTab === "works") loadWorks().catch(() => {});
     if (currentTab === "crons") loadCrons().catch(() => {});
     if (currentTab === "personal") loadPersonalView().catch(() => {});
@@ -7920,8 +7499,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.0")
-    : `已暂停 · ${svc.version || "v0.2.0"}`;
+    ? (svc.version || "v0.2.1")
+    : `已暂停 · ${svc.version || "v0.2.1"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");
@@ -7943,10 +7522,10 @@ function renderMonitorOverview(ov) {
   if (stDot) stDot.className = "dot " + (totBytes >= 2 * 1024 ** 3 ? "dot-err" : (totBytes >= 500 * 1024 ** 2 ? "dot-warn" : "dot-ok"));
   if (stVal) stVal.textContent = fmtBytes(totBytes);
   if (stDet) {
-    stDet.textContent = `数据库 ${fmtBytesCompact(storage.db_bytes)} · 附件 ${fmtBytesCompact(storage.attachments_bytes)} · 日志 ${fmtBytesCompact(storage.logs_bytes)} · 分支 ${fmtBytesCompact(storage.worktrees_bytes)}`;
+    stDet.textContent = `数据库 ${fmtBytesCompact(storage.db_bytes)} · 附件 ${fmtBytesCompact(storage.attachments_bytes)} · 日志 ${fmtBytesCompact(storage.logs_bytes)}`;
   }
   if (stCard) {
-    stCard.title = `数据库 ${fmtBytes(storage.db_bytes)} · 附件 ${fmtBytes(storage.attachments_bytes)} · 日志 ${fmtBytes(storage.logs_bytes)} · 隔离分支 ${fmtBytes(storage.worktrees_bytes)}`;
+    stCard.title = `数据库 ${fmtBytes(storage.db_bytes)} · 附件 ${fmtBytes(storage.attachments_bytes)} · 日志 ${fmtBytes(storage.logs_bytes)}`;
   }
 
   // Tier 2: Running cron banner
@@ -8233,7 +7812,7 @@ function renderMonitorOverview(ov) {
 }
 
 const initPath = location.pathname.replace(/^\//, "");
-const initTab = initPath === "settings" ? "groups" : (["monitor", "messages", "approvals", "todos", "works", "crons", "personal", "groups", "models", "prefs", "system", "deps", "worktrees"].includes(initPath) ? initPath : "models");
+const initTab = initPath === "settings" ? "groups" : (["monitor", "messages", "approvals", "todos", "works", "crons", "personal", "groups", "models", "prefs", "system", "deps"].includes(initPath) ? initPath : "models");
 switchTab(initTab, false);
 loadStatus();
 loadWorks();

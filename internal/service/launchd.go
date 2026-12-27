@@ -174,7 +174,7 @@ func buildLaunchdPath(cfg *config.Config) string {
 		parts = append(parts, dir)
 	}
 	if cfg != nil {
-		for _, b := range []string{cfg.Binaries.Codex, cfg.Binaries.Claude, cfg.Binaries.Antigravity, cfg.Binaries.LarkCLI} {
+		for _, b := range []string{cfg.Binaries.Codex, cfg.Binaries.Claude, cfg.Binaries.Antigravity, cfg.Binaries.Dws} {
 			if strings.TrimSpace(b) != "" {
 				add(filepath.Dir(config.ExpandPath(b)))
 			}
@@ -204,10 +204,10 @@ type DoctorReport struct {
 	ConfigPath     string            `json:"config_path"`
 	ConfigExists   bool              `json:"config_exists"`
 	FeishuReady    bool              `json:"feishu_ready"`
+	DingTalkReady  bool              `json:"dingtalk_ready"`
 	Engines        map[string]string `json:"engines"`
 	AvailableCount int               `json:"available_engines"`
 	OrcaAvailable  bool              `json:"orca_available"`
-	LarkCLI        string            `json:"lark_cli"`
 	ServiceLoaded  bool              `json:"service_loaded"`
 	ServiceLabel   string            `json:"service_label"`
 	ConsoleURL     string            `json:"console_url"`
@@ -216,7 +216,6 @@ type DoctorReport struct {
 
 func RunDoctor(cfg *config.Config) DoctorReport {
 	_, cfgErr := os.Stat(cfg.ConfigPath)
-	pb := cfg.PrimaryBot()
 	engines := map[string]string{
 		config.EngineCodex:       config.DetectBinary("codex"),
 		config.EngineAntigravity: config.DetectBinary("agy"),
@@ -241,43 +240,43 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 	if orcaBin == "" {
 		orcaBin = config.DetectBinary("orca", "/Applications/Orca.app/Contents/Resources/bin/orca")
 	}
-	larkBin := cfg.Binaries.LarkCLI
-	if larkBin == "" {
-		larkBin = config.DetectBinary("lark-cli")
-	}
-	feishuReady := pb.AppID != "" && pb.AppSecret != ""
-	if !feishuReady {
-		for _, b := range cfg.Bots {
-			if b.AppID != "" && b.AppSecret != "" {
-				feishuReady = true
-				break
-			}
+	feishuReady := false
+	dingtalkReady := false
+	for _, b := range cfg.BotsSnapshot() {
+		if b.AppID == "" || b.AppSecret == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(b.Platform), "dingtalk") {
+			dingtalkReady = true
+		} else {
+			feishuReady = true
 		}
 	}
+	anyBotReady := feishuReady || dingtalkReady
 
 	var next []string
 	if avail == 0 {
 		next = append(next, "至少安装一个 Agent CLI：codex、claude 或 agy")
 	}
-	if !feishuReady {
+	if !anyBotReady {
 		next = append(next, "运行 `bot-hub feishu setup` 或 `bot-hub dingtalk setup` 扫码创建机器人（也可使用 `bind` 手动绑定凭证）")
 	}
 	loaded := IsLoaded()
-	if feishuReady && !loaded {
+	if anyBotReady && !loaded {
 		next = append(next, "运行 `bot-hub service install && bot-hub service start` 启动后台守护服务")
 	}
 
 	return DoctorReport{
-		OK:             avail > 0 && feishuReady,
+		OK:             avail > 0 && anyBotReady,
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
 		ConfigPath:     cfg.ConfigPath,
 		ConfigExists:   cfgErr == nil,
 		FeishuReady:    feishuReady,
+		DingTalkReady:  dingtalkReady,
 		Engines:        engines,
 		AvailableCount: avail,
 		OrcaAvailable:  orcaBin != "",
-		LarkCLI:        larkBin,
 		ServiceLoaded:  loaded,
 		ServiceLabel:   config.LaunchdLabel,
 		ConsoleURL:     fmt.Sprintf("http://%s:%d", cfg.Console.Host, cfg.Console.Port),

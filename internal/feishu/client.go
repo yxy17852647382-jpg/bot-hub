@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,11 +43,13 @@ type BotClient struct {
 	connSince int64
 	connErr   string
 
-	nameCache sync.Map // open_id -> display name
-	chatCache sync.Map // chat_id -> chat name
+	nameCache     sync.Map // open_id -> display name
+	chatCache     sync.Map // chat_id -> chat name
+	listDenyUntil sync.Map // containerType:containerID -> time.Time (24h cooldown on permission error)
 
-	onMessage    func(context.Context, IncomingMessage)
-	onCardAction func(context.Context, CardAction) (string, map[string]any)
+	onMessage       func(context.Context, IncomingMessage)
+	onCardAction    func(context.Context, CardAction) (string, map[string]any)
+	onMessageRecall func(botID, chatID, messageID string)
 }
 
 func NewBotClient(botID, appID, appSecret, brand string) *BotClient {
@@ -105,6 +109,11 @@ func (c *BotClient) SetHandlers(
 	c.onCardAction = onCard
 }
 
+// SetRecallHandler 注册飞书消息撤回回调，用于同步清理前置上下文缓冲。
+func (c *BotClient) SetRecallHandler(onRecall func(botID, chatID, messageID string)) {
+	c.onMessageRecall = onRecall
+}
+
 // StartWS starts the Feishu WebSocket long-connection receiver (messages + interactive card callbacks).
 func (c *BotClient) StartWS(ctx context.Context) error {
 	if c.AppID == "" || c.AppSecret == "" {
@@ -118,6 +127,17 @@ func (c *BotClient) StartWS(ctx context.Context) error {
 			msg := parseIncoming(c.BotID, ev.Event)
 			if c.onMessage != nil {
 				go c.onMessage(context.Background(), msg)
+			}
+			return nil
+		}).
+		OnP2MessageRecalledV1(func(evCtx context.Context, ev *larkim.P2MessageRecalledV1) error {
+			if ev == nil || ev.Event == nil || c.onMessageRecall == nil {
+				return nil
+			}
+			mid := strPtr(ev.Event.MessageId)
+			cid := strPtr(ev.Event.ChatId)
+			if mid != "" {
+				c.onMessageRecall(c.BotID, cid, mid)
 			}
 			return nil
 		}).
@@ -188,14 +208,16 @@ func (c *BotClient) StartWS(ctx context.Context) error {
 func parseIncoming(botID string, ev *larkim.P2MessageReceiveV1Data) IncomingMessage {
 	m := ev.Message
 	out := IncomingMessage{
-		BotID:       botID,
-		MessageID:   strPtr(m.MessageId),
-		RootID:      strPtr(m.RootId),
-		ParentID:    strPtr(m.ParentId),
-		ChatID:      strPtr(m.ChatId),
-		ChatType:    strPtr(m.ChatType),
-		MessageType: strPtr(m.MessageType),
-		ContentRaw:  strPtr(m.Content),
+		BotID:        botID,
+		MessageID:    strPtr(m.MessageId),
+		RootID:       strPtr(m.RootId),
+		ParentID:     strPtr(m.ParentId),
+		ThreadID:     strPtr(m.ThreadId),
+		ChatID:       strPtr(m.ChatId),
+		ChatType:     strPtr(m.ChatType),
+		MessageType:  strPtr(m.MessageType),
+		ContentRaw:   strPtr(m.Content),
+		CreateTimeMs: parseCreateTimeMs(strPtr(m.CreateTime)),
 	}
 	if ev.Sender != nil {
 		out.SenderType = strPtr(ev.Sender.SenderType)
@@ -228,6 +250,18 @@ func strPtr(p *string) string {
 	return *p
 }
 
+func parseCreateTimeMs(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
 func extractMessageText(msgType, raw string, mentions []Mention) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -242,11 +276,31 @@ func extractMessageText(msgType, raw string, mentions []Mention) string {
 	case "text":
 		text, _ = obj["text"].(string)
 	case "post":
+		// Support both unwrapped {"title","content"} and locale-wrapped {"zh_cn":{"title","content"}} payloads.
+		postBody := obj
+		if _, hasContent := obj["content"]; !hasContent {
+			for _, loc := range []string{"zh_cn", "en_us", "ja_jp"} {
+				if m, ok := obj[loc].(map[string]any); ok {
+					postBody = m
+					break
+				}
+			}
+			if postBody == nil || (postBody["content"] == nil && postBody["title"] == nil) {
+				for _, v := range obj {
+					if m, ok := v.(map[string]any); ok {
+						if _, ok2 := m["content"]; ok2 {
+							postBody = m
+							break
+						}
+					}
+				}
+			}
+		}
 		var parts []string
-		if title, ok := obj["title"].(string); ok && title != "" {
+		if title, ok := postBody["title"].(string); ok && title != "" {
 			parts = append(parts, title)
 		}
-		if content, ok := obj["content"].([]any); ok {
+		if content, ok := postBody["content"].([]any); ok {
 			for _, row := range content {
 				if arr, ok := row.([]any); ok {
 					var line []string
@@ -264,6 +318,8 @@ func extractMessageText(msgType, raw string, mentions []Mention) string {
 			}
 		}
 		text = strings.Join(parts, "\n")
+	case "interactive":
+		text = extractInteractiveCardText(obj)
 	case "image":
 		text = "[图片]"
 	case "file":
@@ -277,12 +333,171 @@ func extractMessageText(msgType, raw string, mentions []Mention) string {
 			text = t
 		}
 	}
-	for _, m := range mentions {
-		if m.Key != "" && m.Name != "" {
-			text = strings.ReplaceAll(text, m.Key, "@"+m.Name)
+	if len(mentions) > 0 {
+		// Sort by descending key length so @_user_10 is replaced before @_user_1
+		sorted := append([]Mention(nil), mentions...)
+		sort.Slice(sorted, func(i, j int) bool {
+			return len(sorted[i].Key) > len(sorted[j].Key)
+		})
+		for _, m := range sorted {
+			if m.Key != "" && m.Name != "" {
+				text = strings.ReplaceAll(text, m.Key, "@"+m.Name)
+			}
 		}
 	}
 	return strings.TrimSpace(text)
+}
+
+// extractInteractiveCardText 从飞书 Card 2.0 / 旧版交互卡片 JSON 中提取可读文本。
+func extractInteractiveCardText(obj map[string]any) string {
+	var parts []string
+	appendNonEmpty := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+
+	// 兼容顶层 title（某些精简卡片格式）
+	if title, ok := obj["title"].(string); ok {
+		appendNonEmpty(title)
+	}
+	// 卡片头部 header.title
+	if header, ok := obj["header"].(map[string]any); ok {
+		if titleObj, ok := header["title"].(map[string]any); ok {
+			if c, ok := titleObj["content"].(string); ok {
+				appendNonEmpty(c)
+			}
+		} else if titleStr, ok := header["title"].(string); ok {
+			appendNonEmpty(titleStr)
+		}
+	}
+
+	var walkElements func(elems []any)
+	walkElements = func(elems []any) {
+		for _, el := range elems {
+			em, ok := el.(map[string]any)
+			if !ok {
+				continue
+			}
+			tag, _ := em["tag"].(string)
+			switch tag {
+			case "markdown", "lark_md", "plain_text":
+				if c, ok := em["content"].(string); ok {
+					appendNonEmpty(c)
+				}
+			case "div":
+				if txt, ok := em["text"].(map[string]any); ok {
+					if c, ok := txt["content"].(string); ok {
+						appendNonEmpty(c)
+					}
+				}
+				if fields, ok := em["fields"].([]any); ok {
+					for _, f := range fields {
+						if fm, ok := f.(map[string]any); ok {
+							if txt, ok := fm["text"].(map[string]any); ok {
+								if c, ok := txt["content"].(string); ok {
+									appendNonEmpty(c)
+								}
+							}
+						}
+					}
+				}
+			case "column_set":
+				if cols, ok := em["columns"].([]any); ok {
+					for _, col := range cols {
+						if cm, ok := col.(map[string]any); ok {
+							if sub, ok := cm["elements"].([]any); ok {
+								walkElements(sub)
+							}
+						}
+					}
+				}
+			case "note":
+				if sub, ok := em["elements"].([]any); ok {
+					walkElements(sub)
+				}
+			case "table":
+				var colKeys []string
+				var colNames []string
+				if cols, ok := em["columns"].([]any); ok {
+					for _, col := range cols {
+						if cm, ok := col.(map[string]any); ok {
+							k, _ := cm["name"].(string)
+							dn, _ := cm["display_name"].(string)
+							if dn == "" {
+								dn = k
+							}
+							if k != "" {
+								colKeys = append(colKeys, k)
+								colNames = append(colNames, dn)
+							}
+						}
+					}
+				}
+				if len(colNames) > 0 {
+					appendNonEmpty("| " + strings.Join(colNames, " | ") + " |")
+				}
+				if rows, ok := em["rows"].([]any); ok {
+					for _, row := range rows {
+						rm, ok := row.(map[string]any)
+						if !ok {
+							continue
+						}
+						var cells []string
+						for _, k := range colKeys {
+							cells = append(cells, fmt.Sprint(rm[k]))
+						}
+						if len(cells) > 0 {
+							appendNonEmpty("| " + strings.Join(cells, " | ") + " |")
+						}
+					}
+				}
+			default:
+				if c, ok := em["content"].(string); ok {
+					appendNonEmpty(c)
+				}
+				if txt, ok := em["text"].(map[string]any); ok {
+					if c, ok := txt["content"].(string); ok {
+						appendNonEmpty(c)
+					}
+				} else if txtStr, ok := em["text"].(string); ok {
+					appendNonEmpty(txtStr)
+				}
+				if sub, ok := em["elements"].([]any); ok {
+					walkElements(sub)
+				}
+			}
+		}
+	}
+
+	// Card 2.0: body.elements
+	if body, ok := obj["body"].(map[string]any); ok {
+		if elems, ok := body["elements"].([]any); ok {
+			walkElements(elems)
+		}
+	}
+	// Card 1.0: elements (1D object array OR 2D row array [[{tag:"text", text:"..."}]])
+	if elems, ok := obj["elements"].([]any); ok {
+		walkElements(elems)
+		for _, row := range elems {
+			if arr, ok := row.([]any); ok {
+				var line []string
+				for _, it := range arr {
+					if imObj, ok := it.(map[string]any); ok {
+						if t, ok := imObj["text"].(string); ok && strings.TrimSpace(t) != "" {
+							line = append(line, t)
+						}
+					}
+				}
+				if len(line) > 0 {
+					appendNonEmpty(strings.Join(line, ""))
+				}
+			}
+		}
+	}
+
+	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
 func (c *BotClient) sendCreateRaw(ctx context.Context, receiveIDType, receiveID, msgType, content string) (string, int, string, error) {
@@ -647,69 +862,4 @@ func (c *BotClient) ResolveUserName(ctx context.Context, openID string) string {
 		}
 	}
 	return openID
-}
-
-// TypingReactionAck implements cc-connect-style non-blocking Typing emoji ACK with race-safe removal.
-// @author xiuyu.yi
-type TypingReactionAck struct {
-	client     *BotClient
-	messageID  string
-	emojiType  string
-	mu         sync.Mutex
-	reactionID string
-	released   bool
-}
-
-func StartTypingAck(client *BotClient, messageID, emojiType string) *TypingReactionAck {
-	ack := &TypingReactionAck{
-		client:    client,
-		messageID: messageID,
-		emojiType: emojiType,
-	}
-	if client == nil || messageID == "" {
-		ack.released = true
-		return ack
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		rid, err := client.AddReaction(ctx, messageID, emojiType)
-		if err != nil || rid == "" {
-			return
-		}
-		ack.mu.Lock()
-		if ack.released {
-			ack.mu.Unlock()
-			delCtx, delCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer delCancel()
-			_ = client.DeleteReaction(delCtx, messageID, rid)
-			return
-		}
-		ack.reactionID = rid
-		ack.mu.Unlock()
-	}()
-	return ack
-}
-
-func (a *TypingReactionAck) Release() {
-	if a == nil {
-		return
-	}
-	a.mu.Lock()
-	if a.released {
-		a.mu.Unlock()
-		return
-	}
-	a.released = true
-	rid := a.reactionID
-	a.reactionID = ""
-	a.mu.Unlock()
-
-	if rid != "" && a.client != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = a.client.DeleteReaction(ctx, a.messageID, rid)
-		}()
-	}
 }

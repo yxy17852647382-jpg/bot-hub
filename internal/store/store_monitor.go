@@ -139,18 +139,15 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		RecentErrors: []MonitorAlert{},
 	}
 
-	// 1. Overall message metrics within window
+	// 1. Overall message metrics within window (explicitly count real successful statuses)
 	var avgDur sql.NullFloat64
 	_ = s.db.QueryRow(`SELECT
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN status IN ('error', 'failed') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN ('replied', 'auto_replied', 'drafted', 'sent') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN ('error', 'failed', 'send_failed') THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
 		FROM messages WHERE created_at >= ?`, since).
-		Scan(&out.TotalMessages, &out.ErrorMessages, &avgDur)
-	out.SuccessMessages = out.TotalMessages - out.ErrorMessages
-	if out.SuccessMessages < 0 {
-		out.SuccessMessages = 0
-	}
+		Scan(&out.TotalMessages, &out.SuccessMessages, &out.ErrorMessages, &avgDur)
 	if avgDur.Valid {
 		out.AvgDurationMs = int64(avgDur.Float64)
 	}
@@ -281,25 +278,22 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		out.ByModel = out.ByModel[:8]
 	}
 
-	// 5. Top 5 most active chats / sources within window
+	// 5. Top 5 most active chats / sources within window (grouped by bot_id + chat_id)
 	if rows, err := s.db.Query(`SELECT chat_id,
 		MAX(CASE WHEN chat_name != '' THEN chat_name ELSE chat_id END),
 		MAX(chat_type),
-		MAX(bot_id),
+		bot_id,
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN route = 'ignored' OR status = 'ignored' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN route = 'ignored' OR status IN ('ignored', 'silent') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN ('replied', 'auto_replied', 'drafted', 'sent') THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
 		FROM messages WHERE created_at >= ? AND chat_id != ''
-		GROUP BY chat_id ORDER BY COUNT(*) DESC LIMIT 5`, since); err == nil {
+		GROUP BY bot_id, chat_id ORDER BY COUNT(*) DESC LIMIT 5`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var c ChatMetricRow
 			var avg sql.NullFloat64
-			if rows.Scan(&c.ChatID, &c.ChatName, &c.ChatType, &c.BotID, &c.Total, &c.Ignored, &avg) == nil {
-				c.Active = c.Total - c.Ignored
-				if c.Active < 0 {
-					c.Active = 0
-				}
+			if rows.Scan(&c.ChatID, &c.ChatName, &c.ChatType, &c.BotID, &c.Total, &c.Ignored, &c.Active, &avg) == nil {
 				if avg.Valid {
 					c.AvgDurationMs = int64(avg.Float64)
 				}
@@ -342,24 +336,23 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		}
 	}
 
-	// 7. Time-series buckets (24 hourly buckets or 7 daily buckets)
-	bucketMap := map[string]*TimelineBucket{}
-	var orderedKeys []string
+	// 7. Time-series buckets keyed by exact bucket start Unix timestamp (prevents yesterday/today HH:00 collision)
+	bucketMap := map[int64]*TimelineBucket{}
+	var orderedKeys []int64
 	if is7d {
 		for i := 6; i >= 0; i-- {
 			d := now.AddDate(0, 0, -i)
-			k := d.Format("01-02")
-			b := &TimelineBucket{Label: k}
-			bucketMap[k] = b
+			start := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, now.Location())
+			k := start.Unix()
+			bucketMap[k] = &TimelineBucket{Label: start.Format("01-02")}
 			orderedKeys = append(orderedKeys, k)
 		}
 	} else {
-		base := now.Truncate(time.Hour)
+		base := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location())
 		for i := 23; i >= 0; i-- {
 			h := base.Add(-time.Duration(i) * time.Hour)
-			k := h.Format("15:00")
-			b := &TimelineBucket{Label: k}
-			bucketMap[k] = b
+			k := h.Unix()
+			bucketMap[k] = &TimelineBucket{Label: h.Format("15:00")}
 			orderedKeys = append(orderedKeys, k)
 		}
 	}
@@ -370,15 +363,15 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 			var st string
 			if rows.Scan(&ts, &st) == nil {
 				t := time.Unix(int64(ts), 0).In(now.Location())
-				var k string
+				var k int64
 				if is7d {
-					k = t.Format("01-02")
+					k = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, now.Location()).Unix()
 				} else {
-					k = t.Truncate(time.Hour).Format("15:00")
+					k = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, now.Location()).Unix()
 				}
 				if b, ok := bucketMap[k]; ok {
 					b.Total++
-					if st == "error" || st == "failed" {
+					if st == "error" || st == "failed" || st == "send_failed" {
 						b.Errors++
 					}
 				}
@@ -481,17 +474,17 @@ func (s *Store) ListActiveWorkItems(limit int) []WorkItem {
 	if limit <= 0 {
 		limit = 20
 	}
-	items, err := s.ListWorkItems("", 80)
+	rows, err := s.db.Query(`SELECT `+workItemCols+` FROM work_items
+		WHERE status = 'running' OR taken_over = 1
+		ORDER BY updated_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return []WorkItem{}
 	}
+	defer rows.Close()
 	out := make([]WorkItem, 0, limit)
-	for _, it := range items {
-		if it.Status == "running" || it.TakenOver {
-			out = append(out, it)
-			if len(out) >= limit {
-				break
-			}
+	for rows.Next() {
+		if w, err := scanWorkItem(rows); err == nil {
+			out = append(out, w)
 		}
 	}
 	return out

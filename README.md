@@ -2,7 +2,7 @@
 
 **单二进制、零运行时依赖的多平台（飞书 / 钉钉）Bot 协作桥接与本地 Agent 控制台（Go）**
 
-将**飞书**或**钉钉**私聊 / 群聊直连到本机原生的 **Codex / Claude Code / Antigravity** CLI——100% 沿用你本机已有的 CLI 配置、记忆、Skills 与工具链，同时提供每机器人独立的模型与群策略配置、主人写入审批、隔离 Git Worktree、飞书/钉钉双平台个人消息托管、Cron 定时巡检、实时运行监控与内置 Web 控制台。
+将**飞书**或**钉钉**私聊 / 群聊直连到本机原生的 **Codex / Claude Code / Antigravity** CLI——100% 沿用你本机已有的 CLI 配置、记忆、Skills 与工具链，同时提供每机器人独立的模型与群策略配置、主人写入审批、飞书/钉钉双平台个人消息托管、Cron 定时巡检、实时运行监控与内置 Web 控制台。
 
 ---
 
@@ -13,7 +13,7 @@
   - **飞书机器人（WS 长连接）**：支持 `bot-hub feishu setup` 官方扫码一键建应用/配权限/绑事件，或 `bot-hub feishu bind` 手动绑定已有凭证；
   - **钉钉机器人（Stream 长连接）**：支持 `bot-hub dingtalk setup` 扫码一键创建企业内部机器人并开启 Stream 模式，或 `bot-hub dingtalk bind` 手动填写 Client ID / Client Secret，首次私聊自动绑定主人身份；
   - **双平台个人托管**：飞书通过内置纯 Go OAuth 扫码授权，钉钉通过官方 `dws` CLI（控制台「个人托管 → 钉钉」支持一键安装）独立轮询托管。
-- **100% 原生 CLI 体验 & 机器人级配置隔离**：直接调用本机 `codex` / `claude` / `agy`，按原厂权限模式运行（只读 `read-only` / `plan`，写入走隔离 Git Worktree + `workspace-write` / `acceptEdits`）；每个机器人独立维护模型路由、群聊策略与偏好配置。
+- **100% 原生 CLI 体验 & 机器人级配置隔离**：直接调用本机 `codex` / `claude` / `agy` 在机器人配置的工作区中运行，按只读 / 写入分级控制工具权限（非本人群聊叠加 macOS 内核级隐私黑名单）；每个机器人独立维护模型路由、群聊策略与偏好配置。
 - **Agent 友好一键启动**：仓库自带 [SKILL.md](./SKILL.md)，发给 Claude Code / Codex / Antigravity / Cursor 即可自动完成编译、飞书/钉钉引导绑定与守护服务拉起。
 - **内置 Web 控制台（`http://127.0.0.1:8766`）**：包含实时**运行监控**（进程内存、本地存储、分平台机器人状态、消息趋势、模型耗时排行、活跃群聊、分平台个人托管漏斗、告警与守护日志）、对话审查、工作事项、统一待审批中心、待跟进、Cron 定时任务与环境依赖管理。
 
@@ -97,9 +97,8 @@ bot-hub service start
 │   ├── bridge.sqlite3           # SQLite WAL（消息、工作事项、审批、待办、定时任务、托管）
 │   └── admin.token / csrf.token # 本地回环鉴权令牌
 ├── bots/<bot_id>/
-│   ├── consult/                 # 只读咨询目录
-│   ├── work/                    # 写入工作目录
-│   ├── worktrees/<work_id>/     # 单事项隔离 Git Worktree（修改绝不污染主分支）
+│   ├── consult/                 # 轻量咨询目录
+│   ├── work/                    # 工作状态目录
 │   └── sessions/                # 会话状态目录
 ├── runtime/                     # 临时运行目录
 └── logs/                        # 守护进程日志

@@ -185,11 +185,6 @@ func (s *Store) initSchema() error {
 			completed_at REAL,
 			bot_id TEXT NOT NULL DEFAULT 'main'
 		);`,
-		`CREATE TABLE IF NOT EXISTS group_rules (
-			chat_id TEXT PRIMARY KEY,
-			rule_json TEXT NOT NULL,
-			updated_at REAL NOT NULL
-		);`,
 		`CREATE TABLE IF NOT EXISTS chat_memory (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			chat_id TEXT NOT NULL,
@@ -199,24 +194,11 @@ func (s *Store) initSchema() error {
 			created_at REAL NOT NULL,
 			bot_id TEXT NOT NULL DEFAULT 'main'
 		);`,
-		`CREATE TABLE IF NOT EXISTS chat_work_events (
-			event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-			chat_id TEXT NOT NULL,
-			work_id TEXT NOT NULL,
-			kind TEXT NOT NULL,
-			safe_line TEXT NOT NULL,
-			created_at REAL NOT NULL
-		);`,
 		`CREATE TABLE IF NOT EXISTS processed_batches (
 			batch_id TEXT PRIMARY KEY,
 			chat_id TEXT NOT NULL,
 			created_at REAL NOT NULL,
 			bot_id TEXT NOT NULL DEFAULT 'main'
-		);`,
-		`CREATE TABLE IF NOT EXISTS runtime_settings (
-			key TEXT PRIMARY KEY,
-			value_json TEXT NOT NULL,
-			updated_at REAL NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS scheduled_jobs (
 			job_id TEXT PRIMARY KEY,
@@ -339,6 +321,10 @@ func (s *Store) initSchema() error {
 			chat_type TEXT NOT NULL DEFAULT 'p2p',
 			created_at REAL NOT NULL
 		);`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_memory_bot_chat_id ON chat_memory(bot_id, chat_id, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_approvals_bot_status_created ON approvals(bot_id, status, created_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_scheduled_job_runs_job_started ON scheduled_job_runs(job_id, started_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_personal_drafts_status_created ON personal_drafts(status, created_at DESC);`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -358,7 +344,7 @@ func nowFloat() float64 {
 
 func newShortID(prefix string) string {
 	u := strings.ToUpper(strings.ReplaceAll(uuid.New().String(), "-", ""))
-	return prefix + "-" + u[:8]
+	return prefix + "-" + u[:12]
 }
 
 // --- Message Records ---
@@ -402,7 +388,7 @@ func (s *Store) SaveMessage(m MessageRecord) error {
 	if m.IsOwner {
 		isOwn = 1
 	}
-	_, err := s.db.Exec(`INSERT OR REPLACE INTO messages (
+	_, err := s.db.Exec(`INSERT INTO messages (
 		record_id, created_at, chat_id, chat_name, chat_type,
 		sender_open_id, sender_name, is_owner, trigger_message_id, trigger_text,
 		route, status, reply_text, reaction, note, model_label,
@@ -475,13 +461,19 @@ func (s *Store) CountMessages(botID string) int {
 // --- Deduplication & Chat Memory ---
 
 func (s *Store) MarkBatchProcessed(botID, batchID, chatID string) bool {
+	scopedKey := botID + ":" + batchID
 	res, err := s.db.Exec(`INSERT OR IGNORE INTO processed_batches (batch_id, chat_id, created_at, bot_id) VALUES (?,?,?,?)`,
-		batchID, chatID, nowFloat(), botID)
+		scopedKey, chatID, nowFloat(), botID)
 	if err != nil {
 		return false
 	}
 	n, _ := res.RowsAffected()
 	return n > 0
+}
+
+func (s *Store) ClearChatMemory(botID, chatID string) error {
+	_, err := s.db.Exec(`DELETE FROM chat_memory WHERE bot_id = ? AND chat_id = ?`, botID, chatID)
+	return err
 }
 
 type ChatMemoryEntry struct {
@@ -559,9 +551,6 @@ type WorkItem struct {
 func (s *Store) CreateWorkItem(w WorkItem) (WorkItem, error) {
 	if w.WorkID == "" {
 		w.WorkID = newShortID("W")
-	}
-	if w.WorktreeKey == "" {
-		w.WorktreeKey = w.WorkID
 	}
 	if w.BotID == "" {
 		w.BotID = "main"
@@ -650,7 +639,7 @@ func (s *Store) FindWorkItemByThread(botID, chatID, threadKey string) (*WorkItem
 		return nil, nil
 	}
 	row := s.db.QueryRow(`SELECT `+workItemCols+` FROM work_items
-		WHERE bot_id = ? AND source_chat_id = ? AND source_thread_key = ?
+		WHERE bot_id = ? AND source_chat_id = ? AND source_thread_key = ? AND status != 'closed'
 		ORDER BY updated_at DESC LIMIT 1`, botID, chatID, threadKey)
 	w, err := scanWorkItem(row)
 	if err != nil {
@@ -662,12 +651,63 @@ func (s *Store) FindWorkItemByThread(botID, chatID, threadKey string) (*WorkItem
 	return &w, nil
 }
 
+// FindLatestActiveP2PWorkItem 查询私聊中最近活跃且未关闭的 WorkItem，用于连续对话续接。
+// 当 maxAge <= 0 时不限制空闲时间（与 cc-connect 默认 reset_on_idle_mins=0 一致，由 /new 手动重置）。
+func (s *Store) FindLatestActiveP2PWorkItem(botID, chatID string, maxAge time.Duration) (*WorkItem, error) {
+	if chatID == "" {
+		return nil, nil
+	}
+	var row *sql.Row
+	if maxAge > 0 {
+		cutoff := float64(time.Now().Add(-maxAge).UnixNano()) / 1e9
+		row = s.db.QueryRow(`SELECT `+workItemCols+` FROM work_items
+			WHERE bot_id = ? AND source_chat_id = ? AND visibility_scope = 'owner_only'
+			  AND status != 'closed' AND updated_at >= ?
+			ORDER BY updated_at DESC LIMIT 1`, botID, chatID, cutoff)
+	} else {
+		row = s.db.QueryRow(`SELECT `+workItemCols+` FROM work_items
+			WHERE bot_id = ? AND source_chat_id = ? AND visibility_scope = 'owner_only'
+			  AND status != 'closed'
+			ORDER BY updated_at DESC LIMIT 1`, botID, chatID)
+	}
+	w, err := scanWorkItem(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &w, nil
+}
+
+// CloseActiveP2PWorkItems 将指定私聊下未关闭的活跃 WorkItem 标记为 closed（由 /new 触发）。
+func (s *Store) CloseActiveP2PWorkItems(botID, chatID string) error {
+	if chatID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE work_items SET status = 'closed', updated_at = ?
+		WHERE bot_id = ? AND source_chat_id = ? AND visibility_scope = 'owner_only' AND status != 'closed'`,
+		nowFloat(), botID, chatID)
+	return err
+}
+
+// CloseActiveChatWorkItems 将指定会话（私聊或群聊话题）下未关闭的活跃 WorkItem 标记为 closed（由 /new 触发）。
+func (s *Store) CloseActiveChatWorkItems(botID, chatID string) error {
+	if chatID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE work_items SET status = 'closed', updated_at = ?
+		WHERE bot_id = ? AND source_chat_id = ? AND status != 'closed'`,
+		nowFloat(), botID, chatID)
+	return err
+}
+
 type WorkItemPatch struct {
 	Status               *string
+	Access               *string
 	Summary              *string
 	SessionID            *string
 	Engine               *string
-	WorktreeKey          *string
 	SentMessageID        *string
 	TakenOver            *bool
 	ForceReleaseTakeover bool
@@ -682,9 +722,19 @@ func (s *Store) UpdateWorkItem(workID string, p WorkItemPatch) (*WorkItem, error
 		if takeoverActive || p.ForceReleaseTakeover {
 			sets = append(sets, "status = ?")
 		} else {
-			sets = append(sets, "status = CASE WHEN taken_over = 1 THEN 'taken_over' ELSE ? END")
+			sets = append(sets, "status = CASE WHEN taken_over = 1 THEN 'taken_over' WHEN status = 'closed' THEN 'closed' ELSE ? END")
 		}
 		args = append(args, *p.Status)
+	}
+	if p.Access != nil {
+		sets = append(sets, "access = ?")
+		args = append(args, *p.Access)
+		backend := "direct_ro"
+		if *p.Access == "write" {
+			backend = "direct_rw"
+		}
+		sets = append(sets, "backend = ?")
+		args = append(args, backend)
 	}
 	if p.Summary != nil {
 		if takeoverActive || p.ForceReleaseTakeover {
@@ -701,10 +751,6 @@ func (s *Store) UpdateWorkItem(workID string, p WorkItemPatch) (*WorkItem, error
 	if p.Engine != nil {
 		sets = append(sets, "engine = ?")
 		args = append(args, *p.Engine)
-	}
-	if p.WorktreeKey != nil {
-		sets = append(sets, "worktree_key = ?")
-		args = append(args, *p.WorktreeKey)
 	}
 	if p.SentMessageID != nil {
 		sets = append(sets, "sent_message_id = ?")
@@ -871,7 +917,12 @@ func (s *Store) GetApproval(actionID string) (*Approval, error) {
 	return &a, nil
 }
 
+func (s *Store) expireStaleApprovals() {
+	_, _ = s.db.Exec(`UPDATE approvals SET status = 'expired' WHERE status = 'pending' AND expires_at > 0 AND expires_at <= ?`, nowFloat())
+}
+
 func (s *Store) ListApprovals(botID, status string, limit int) ([]Approval, error) {
+	s.expireStaleApprovals()
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
@@ -907,11 +958,18 @@ func (s *Store) UpdateApprovalCard(actionID, cardMessageID string) error {
 	return err
 }
 
+func (s *Store) UpdateApprovalResult(actionID, workID, resultText string) error {
+	_, err := s.db.Exec(`UPDATE approvals SET work_id = CASE WHEN ? != '' THEN ? ELSE work_id END, result_text = CASE WHEN ? != '' THEN ? ELSE result_text END WHERE action_id = ?`,
+		workID, workID, resultText, resultText, actionID)
+	return err
+}
+
 func (s *Store) DecideApproval(actionID, newStatus, decidedBy, resultText, workID string) (*Approval, bool, error) {
+	s.expireStaleApprovals()
 	now := nowFloat()
 	res, err := s.db.Exec(`UPDATE approvals SET status = ?, decided_by = ?, decided_at = ?, result_text = ?, work_id = CASE WHEN ? != '' THEN ? ELSE work_id END
-		WHERE action_id = ? AND status = 'pending'`,
-		newStatus, decidedBy, now, resultText, workID, workID, actionID)
+		WHERE action_id = ? AND status = 'pending' AND (expires_at = 0 OR expires_at > ?)`,
+		newStatus, decidedBy, now, resultText, workID, workID, actionID, now)
 	if err != nil {
 		return nil, false, err
 	}
@@ -924,6 +982,7 @@ func (s *Store) DecideApproval(actionID, newStatus, decidedBy, resultText, workI
 }
 
 func (s *Store) CountPendingApprovals(botID string) int {
+	s.expireStaleApprovals()
 	var cnt int
 	if botID != "" {
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM approvals WHERE bot_id = ? AND status = 'pending'`, botID).Scan(&cnt)
@@ -1007,7 +1066,9 @@ func (s *Store) ListTodos(botID, status string, limit int) ([]Todo, error) {
 		where = append(where, "bot_id = ?")
 		args = append(args, botID)
 	}
-	if status != "" && status != "all" {
+	if status == "active" {
+		where = append(where, "status NOT IN ('done', 'archived')")
+	} else if status != "" && status != "all" {
 		where = append(where, "status = ?")
 		args = append(args, status)
 	}
@@ -1086,36 +1147,32 @@ func (s *Store) DeleteTodo(todoID string) error {
 	return err
 }
 
+func (s *Store) DeleteDoneTodos(botID string) (int64, error) {
+	var (
+		res sql.Result
+		err error
+	)
+	if botID != "" {
+		res, err = s.db.Exec(`DELETE FROM todos WHERE bot_id = ? AND status IN ('done', 'archived')`, botID)
+	} else {
+		res, err = s.db.Exec(`DELETE FROM todos WHERE status IN ('done', 'archived')`)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.Publish("todo_deleted", map[string]any{"clear_done": true, "deleted": n})
+	}
+	return n, nil
+}
+
 func (s *Store) CountOpenTodos(botID string) int {
 	var cnt int
 	if botID != "" {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM todos WHERE bot_id = ? AND status = 'open'`, botID).Scan(&cnt)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM todos WHERE bot_id = ? AND status NOT IN ('done', 'archived')`, botID).Scan(&cnt)
 	} else {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM todos WHERE status = 'open'`).Scan(&cnt)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM todos WHERE status NOT IN ('done', 'archived')`).Scan(&cnt)
 	}
 	return cnt
-}
-
-// --- Runtime Settings ---
-
-func (s *Store) GetSetting(key string) (any, bool) {
-	var raw string
-	if err := s.db.QueryRow(`SELECT value_json FROM runtime_settings WHERE key = ?`, key).Scan(&raw); err != nil {
-		return nil, false
-	}
-	var v any
-	if err := json.Unmarshal([]byte(raw), &v); err != nil {
-		return nil, false
-	}
-	return v, true
-}
-
-func (s *Store) SetSetting(key string, val any) error {
-	b, err := json.Marshal(val)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`INSERT OR REPLACE INTO runtime_settings (key, value_json, updated_at) VALUES (?,?,?)`,
-		key, string(b), nowFloat())
-	return err
 }

@@ -59,7 +59,11 @@ func (s *Scheduler) Start() error {
 
 func (s *Scheduler) Stop() {
 	if s.cron != nil {
-		s.cron.Stop()
+		stopCtx := s.cron.Stop()
+		select {
+		case <-stopCtx.Done():
+		case <-time.After(3 * time.Second):
+		}
 	}
 	s.mu.Lock()
 	for id, cancel := range s.running {
@@ -88,33 +92,54 @@ func (s *Scheduler) CancelJob(jobID string) bool {
 }
 
 func (s *Scheduler) Reload() error {
+	jobs, err := s.store.ListScheduledJobs("")
+	if err != nil {
+		return err
+	}
+	// Pre-validate all enabled cron expressions before modifying live schedule
+	type validEntry struct {
+		job  store.ScheduledJob
+		spec string
+	}
+	valid := make([]validEntry, 0, len(jobs))
+	for _, job := range jobs {
+		if !job.Enabled || strings.TrimSpace(job.CronExpr) == "" {
+			continue
+		}
+		if _, err := PreviewCron(job.CronExpr, job.Timezone, 1); err != nil {
+			continue
+		}
+		valid = append(valid, validEntry{job: job, spec: buildCronSpec(job.CronExpr, job.Timezone)})
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, eid := range s.entries {
 		s.cron.Remove(eid)
 		delete(s.entries, id)
 	}
-	jobs, err := s.store.ListScheduledJobs("")
-	if err != nil {
-		return err
-	}
 	for _, job := range jobs {
 		if !job.Enabled || strings.TrimSpace(job.CronExpr) == "" {
 			_ = s.store.UpdateScheduledJobNextRun(job.JobID, nil)
-			continue
-		}
-		j := job
-		spec := buildCronSpec(j.CronExpr, j.Timezone)
-		eid, err := s.cron.AddFunc(spec, func() {
-			_, _ = s.RunJob(context.Background(), j.JobID, "schedule", false)
-		})
-		if err == nil {
-			s.entries[j.JobID] = eid
-			next := NextRunTimestamp(j.CronExpr, j.Timezone)
-			_ = s.store.UpdateScheduledJobNextRun(j.JobID, next)
 		}
 	}
-	return nil
+	var firstErr error
+	for _, v := range valid {
+		j := v.job
+		eid, err := s.cron.AddFunc(v.spec, func() {
+			_, _ = s.RunJob(context.Background(), j.JobID, "schedule", false)
+		})
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		s.entries[j.JobID] = eid
+		next := NextRunTimestamp(j.CronExpr, j.Timezone)
+		_ = s.store.UpdateScheduledJobNextRun(j.JobID, next)
+	}
+	return firstErr
 }
 
 func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRunDelivery bool) (*store.ScheduledJobRun, error) {
@@ -144,34 +169,37 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 		}
 	}()
 
-	bot, _ := s.cfg.BotByID(job.BotID)
+	bot, ok := s.cfg.BotByID(job.BotID)
+	if !ok {
+		return nil, fmt.Errorf("定时任务绑定的机器人 %q 已不存在，已中止执行", job.BotID)
+	}
+	defaultEng := bot.ReadAgent
+	defaultMdl := bot.ReadModel
+	defaultEff := bot.ReadEffort
+	fast := bot.ReadFast
+	if job.Access == "write" {
+		defaultEng = bot.WriteAgent
+		defaultMdl = bot.WriteModel
+		defaultEff = bot.WriteEffort
+		fast = bot.WriteFast
+	}
 	eng := strings.TrimSpace(job.AgentOverride)
 	if eng == "" {
-		if job.Access == "write" {
-			eng = bot.WriteAgent
-		} else {
-			eng = bot.ReadAgent
-		}
+		eng = defaultEng
+	} else {
+		eng = config.NormalizeEngine(eng, defaultEng)
 	}
 	mdl := strings.TrimSpace(job.ModelOverride)
 	if mdl == "" {
-		if job.Access == "write" {
-			mdl = bot.WriteModel
+		if eng != defaultEng {
+			mdl = config.DefaultModelForEngine(eng)
 		} else {
-			mdl = bot.ReadModel
+			mdl = defaultMdl
 		}
 	}
 	eff := strings.TrimSpace(job.EffortOverride)
 	if eff == "" {
-		if job.Access == "write" {
-			eff = bot.WriteEffort
-		} else {
-			eff = bot.ReadEffort
-		}
-	}
-	fast := bot.ReadFast
-	if job.Access == "write" {
-		fast = bot.WriteFast
+		eff = defaultEff
 	}
 	if job.FastOverride == 1 {
 		fast = true
@@ -180,7 +208,7 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 	}
 
 	t0 := time.Now()
-	runRec, _ := s.store.RecordScheduledJobRun(store.ScheduledJobRun{
+	runRec, err := s.store.RecordScheduledJobRun(store.ScheduledJobRun{
 		JobID:       job.JobID,
 		JobName:     job.Name,
 		BotID:       bot.BotID,
@@ -190,27 +218,38 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 		Model:       mdl,
 		Access:      job.Access,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("写入任务运行记录失败: %w", err)
+	}
 
 	timeout := time.Duration(job.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
 	}
-	res := s.exec.Run(runCtx, executor.RunRequest{
-		BotID:    bot.BotID,
-		Engine:   eng,
-		Model:    mdl,
-		Effort:   eff,
-		Fast:     fast,
-		Access:   job.Access,
-		IsOwner:  true,
-		WorkRoot: bot.WorkspaceRoot,
-		Prompt:   job.Prompt,
-		Timeout:  timeout,
-	})
+	execCtx, execCancel := context.WithTimeout(runCtx, timeout)
+	defer execCancel()
 
-	fin := float64(time.Now().Unix())
-	runRec.FinishedAt = &fin
-	runRec.DurationMs = time.Since(t0).Milliseconds()
+	// Share read/write concurrency slots with Router so write jobs never collide with chat writes
+	releaseLane, laneErr := s.router.AcquireLane(execCtx, job.Access)
+	var res executor.RunResult
+	if laneErr != nil {
+		res = executor.RunResult{OK: false, Engine: eng, Model: mdl, ErrorText: "等待执行通道取消或超时"}
+	} else {
+		defer releaseLane()
+		res = s.exec.Run(execCtx, executor.RunRequest{
+			BotID:    bot.BotID,
+			Engine:   eng,
+			Model:    mdl,
+			Effort:   eff,
+			Fast:     fast,
+			Access:   job.Access,
+			IsOwner:  true,
+			WorkRoot: bot.WorkspaceRoot,
+			Prompt:   job.Prompt,
+			Timeout:  timeout,
+		})
+	}
+
 	runRec.SessionID = res.SessionID
 
 	if runCtx.Err() == context.Canceled {
@@ -228,7 +267,7 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 			}
 			if ownerID != "" {
 				if client := s.router.BotClient(bot.BotID); client != nil {
-					_, _ = client.SendText(context.Background(), "open_id", ownerID, fmt.Sprintf("[定时任务失败] %s\n原因：%s", job.Name, res.ErrorText))
+					_, _ = client.SendText(runCtx, "open_id", ownerID, fmt.Sprintf("[定时任务失败] %s\n原因：%s", job.Name, res.ErrorText))
 				}
 			}
 		}
@@ -237,17 +276,20 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 		switch {
 		case dryRunDelivery:
 			runRec.Status = "ok"
-			runRec.DeliverySummary = "试跑完成（未推送飞书）"
-		case job.DeliveryMode == "none" || job.DeliveryMode == "record_only":
+			runRec.DeliverySummary = "试跑完成（未推送）"
+		case job.DeliveryMode == "none":
 			runRec.Status = "ok"
 			runRec.DeliverySummary = "仅记录，不推送"
 		default:
-			summary, receipts, okCnt, failCnt := s.deliver(context.Background(), bot, *job, res.ReplyText)
+			summary, receipts, okCnt, failCnt := s.deliver(runCtx, bot, *job, res.ReplyText)
 			runRec.DeliverySummary = summary
 			runRec.Delivered = receipts
-			if failCnt > 0 && okCnt == 0 {
+			if runCtx.Err() == context.Canceled {
+				runRec.Status = "cancelled"
+				runRec.ErrorText = "投递阶段已手动停止"
+			} else if failCnt > 0 && okCnt == 0 {
 				runRec.Status = "error"
-				runRec.ErrorText = "飞书推送失败：" + summary
+				runRec.ErrorText = "推送失败：" + summary
 			} else if failCnt > 0 {
 				runRec.Status = "partial_error"
 			} else {
@@ -255,6 +297,9 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 			}
 		}
 	}
+	fin := float64(time.Now().Unix())
+	runRec.FinishedAt = &fin
+	runRec.DurationMs = time.Since(t0).Milliseconds()
 	saved, err := s.store.RecordScheduledJobRun(runRec)
 	return &saved, err
 }

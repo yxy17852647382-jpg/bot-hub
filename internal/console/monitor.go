@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/im"
-	"github.com/agent-bridge/bot-hub/internal/sandbox"
 	"github.com/agent-bridge/bot-hub/internal/scheduler"
 	"github.com/agent-bridge/bot-hub/internal/service"
 	"github.com/agent-bridge/bot-hub/internal/store"
@@ -60,21 +60,8 @@ func (s *Server) computeStorageUsage() map[string]any {
 			dbBytes += info.Size()
 		}
 	}
-	attBytes, attCount := dirSizeAndCount(filepath.Join(s.store.StateDir, "attachments"))
+	attBytes, attCount := dirSizeAndCount(s.cfg.AttachmentsDir())
 	logBytes, logCount := dirSizeAndCount(s.cfg.LogsDir())
-
-	var wtBytes int64
-	var wtCount int
-	for _, b := range s.cfg.Bots {
-		if strings.TrimSpace(b.AppID) == "" {
-			continue
-		}
-		wtDir := s.cfg.BotWorktreesDir(b.BotID)
-		wts := sandbox.ListWorktrees(wtDir)
-		wtCount += len(wts)
-		sz, _ := dirSizeAndCount(wtDir)
-		wtBytes += sz
-	}
 
 	return map[string]any{
 		"root":              s.cfg.Service.BotHubRoot,
@@ -83,9 +70,7 @@ func (s *Server) computeStorageUsage() map[string]any {
 		"attachments_count": attCount,
 		"logs_bytes":        logBytes,
 		"logs_count":        logCount,
-		"worktrees_bytes":   wtBytes,
-		"worktrees_count":   wtCount,
-		"total_bytes":       dbBytes + attBytes + logBytes + wtBytes,
+		"total_bytes":       dbBytes + attBytes + logBytes,
 	}
 }
 
@@ -323,7 +308,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.0"
+		ver = "v0.2.1"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)
@@ -409,7 +394,7 @@ func (s *Server) handleMonitorLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fullPath := filepath.Join(s.cfg.LogsDir(), fname)
-	data, err := os.ReadFile(fullPath)
+	f, err := os.Open(fullPath)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         true,
@@ -421,12 +406,36 @@ func (s *Server) handleMonitorLogs(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	info, _ := os.Stat(fullPath)
+	defer f.Close()
+	info, _ := f.Stat()
 	var modTs float64
+	var size int64
 	if info != nil {
 		modTs = float64(info.ModTime().Unix())
+		size = info.Size()
 	}
-	rawLines := strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
+	// Tail-read at most last 256 KiB instead of reading multi-hundred-MB log files into memory
+	const maxTailBytes int64 = 256 << 10
+	startOff := int64(0)
+	if size > maxTailBytes {
+		startOff = size - maxTailBytes
+	}
+	if startOff > 0 {
+		_, _ = f.Seek(startOff, io.SeekStart)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxTailBytes))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	text := string(data)
+	if startOff > 0 {
+		// Drop partial first line when seeking into the middle of a file
+		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
+			text = text[idx+1:]
+		}
+	}
+	rawLines := strings.Split(strings.TrimRight(text, "\r\n"), "\n")
 	if len(rawLines) > maxLines {
 		rawLines = rawLines[len(rawLines)-maxLines:]
 	}

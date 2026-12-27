@@ -444,11 +444,17 @@ func downloadMemeImage(ctx context.Context, client *http.Client, cacheDir, imgUR
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download meme http %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
-	if err != nil || len(data) < 100 {
-		return "", fmt.Errorf("empty meme image")
+	const maxMemeBytes = 10 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMemeBytes+1))
+	if err != nil || len(data) < 100 || len(data) > maxMemeBytes {
+		return "", fmt.Errorf("invalid or oversized meme image")
 	}
-	if err := os.WriteFile(dst, data, 0o600); err != nil {
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
 	return dst, nil

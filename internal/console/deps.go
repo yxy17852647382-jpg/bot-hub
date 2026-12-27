@@ -170,10 +170,17 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if p := dingtalk.DetectDWSBinary(s.cfg); p != "" {
-			s.cfg.Binaries.Dws = p
-			_ = s.cfg.Save()
+		p := dingtalk.DetectDWSBinary(s.cfg)
+		if p == "" {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":     false,
+				"error":  "安装脚本已结束但未检测到 dws 可执行文件，请检查网络或 PATH 配置",
+				"output": outputStr,
+			})
+			return
 		}
+		s.cfg.Binaries.Dws = p
+		_ = s.cfg.Save()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":     true,
 			"id":     id,
@@ -229,10 +236,6 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 	case "claude":
 		if p := config.DetectBinary("claude"); p != "" {
 			s.cfg.Binaries.Claude = p
-		}
-	case "lark-cli":
-		if p := config.DetectBinary("lark-cli"); p != "" {
-			s.cfg.Binaries.LarkCLI = p
 		}
 	}
 	_ = s.cfg.Save()
