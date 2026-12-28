@@ -22,20 +22,20 @@ import (
 
 // UserOAuthToken stores the owner's Feishu personal OAuth token and profile locally (0600).
 type UserOAuthToken struct {
-	AppID              string `json:"app_id"`
-	Brand              string `json:"brand"` // "feishu" | "lark"
-	AccessToken        string `json:"access_token"`
-	RefreshToken       string `json:"refresh_token"`
-	Scope              string `json:"scope"`
-	ExpiresAt          int64  `json:"expires_at"`
-	RefreshExpiresAt   int64  `json:"refresh_expires_at"`
-	OpenID             string `json:"open_id"`
-	UnionID            string `json:"union_id,omitempty"`
-	UserName           string `json:"user_name"`
-	EnName             string `json:"en_name,omitempty"`
-	AvatarURL          string `json:"avatar_url,omitempty"`
-	Email              string `json:"email,omitempty"`
-	UpdatedAt          int64  `json:"updated_at"`
+	AppID            string `json:"app_id"`
+	Brand            string `json:"brand"` // "feishu" | "lark"
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	Scope            string `json:"scope"`
+	ExpiresAt        int64  `json:"expires_at"`
+	RefreshExpiresAt int64  `json:"refresh_expires_at"`
+	OpenID           string `json:"open_id"`
+	UnionID          string `json:"union_id,omitempty"`
+	UserName         string `json:"user_name"`
+	EnName           string `json:"en_name,omitempty"`
+	AvatarURL        string `json:"avatar_url,omitempty"`
+	Email            string `json:"email,omitempty"`
+	UpdatedAt        int64  `json:"updated_at"`
 }
 
 // UserAccountStatus is the sanitized personal Feishu account view returned to the Web Console.
@@ -54,14 +54,14 @@ type UserAccountStatus struct {
 }
 
 type UserDeviceAuthSession struct {
-	ID            string `json:"id"`
-	Status        string `json:"status"` // "qr_ready" | "polling" | "succeeded" | "failed"
-	VerifyURL     string `json:"verify_url,omitempty"`
-	UserCode      string `json:"user_code,omitempty"`
-	QRPNGDataURI  string `json:"qr_png_data_uri,omitempty"`
-	ExpiresIn     int    `json:"expires_in,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Account       *UserAccountStatus `json:"account,omitempty"`
+	ID           string             `json:"id"`
+	Status       string             `json:"status"` // "qr_ready" | "polling" | "succeeded" | "failed"
+	VerifyURL    string             `json:"verify_url,omitempty"`
+	UserCode     string             `json:"user_code,omitempty"`
+	QRPNGDataURI string             `json:"qr_png_data_uri,omitempty"`
+	ExpiresIn    int                `json:"expires_in,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	Account      *UserAccountStatus `json:"account,omitempty"`
 }
 
 // UserOAuthStore manages pure-Go Feishu personal OAuth tokens (zero lark-cli / Node dependency).
@@ -530,6 +530,7 @@ type UserSearchMessage struct {
 	SenderType   string
 	Text         string
 	Mentions     []Mention
+	CreateTimeMs int64
 }
 
 func (s *UserOAuthStore) SearchPersonalMessages(ctx context.Context, token, brand, chatType, ownerOpenID string, isAtMe bool, since time.Time) ([]UserSearchMessage, error) {
@@ -610,6 +611,7 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 	senderMap, _ := m["sender"].(map[string]any)
 	senderID, _ := senderMap["id"].(string)
 	senderType, _ := senderMap["sender_type"].(string)
+	createMs := parseFeishuTimestampMs(m["create_time"])
 	return &UserSearchMessage{
 		MessageID:    messageID,
 		ChatID:       chatID,
@@ -620,7 +622,100 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 		SenderType:   senderType,
 		Text:         text,
 		Mentions:     mentions,
+		CreateTimeMs: createMs,
 	}, nil
+}
+
+func parseFeishuTimestampMs(v any) int64 {
+	switch x := v.(type) {
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		if err != nil {
+			return 0
+		}
+		if n > 0 && n < 1e12 {
+			return n * 1000
+		}
+		return n
+	case float64:
+		n := int64(x)
+		if n > 0 && n < 1e12 {
+			return n * 1000
+		}
+		return n
+	}
+	return 0
+}
+
+// ListChatMessagesAsUser fetches the most recent bidirectional messages in a chat using user_access_token,
+// returning them in chronological (oldest-first) order for context injection and owner-reply detection.
+func (s *UserOAuthStore) ListChatMessagesAsUser(ctx context.Context, token, brand, chatID string, limit int) ([]UserSearchMessage, error) {
+	cid := strings.TrimSpace(chatID)
+	if cid == "" || strings.HasPrefix(cid, "open:") || strings.HasPrefix(cid, "dt:") {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 30 {
+		limit = 15
+	}
+	_, openBase := oauthDomains(brand)
+	u := fmt.Sprintf("%s/open-apis/im/v1/messages?container_id_type=chat&container_id=%s&page_size=%d&sort_type=ByCreateTimeDesc",
+		openBase, url.QueryEscape(cid), limit)
+	res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
+	if err != nil {
+		return nil, err
+	}
+	data, _ := res["data"].(map[string]any)
+	rawItems, _ := data["items"].([]any)
+	out := make([]UserSearchMessage, 0, len(rawItems))
+	for i := len(rawItems) - 1; i >= 0; i-- {
+		m, ok := rawItems[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if deleted, _ := m["deleted"].(bool); deleted {
+			continue
+		}
+		mid, _ := m["message_id"].(string)
+		msgType, _ := m["msg_type"].(string)
+		bodyMap, _ := m["body"].(map[string]any)
+		contentRaw, _ := bodyMap["content"].(string)
+		var mentions []Mention
+		if rawMentions, ok := m["mentions"].([]any); ok {
+			for _, item := range rawMentions {
+				mm, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				key, _ := mm["key"].(string)
+				name, _ := mm["name"].(string)
+				oid, _ := mm["id"].(string)
+				if oid == "" {
+					if idMap, ok := mm["id"].(map[string]any); ok {
+						oid, _ = idMap["open_id"].(string)
+					}
+				}
+				mentions = append(mentions, Mention{Key: key, OpenID: oid, Name: name})
+			}
+		}
+		text := strings.TrimSpace(extractMessageText(msgType, contentRaw, mentions))
+		if text == "" {
+			continue
+		}
+		senderMap, _ := m["sender"].(map[string]any)
+		senderID, _ := senderMap["id"].(string)
+		senderType, _ := senderMap["sender_type"].(string)
+		out = append(out, UserSearchMessage{
+			MessageID:    mid,
+			ChatID:       cid,
+			SenderOpenID: senderID,
+			SenderName:   senderID,
+			SenderType:   senderType,
+			Text:         text,
+			Mentions:     mentions,
+			CreateTimeMs: parseFeishuTimestampMs(m["create_time"]),
+		})
+	}
+	return out, nil
 }
 
 type UserChatMeta struct {
