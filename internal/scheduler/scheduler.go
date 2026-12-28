@@ -261,16 +261,17 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 	} else {
 		defer releaseLane()
 		res = s.exec.Run(execCtx, executor.RunRequest{
-			BotID:    bot.BotID,
-			Engine:   eng,
-			Model:    mdl,
-			Effort:   eff,
-			Fast:     fast,
-			Access:   job.Access,
-			IsOwner:  true,
-			WorkRoot: bot.WorkspaceRoot,
-			Prompt:   job.Prompt,
-			Timeout:  timeout,
+			BotID:     bot.BotID,
+			Engine:    eng,
+			Model:     mdl,
+			Effort:    eff,
+			Fast:      fast,
+			Access:    job.Access,
+			IsOwner:   true,
+			WorkRoot:  bot.WorkspaceRoot,
+			Stateless: true,
+			Prompt:    job.Prompt,
+			Timeout:   timeout,
 		})
 	}
 

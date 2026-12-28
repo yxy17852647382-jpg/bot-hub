@@ -56,14 +56,6 @@ func NewClassifier(cfg *config.Config, exec *DirectExecutor) *Classifier {
 	return &Classifier{cfg: cfg, exec: exec}
 }
 
-func routerSessionKey(chatID string) string {
-	cid := strings.TrimSpace(chatID)
-	if cid == "" {
-		return ""
-	}
-	return "chat:" + cid + ":router"
-}
-
 // Classify uses fast deterministic rules first, falling back to lightweight LLM classification
 // ClassifyInput carries the message context needed by the intent router.
 type ClassifyInput struct {
@@ -81,6 +73,9 @@ type ClassifyInput struct {
 // falling back to the lightweight LLM router when the message is ambiguous
 // or when an open (mention-free) group needs to decide whether to chime in or stay silent.
 func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in ClassifyInput) RouteDecision {
+	if ctx.Err() != nil {
+		return RouteDecision{Route: "ignored", Reason: "cancelled"}
+	}
 	clean := strings.TrimSpace(in.Text)
 	if clean == "" {
 		return RouteDecision{Route: "ignored", Reason: "empty"}
@@ -154,6 +149,9 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 		if dec, ok := c.classifyWithLLM(ctx, bot, in); ok {
 			return dec
 		}
+		if ctx.Err() != nil {
+			return RouteDecision{Route: "ignored", Reason: "cancelled"}
+		}
 		if bot.EnableRead {
 			return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "fallback_read"}
 		}
@@ -207,16 +205,16 @@ func (c *Classifier) classifyActiveGroupWithLLM(ctx context.Context, bot config.
 内容：%s`, bot.Name, ctxBlock, in.SenderName, roleHint, strings.TrimSpace(in.Text))
 
 	res := c.exec.Run(ctx, RunRequest{
-		BotID:        bot.BotID,
-		Engine:       bot.RouterAgent,
-		Model:        bot.RouterModel,
-		Effort:       bot.RouterEffort,
-		Fast:         bot.RouterFast,
-		Access:       "casual",
-		SessionKey:   routerSessionKey(in.ChatID),
-		MaxPoolTurns: 12,
-		Prompt:       prompt,
-		Timeout:      25 * time.Second,
+		BotID:         bot.BotID,
+		Engine:        bot.RouterAgent,
+		Model:         bot.RouterModel,
+		Effort:        bot.RouterEffort,
+		Fast:          bot.RouterFast,
+		Access:        "casual",
+		Stateless:     true,
+		AutoReplenish: true,
+		Prompt:        prompt,
+		Timeout:       25 * time.Second,
 	})
 	if !res.OK || res.ReplyText == "" {
 		return RouteDecision{}, false
@@ -281,16 +279,16 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 内容：%s`, bot.Name, strings.Join(allowedRoutes, "|"), ctxBlock, in.SenderName, roleHint, strings.TrimSpace(in.Text))
 
 	res := c.exec.Run(ctx, RunRequest{
-		BotID:        bot.BotID,
-		Engine:       bot.RouterAgent,
-		Model:        bot.RouterModel,
-		Effort:       bot.RouterEffort,
-		Fast:         bot.RouterFast,
-		Access:       "casual",
-		SessionKey:   routerSessionKey(in.ChatID),
-		MaxPoolTurns: 12,
-		Prompt:       prompt,
-		Timeout:      25 * time.Second,
+		BotID:         bot.BotID,
+		Engine:        bot.RouterAgent,
+		Model:         bot.RouterModel,
+		Effort:        bot.RouterEffort,
+		Fast:          bot.RouterFast,
+		Access:        "casual",
+		Stateless:     true,
+		AutoReplenish: true,
+		Prompt:        prompt,
+		Timeout:       25 * time.Second,
 	})
 	if !res.OK || res.ReplyText == "" {
 		return RouteDecision{}, false
@@ -347,16 +345,16 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 消息内容：%s`, ctxPart, strings.TrimSpace(in.Text))
 
 	res := c.exec.Run(ctx, RunRequest{
-		BotID:        bot.BotID,
-		Engine:       bot.RouterAgent,
-		Model:        bot.RouterModel,
-		Effort:       bot.RouterEffort,
-		Fast:         bot.RouterFast,
-		Access:       "casual",
-		SessionKey:   routerSessionKey(in.ChatID),
-		MaxPoolTurns: 12,
-		Prompt:       prompt,
-		Timeout:      25 * time.Second,
+		BotID:         bot.BotID,
+		Engine:        bot.RouterAgent,
+		Model:         bot.RouterModel,
+		Effort:        bot.RouterEffort,
+		Fast:          bot.RouterFast,
+		Access:        "casual",
+		Stateless:     true,
+		AutoReplenish: true,
+		Prompt:        prompt,
+		Timeout:       25 * time.Second,
 	})
 	if !res.OK || res.ReplyText == "" {
 		return RouteDecision{}, false
@@ -470,7 +468,7 @@ func (c *Classifier) GeneratePersonalDraft(ctx context.Context, bot config.BotCo
 		Fast:         bot.CasualFast,
 		Access:       "casual",
 		IsOwner:      true,
-		MaxPoolTurns: 1,
+		Stateless:    true,
 		Prompt:       prompt,
 		Timeout:      45 * time.Second,
 	})

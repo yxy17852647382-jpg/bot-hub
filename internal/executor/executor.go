@@ -31,6 +31,8 @@ type RunRequest struct {
 	NativeSession string   // optional native CLI session/thread ID for resume
 	SessionKey    string   // isolation scope key for persistent session pooling (e.g. chat:<id>:casual)
 	MaxPoolTurns  int      // optional max turns before rotating a persistent session (0 = unlimited)
+	Stateless     bool     // true for zero-history single-turn calls (intent router, personal draft, one-off cron)
+	AutoReplenish bool     // when Stateless on single-session CLIs (AGY/Claude), warm next standby immediately on claim
 	Timeout       time.Duration
 }
 
@@ -181,9 +183,9 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		return res
 	}
 
-	ephemeral := req.Access == "casual" && strings.TrimSpace(req.NativeSession) == ""
+	ephemeral := (req.Access == "casual" || (req.Stateless && req.Access != "write")) && strings.TrimSpace(req.NativeSession) == ""
 	idleTTL := defaultWorkIdleTTL
-	if req.Access == "casual" {
+	if req.Access == "casual" || req.Stateless {
 		idleTTL = defaultCasualIdleTTL
 	}
 	spec := SessionSpec{
@@ -200,6 +202,8 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		WorkRoot:      workRoot,
 		NativeSession: strings.TrimSpace(req.NativeSession),
 		Ephemeral:     ephemeral,
+		Stateless:     req.Stateless,
+		AutoReplenish: req.AutoReplenish,
 		Env:           proxyEnv,
 		MaxTurns:      req.MaxPoolTurns,
 		IdleTTL:       idleTTL,

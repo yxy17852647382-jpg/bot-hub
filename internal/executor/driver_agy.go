@@ -258,6 +258,12 @@ func (s *agySession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, er
 	if !s.alive.Load() {
 		return TurnOutput{ProcessDead: true, ErrText: "antigravity 进程未运行"}, io.ErrClosedPipe
 	}
+	if err := ctx.Err(); err != nil {
+		return TurnOutput{
+			NativeSessionID: s.CurrentSessionID(),
+			Interrupted:     true,
+		}, err
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"event": "user",
 		"message": map[string]any{
@@ -294,6 +300,14 @@ func (s *agySession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, er
 
 func (s *agySession) CancelTurn(ctx context.Context) error {
 	return ErrCancelUnsupported
+}
+
+func (s *agySession) SupportsStatelessReuse() bool {
+	return false
+}
+
+func (s *agySession) ResetStateless(ctx context.Context) bool {
+	return false
 }
 
 func (s *agySession) Close() error {

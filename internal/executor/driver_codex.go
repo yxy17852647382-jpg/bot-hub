@@ -44,16 +44,12 @@ func (d *codexDriver) StartSession(ctx context.Context, spec SessionSpec) (Agent
 	s.alive.Store(true)
 	go s.readLoop()
 
-	initCtx := ctx
-	if _, hasDL := ctx.Deadline(); !hasDL {
-		var cancel context.CancelFunc
-		initCtx, cancel = context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-	}
+	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	if _, err := s.callRPC(initCtx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "bot-hub",
-			"version": "0.2.11",
+			"version": "0.2.12",
 		},
 	}); err != nil {
 		_ = s.Close()
@@ -140,6 +136,33 @@ func (s *codexSession) Alive() bool {
 	return s.alive.Load() && !s.tainted.Load()
 }
 
+func (s *codexSession) SupportsStatelessReuse() bool {
+	return s.Alive()
+}
+
+// ResetStateless unsubscribes the completed ephemeral thread on app-server and clears local
+// thread state + stderr buffer so the warm process can serve another zero-history turn without
+// leaking subscribed threads in codex app-server memory.
+func (s *codexSession) ResetStateless(ctx context.Context) bool {
+	if !s.Alive() {
+		return false
+	}
+	tid, _ := s.threadID.Load().(string)
+	s.threadID.Store("")
+	s.resumeTarget = ""
+	if tid != "" {
+		if _, err := s.callRPC(ctx, "thread/unsubscribe", map[string]any{
+			"threadId": tid,
+		}); err != nil {
+			return false
+		}
+	}
+	if s.stderr != nil {
+		s.stderr.Reset()
+	}
+	return s.Alive()
+}
+
 func (s *codexSession) writeJSON(payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -172,6 +195,9 @@ func (s *codexSession) callRPC(ctx context.Context, method string, params any) (
 }
 
 func (s *codexSession) callRPCTracked(ctx context.Context, method string, params any) (map[string]any, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	id := s.nextID.Add(1)
 	ch := make(chan codexRPCResp, 1)
 	s.pendMu.Lock()
@@ -420,7 +446,7 @@ func (s *codexSession) codexSandboxMode() string {
 }
 
 func (s *codexSession) ensureThread(ctx context.Context, in TurnInput) (string, error) {
-	if tid := s.CurrentSessionID(); tid != "" && s.threadID.Load() != nil {
+	if tid, _ := s.threadID.Load().(string); tid != "" {
 		return tid, nil
 	}
 
@@ -473,6 +499,12 @@ func (s *codexSession) ensureThread(ctx context.Context, in TurnInput) (string, 
 func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, error) {
 	if !s.Alive() {
 		return TurnOutput{ProcessDead: true, ErrText: "codex app-server 未运行"}, io.ErrClosedPipe
+	}
+	if err := ctx.Err(); err != nil {
+		return TurnOutput{
+			NativeSessionID: s.CurrentSessionID(),
+			Interrupted:     true,
+		}, err
 	}
 
 	tid, err := s.ensureThread(ctx, in)

@@ -35,6 +35,8 @@ type SessionSpec struct {
 	WorkRoot      string
 	NativeSession string
 	Ephemeral     bool // true for stateless router/casual sessions that should not clutter local history
+	Stateless     bool // true for single-turn zero-history invocations (router, personal draft, one-off cron)
+	AutoReplenish bool // when Stateless on single-session CLIs (AGY/Claude), asynchronously warm next standby on claim
 	Env           []string
 	MaxTurns      int
 	IdleTTL       time.Duration
@@ -69,6 +71,12 @@ type AgentDriver interface {
 type AgentSession interface {
 	SendTurn(ctx context.Context, in TurnInput) (TurnOutput, error)
 	CancelTurn(ctx context.Context) error
+	// SupportsStatelessReuse reports whether this live process can serve another zero-history
+	// stateless turn after ResetStateless (true for Codex app-server, false for AGY/Claude stream-json).
+	SupportsStatelessReuse() bool
+	// ResetStateless unsubscribes/clears any per-thread state so the live process can serve another
+	// zero-history stateless turn. Must NOT be called while holding SessionManager.mu.
+	ResetStateless(ctx context.Context) bool
 	CurrentSessionID() string
 	Alive() bool
 	Close() error
@@ -101,6 +109,12 @@ func (c *cappedBuffer) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.buf.String()
+}
+
+func (c *cappedBuffer) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.buf.Reset()
 }
 
 // spawnSandboxedCmd starts a long-lived CLI child process in its own process group,

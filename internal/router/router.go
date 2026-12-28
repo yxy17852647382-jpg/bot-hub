@@ -185,6 +185,27 @@ func (r *Router) chatLock(botID, chatID, threadKey string) *sync.Mutex {
 	return m
 }
 
+func (r *Router) registerRunningChat(botID, chatID, tag string, cancel context.CancelFunc) func() {
+	chatKey := botID + "|" + chatID
+	runKey := fmt.Sprintf("%s:%d", tag, time.Now().UnixNano())
+	r.runMu.Lock()
+	if r.runningChat[chatKey] == nil {
+		r.runningChat[chatKey] = make(map[string]context.CancelFunc)
+	}
+	r.runningChat[chatKey][runKey] = cancel
+	r.runMu.Unlock()
+	return func() {
+		r.runMu.Lock()
+		if m := r.runningChat[chatKey]; m != nil {
+			delete(m, runKey)
+			if len(m) == 0 {
+				delete(r.runningChat, chatKey)
+			}
+		}
+		r.runMu.Unlock()
+	}
+}
+
 func (r *Router) registerRunningWork(botID, chatID, workID string, cancel context.CancelFunc) func() {
 	chatKey := botID + "|" + chatID
 	runKey := fmt.Sprintf("%s:%d", workID, time.Now().UnixNano())
@@ -929,7 +950,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 	}
 
-	dec := r.classifier.Classify(ctx, bot, executor.ClassifyInput{
+	clsCtx, clsCancel := context.WithCancel(ctx)
+	unregCls := r.registerRunningChat(bot.BotID, msg.ChatID, "classify", clsCancel)
+	dec := r.classifier.Classify(clsCtx, bot, executor.ClassifyInput{
 		ChatID:        msg.ChatID,
 		Text:          cleanText,
 		SenderName:    senderName,
@@ -939,6 +962,12 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		IsOwner:       isOwner,
 		GroupRole:     groupRule.Role,
 	})
+	unregCls()
+	clsCancelled := clsCtx.Err() != nil
+	clsCancel()
+	if clsCancelled {
+		return
+	}
 	switch dec.Route {
 	case "ignored":
 		if !isP2P && groupRule.Role != "ignore" {

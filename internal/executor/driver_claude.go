@@ -190,6 +190,12 @@ func (s *claudeSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput,
 	if !s.alive.Load() {
 		return TurnOutput{ProcessDead: true, ErrText: "claude 进程未运行"}, io.ErrClosedPipe
 	}
+	if err := ctx.Err(); err != nil {
+		return TurnOutput{
+			NativeSessionID: s.CurrentSessionID(),
+			Interrupted:     true,
+		}, err
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"type": "user",
 		"message": map[string]any{
@@ -227,6 +233,14 @@ func (s *claudeSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput,
 
 func (s *claudeSession) CancelTurn(ctx context.Context) error {
 	return ErrCancelUnsupported
+}
+
+func (s *claudeSession) SupportsStatelessReuse() bool {
+	return false
+}
+
+func (s *claudeSession) ResetStateless(ctx context.Context) bool {
+	return false
 }
 
 func (s *claudeSession) Close() error {
