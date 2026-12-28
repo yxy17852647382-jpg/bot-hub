@@ -94,6 +94,7 @@ func (e *DirectExecutor) CloseScopePrefix(botID, prefix string) {
 // ResetSessions tears down all active and standby processes and bumps the global config epoch
 // (called when privacy deny paths, proxy, or CLI binary overrides are updated online).
 func (e *DirectExecutor) ResetSessions() {
+	InvalidateEngineAuthCache()
 	if e != nil && e.sessions != nil {
 		e.sessions.ResetAll()
 	}

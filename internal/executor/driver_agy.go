@@ -79,6 +79,10 @@ func InvalidateAgyAuthCache() {
 	agyAuthCache.checked = time.Time{}
 	agyAuthCache.ok = false
 	agyAuthCache.mu.Unlock()
+
+	engineAuthMu.Lock()
+	delete(engineAuthCache, config.EngineAntigravity)
+	engineAuthMu.Unlock()
 }
 
 func looksLikeAgyAuthError(msg string) bool {

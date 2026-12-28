@@ -2388,7 +2388,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">环境依赖</h1>
-          <span class="info-tip tip-left" data-tip="实时检测 Codex、Claude Code、Antigravity 与可选桌面接管工具的安装状态，未装支持一键安装">i</span>
+          <span class="info-tip tip-left" data-tip="实时检测 Codex、Claude Code、Antigravity 的安装与登录状态，未装项支持一键安装">i</span>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
           <span id="status-deps" class="save-status">✓ 已生效</span>
@@ -2402,7 +2402,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">Agent CLI 引擎</div>
-                <span class="info-tip tip-left" data-tip="至少需要安装 1 个底层 Agent 引擎（Codex / Claude Code / Antigravity），未装项支持一键安装">i</span>
+                <span class="info-tip tip-left" data-tip="至少需要安装并登录 1 个底层 Agent 引擎（Codex / Claude Code / Antigravity）；未装项支持一键安装，未登录项请按 i 提示在终端完成登录">i</span>
               </div>
             </div>
             <div id="sys-diag-engines" class="form-grid-2"></div>
@@ -5464,10 +5464,18 @@ async function loadSystemDeps(showToast) {
   const extBox = document.getElementById("sys-diag-extras");
   if (!engBox) return;
   try {
-    const [res, cat] = await Promise.all([
-      api("/api/deps/status"),
-      ensureModelCatalog(false).catch(() => null),
-    ]);
+    const statusUrl = showToast ? "/api/deps/status?refresh=1" : "/api/deps/status";
+    let res, cat;
+    if (showToast) {
+      // On manual re-probe, invalidate & re-check CLI auth first so model discovery sees fresh auth cache
+      res = await api(statusUrl);
+      cat = await ensureModelCatalog(true).catch(() => null);
+    } else {
+      [res, cat] = await Promise.all([
+        api(statusUrl),
+        ensureModelCatalog(false).catch(() => null),
+      ]);
+    }
     const items = (res && res.items) || [];
     const modelCountFor = (id) => {
       if (!cat) return 0;
@@ -5485,7 +5493,8 @@ async function loadSystemDeps(showToast) {
           btnHtml = `<a class="btn" style="height:26px;font-size:11.5px;padding:0 10px;text-decoration:none" href="${esc(it.download_url)}" target="_blank" rel="noreferrer">前往安装 ↗</a>`;
         }
       }
-      const mCnt = it.installed ? modelCountFor(it.id) : 0;
+      const isUnauthed = !!(it.installed && it.auth_checked && !it.authenticated);
+      const mCnt = (it.installed && !isUnauthed) ? modelCountFor(it.id) : 0;
       const readyLabel = it.status_label || (mCnt > 0 ? `已就绪 · ${mCnt} 个模型` : "已就绪");
       const badgeTone = it.installed
         ? (it.status_tone === "amber" ? "badge-amber" : "badge-green")
@@ -5495,10 +5504,16 @@ async function loadSystemDeps(showToast) {
         : "dot-warn";
       const verMatch = String(it.version || "").match(/v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.]+)?/);
       const shortVer = verMatch ? verMatch[0] : (it.version || "");
-      const pathTip = it.path ? `路径：${it.path}` : "";
+      const hoverParts = [];
+      if (it.path) hoverParts.push(`路径：${it.path}`);
+      if (it.installed && it.auth_summary) hoverParts.push(`登录态：${it.auth_summary}`);
+      const pathTip = hoverParts.join(" ｜ ");
       const tipText = it.installed ? (it.detail || "") : (it.install_hint || "");
+      const tipStyle = isUnauthed
+        ? ` style="border-color:rgba(217,119,6,0.5);color:#b45309;background:#fffbeb"`
+        : "";
       const detailTip = tipText
-        ? `<span class="info-tip tip-left" data-tip="${esc(tipText)}">i</span>`
+        ? `<span class="info-tip tip-left"${tipStyle} data-tip="${esc(tipText)}">i</span>`
         : "";
       const subHtml = (!it.installed && !it.can_one_click && it.install_hint)
         ? `<div style="font-size:11.5px;color:var(--ink-3)">${esc(it.install_hint)}</div>`
@@ -5508,8 +5523,8 @@ async function loadSystemDeps(showToast) {
           <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap">
             <span class="dot ${dotTone}"></span>
             <span style="font-size:13px;font-weight:600;color:var(--ink)">${esc(it.name)}</span>
-            ${detailTip}
             ${it.installed && shortVer ? `<span style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono)">${esc(shortVer)}</span>` : ""}
+            ${detailTip}
           </div>
           ${btnHtml || `<span class="badge ${badgeTone}">${it.installed ? readyLabel : "未安装"}</span>`}
         </div>

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/agent-bridge/bot-hub/internal/executor"
 )
 
 func PlistPath() string {
@@ -268,20 +270,22 @@ func buildLaunchdPath(cfg *config.Config) string {
 }
 
 type DoctorReport struct {
-	OK             bool              `json:"ok"`
-	OS             string            `json:"os"`
-	Arch           string            `json:"arch"`
-	ConfigPath     string            `json:"config_path"`
-	ConfigExists   bool              `json:"config_exists"`
-	FeishuReady    bool              `json:"feishu_ready"`
-	DingTalkReady  bool              `json:"dingtalk_ready"`
-	Engines        map[string]string `json:"engines"`
-	AvailableCount int               `json:"available_engines"`
-	OrcaAvailable  bool              `json:"orca_available"`
-	ServiceLoaded  bool              `json:"service_loaded"`
-	ServiceLabel   string            `json:"service_label"`
-	ConsoleURL     string            `json:"console_url"`
-	NextSteps      []string          `json:"next_steps"`
+	OK                   bool              `json:"ok"`
+	OS                   string            `json:"os"`
+	Arch                 string            `json:"arch"`
+	ConfigPath           string            `json:"config_path"`
+	ConfigExists         bool              `json:"config_exists"`
+	FeishuReady          bool              `json:"feishu_ready"`
+	DingTalkReady        bool              `json:"dingtalk_ready"`
+	Engines              map[string]string `json:"engines"`
+	EngineAuth           map[string]bool   `json:"engine_auth"`
+	AvailableCount       int               `json:"available_engines"`
+	AuthenticatedEngines int               `json:"authenticated_engines"`
+	OrcaAvailable        bool              `json:"orca_available"`
+	ServiceLoaded        bool              `json:"service_loaded"`
+	ServiceLabel         string            `json:"service_label"`
+	ConsoleURL           string            `json:"console_url"`
+	NextSteps            []string          `json:"next_steps"`
 }
 
 func RunDoctor(cfg *config.Config) DoctorReport {
@@ -301,9 +305,21 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 		engines[config.EngineClaude] = cfg.Binaries.Claude
 	}
 	avail := 0
-	for _, p := range engines {
-		if p != "" {
-			avail++
+	authed := 0
+	engineAuth := make(map[string]bool, len(engines))
+	var unauthedCmds []string
+	for _, eng := range []string{config.EngineCodex, config.EngineClaude, config.EngineAntigravity} {
+		p := engines[eng]
+		if p == "" {
+			continue
+		}
+		avail++
+		st := executor.ProbeEngineAuth(context.Background(), cfg, eng, p, true)
+		engineAuth[eng] = st.Authenticated
+		if st.Authenticated {
+			authed++
+		} else if st.LoginCommand != "" {
+			unauthedCmds = append(unauthedCmds, "`"+st.LoginCommand+"`")
 		}
 	}
 	orcaBin := cfg.Binaries.Orca
@@ -327,6 +343,8 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 	var next []string
 	if avail == 0 {
 		next = append(next, "至少安装一个 Agent CLI：codex、claude 或 agy")
+	} else if authed == 0 && len(unauthedCmds) > 0 {
+		next = append(next, "已安装的 Agent CLI 尚未登录，请在终端完成登录："+strings.Join(unauthedCmds, " / "))
 	}
 	if !anyBotReady {
 		next = append(next, "运行 `bot-hub feishu setup` 或 `bot-hub dingtalk setup` 扫码创建机器人（也可使用 `bind` 手动绑定凭证）")
@@ -337,19 +355,21 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 	}
 
 	return DoctorReport{
-		OK:             avail > 0 && anyBotReady,
-		OS:             runtime.GOOS,
-		Arch:           runtime.GOARCH,
-		ConfigPath:     cfg.ConfigPath,
-		ConfigExists:   cfgErr == nil,
-		FeishuReady:    feishuReady,
-		DingTalkReady:  dingtalkReady,
-		Engines:        engines,
-		AvailableCount: avail,
-		OrcaAvailable:  orcaBin != "",
-		ServiceLoaded:  loaded,
-		ServiceLabel:   config.LaunchdLabel,
-		ConsoleURL:     fmt.Sprintf("http://%s:%d", cfg.Console.Host, cfg.Console.Port),
-		NextSteps:      next,
+		OK:                   authed > 0 && anyBotReady,
+		OS:                   runtime.GOOS,
+		Arch:                 runtime.GOARCH,
+		ConfigPath:           cfg.ConfigPath,
+		ConfigExists:         cfgErr == nil,
+		FeishuReady:          feishuReady,
+		DingTalkReady:        dingtalkReady,
+		Engines:              engines,
+		EngineAuth:           engineAuth,
+		AvailableCount:       avail,
+		AuthenticatedEngines: authed,
+		OrcaAvailable:        orcaBin != "",
+		ServiceLoaded:        loaded,
+		ServiceLabel:         config.LaunchdLabel,
+		ConsoleURL:           fmt.Sprintf("http://%s:%d", cfg.Console.Host, cfg.Console.Port),
+		NextSteps:            next,
 	}
 }
