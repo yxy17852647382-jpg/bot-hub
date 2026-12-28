@@ -664,8 +664,19 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	seenInPoll := make(map[string]bool)
 
 	for _, item := range allItems {
-		if item.MessageID == "" || strings.TrimSpace(item.Text) == "" || seenInPoll[item.MessageID] {
+		if item.MessageID == "" || seenInPoll[item.MessageID] {
 			continue
+		}
+		hasMedia := len(feishu.ExtractMediaRefs(item.MessageType, item.ContentRaw)) > 0
+		if strings.TrimSpace(item.Text) == "" && !hasMedia {
+			continue
+		}
+		if strings.TrimSpace(item.Text) == "" {
+			if item.MessageType == "file" {
+				item.Text = "[文件]"
+			} else {
+				item.Text = "[图片]"
+			}
 		}
 		seenInPoll[item.MessageID] = true
 		st := strings.ToLower(strings.TrimSpace(item.SenderType))
@@ -875,7 +886,53 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			chatName = metaName
 		}
 
-		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, senderName, chatName, combinedText, contextPreview, allowCasual)
+		// Download attachments from current batch messages and closely preceding media messages (within 3 min)
+		attachDir := m.cfg.AttachmentsDir()
+		var attachments []im.Attachment
+		batchMsgIDs := make(map[string]struct{}, len(b.items))
+		for _, it := range b.items {
+			batchMsgIDs[it.MessageID] = struct{}{}
+			if len(feishu.ExtractMediaRefs(it.MessageType, it.ContentRaw)) > 0 {
+				atts := m.oauth.DownloadAttachmentsAsUser(ctx, tok, brand, it.MessageID, it.MessageType, it.ContentRaw, attachDir)
+				attachments = append(attachments, atts...)
+			}
+		}
+		// Also pick up up to 2 recent preceding media messages from history (e.g. user sent a screenshot, then asked a question)
+		refMs := latest.CreateTimeMs
+		if refMs <= 0 {
+			refMs = time.Now().UnixMilli()
+		}
+		priorMediaDownloaded := 0
+		for i := len(history) - 1; i >= 0 && priorMediaDownloaded < 2 && len(attachments) < 6; i-- {
+			h := history[i]
+			if _, inBatch := batchMsgIDs[h.MessageID]; inBatch {
+				continue
+			}
+			if ownerOpenID != "" && h.SenderOpenID == ownerOpenID {
+				continue
+			}
+			if h.CreateTimeMs > 0 {
+				if h.CreateTimeMs > refMs {
+					continue
+				}
+				if refMs-h.CreateTimeMs > int64(3*time.Minute/time.Millisecond) {
+					break
+				}
+			}
+			if len(feishu.ExtractMediaRefs(h.MessageType, h.ContentRaw)) > 0 {
+				atts := m.oauth.DownloadAttachmentsAsUser(ctx, tok, brand, h.MessageID, h.MessageType, h.ContentRaw, attachDir)
+				if len(atts) > 0 {
+					attachments = append(attachments, atts...)
+					priorMediaDownloaded++
+				}
+			}
+		}
+		attachments = im.MergeAttachments(attachments)
+		if len(attachments) > 6 {
+			attachments = attachments[:6]
+		}
+
+		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, senderName, chatName, combinedText, contextPreview, attachments, allowCasual)
 		if err != nil {
 			// Do not mark seen on transient LLM error so next poll can retry
 			continue
@@ -1054,7 +1111,15 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	} else if pc.LastPollAt > 0 {
 		since = time.Unix(int64(pc.LastPollAt)-5, 0)
 	}
-	items, err := dingtalk.DWSPollMessages(ctx, bin, since, pc.DMEnabled, pc.GroupAtEnabled)
+	// Query at least 3 minutes of recent history so bidirectional context and closely preceding
+	// image messages (e.g. screenshot sent 30s before follow-up text) remain available across polls,
+	// while triggerCursorMs ensures older unseen messages before the cursor are never re-triggered.
+	triggerCursorMs := since.UnixMilli()
+	querySince := since
+	if histFloor := time.Now().Add(-3 * time.Minute); histFloor.Before(querySince) {
+		querySince = histFloor
+	}
+	items, err := dingtalk.DWSPollMessages(ctx, bin, querySince, pc.DMEnabled, pc.GroupAtEnabled)
 	if err != nil {
 		_ = m.store.UpdatePersonalRuntimeState("dingtalk", pollCutoff, nil, nil, err.Error())
 		return map[string]any{"ok": false, "error": err.Error()}, err
@@ -1092,6 +1157,9 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			continue
 		}
 		if st.UserID != "" && it.SenderID == st.UserID {
+			continue
+		}
+		if it.CreateMs > 0 && it.CreateMs < triggerCursorMs {
 			continue
 		}
 		seenKey := "dt:" + it.MessageID
@@ -1229,7 +1297,51 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		}
 		contextPreview := formatChatContextPreview(ctxLines, 1800)
 
-		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, latest.SenderName, chatName, combinedText, contextPreview, allowCasual)
+		// Collect media-bearing message IDs from current batch + closely preceding messages (within 3 min)
+		// and download them uniformly via official dws +messages-mget --download-resources.
+		var mediaMsgIDs []string
+		batchMsgIDs := make(map[string]struct{}, len(b.items))
+		for _, it := range b.items {
+			batchMsgIDs[it.MessageID] = struct{}{}
+			if it.HasMedia {
+				mediaMsgIDs = append(mediaMsgIDs, it.MessageID)
+			}
+		}
+		refMs := latest.CreateMs
+		if refMs <= 0 {
+			refMs = time.Now().UnixMilli()
+		}
+		priorMediaPicked := 0
+		for i := len(history) - 1; i >= 0 && priorMediaPicked < 2 && len(mediaMsgIDs) < 6; i-- {
+			h := history[i]
+			if _, inBatch := batchMsgIDs[h.MessageID]; inBatch {
+				continue
+			}
+			if st.UserID != "" && h.SenderID == st.UserID {
+				continue
+			}
+			if h.CreateMs > 0 {
+				if h.CreateMs > refMs {
+					continue
+				}
+				if refMs-h.CreateMs > int64(3*time.Minute/time.Millisecond) {
+					break
+				}
+			}
+			if h.HasMedia {
+				mediaMsgIDs = append(mediaMsgIDs, h.MessageID)
+				priorMediaPicked++
+			}
+		}
+		var attachments []im.Attachment
+		if len(mediaMsgIDs) > 0 {
+			attachments = im.MergeAttachments(dingtalk.DWSDownloadMessageResources(ctx, bin, mediaMsgIDs, m.cfg.AttachmentsDir()))
+			if len(attachments) > 6 {
+				attachments = attachments[:6]
+			}
+		}
+
+		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, latest.SenderName, chatName, combinedText, contextPreview, attachments, allowCasual)
 		if err != nil {
 			continue
 		}

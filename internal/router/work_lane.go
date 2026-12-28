@@ -118,12 +118,7 @@ func (r *Router) executeWorkTurn(
 	// Isolate sessions by (engine + access + isOwner) so non-owners never inherit owner-only history
 	// and read/write boundaries never leak raw tool outputs across modes.
 	engSessKey := fmt.Sprintf("%s:%s:owner=%t", eng, access, isOwner)
-	var imgPaths []string
-	for _, a := range attachments {
-		if a.Type == "image" && a.LocalPath != "" {
-			imgPaths = append(imgPaths, a.LocalPath)
-		}
-	}
+	imgPaths := im.ImagePaths(attachments)
 
 	remainingTimeout := func() time.Duration {
 		if dl, ok := turnCtx.Deadline(); ok {
@@ -691,14 +686,9 @@ func buildWorkPrompt(botName, access, approvalID string, isOwner bool, cleanText
 		sb.WriteString(strings.TrimSpace(quotedText))
 		sb.WriteString("\n\n")
 	}
-	if len(attachments) > 0 {
-		sb.WriteString("【用户随消息附带的本地图片/文件，可直接读取查看】\n")
-		for _, a := range attachments {
-			if a.LocalPath != "" {
-				sb.WriteString(fmt.Sprintf("- [%s] %s → `%s`\n", a.Type, a.Name, a.LocalPath))
-			}
-		}
-		sb.WriteString("\n")
+	if attBlock := im.FormatAttachmentsPrompt(attachments); attBlock != "" {
+		sb.WriteString(attBlock)
+		sb.WriteString("\n\n")
 	}
 	sb.WriteString(fmt.Sprintf("来自 %s 的请求：\n%s", senderName, cleanText))
 	return sb.String()

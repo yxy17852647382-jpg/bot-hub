@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/google/uuid"
 	qrcode "github.com/skip2/go-qrcode"
 )
@@ -51,14 +52,16 @@ type DWSChatItem struct {
 }
 
 type DWSMessage struct {
-	MessageID  string
-	ChatID     string
-	ChatType   string // "p2p" | "group"
-	ChatName   string
-	SenderID   string
-	SenderName string
-	Text       string
-	CreateMs   int64
+	MessageID   string
+	ChatID      string
+	ChatType    string // "p2p" | "group"
+	ChatName    string
+	SenderID    string
+	SenderName  string
+	MessageType string
+	HasMedia    bool
+	Text        string
+	CreateMs    int64
 }
 
 var (
@@ -346,9 +349,17 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 			if mid == "" || seen[mid] {
 				continue
 			}
+			msgType, hasMedia := detectDWSMedia(it)
 			txt := firstNonEmpty(strField(it, "text"), strField(it, "content"), strField(it, "summary"), strField(firstMap(it, "content"), "text"))
 			if strings.TrimSpace(txt) == "" {
-				continue
+				if !hasMedia {
+					continue
+				}
+				if msgType == "file" {
+					txt = "[文件]"
+				} else {
+					txt = "[图片]"
+				}
 			}
 			seen[mid] = true
 			cid := firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
@@ -363,14 +374,16 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 			senderName := firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), senderID)
 			chatName := firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), cid)
 			out = append(out, DWSMessage{
-				MessageID:  mid,
-				ChatID:     cid,
-				ChatType:   ct,
-				ChatName:   chatName,
-				SenderID:   senderID,
-				SenderName: senderName,
-				Text:       strings.TrimSpace(txt),
-				CreateMs:   parseDWSCreateMs(it),
+				MessageID:   mid,
+				ChatID:      cid,
+				ChatType:    ct,
+				ChatName:    chatName,
+				SenderID:    senderID,
+				SenderName:  senderName,
+				MessageType: msgType,
+				HasMedia:    hasMedia,
+				Text:        strings.TrimSpace(txt),
+				CreateMs:    parseDWSCreateMs(it),
 			})
 		}
 	}
@@ -428,6 +441,205 @@ func DWSSendMessage(ctx context.Context, bin, chatID, replyMsgID, text string) (
 		}
 	}
 	return fmt.Sprintf("dws_%d", time.Now().UnixNano()), nil
+}
+
+// detectDWSMedia inspects a raw dws message JSON object to identify its normalized type
+// and whether it carries non-empty downloadable media/file resource identifiers.
+func detectDWSMedia(it map[string]any) (msgType string, hasMedia bool) {
+	if it == nil {
+		return "", false
+	}
+	rawType := strings.ToLower(firstNonEmpty(
+		strField(it, "messageType"),
+		strField(it, "msgType"),
+		strField(it, "contentType"),
+		strField(it, "type"),
+	))
+	switch rawType {
+	case "image", "picture", "img", "photo":
+		return "image", true
+	case "file", "space_file", "ding_file":
+		return "file", true
+	case "richtext", "rich_text", "mixed":
+		msgType = "richText"
+	default:
+		msgType = rawType
+	}
+	foundFile := false
+	foundImg := false
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				kl := strings.ToLower(strings.TrimSpace(k))
+				if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
+					switch kl {
+					case "fileid", "file_id":
+						foundFile = true
+					case "mediaid", "media_id", "downloadcode", "download_code", "photourl", "picurl":
+						foundImg = true
+					}
+				} else {
+					walk(val)
+				}
+			}
+		case []any:
+			for _, elem := range x {
+				walk(elem)
+			}
+		}
+	}
+	walk(it)
+	if foundFile || foundImg {
+		if msgType == "" {
+			if foundFile && !foundImg {
+				msgType = "file"
+			} else {
+				msgType = "image"
+			}
+		}
+		return msgType, true
+	}
+	txt := strings.TrimSpace(firstNonEmpty(strField(it, "text"), strField(it, "summary"), strField(it, "content")))
+	if strings.Contains(txt, "[图片]") || strings.Contains(txt, "[文件]") {
+		if strings.Contains(txt, "[文件]") && !strings.Contains(txt, "[图片]") {
+			return "file", true
+		}
+		return "image", true
+	}
+	return msgType, false
+}
+
+// DWSDownloadMessageResources batch-downloads all media/file resources referenced by the given
+// DingTalk openMsgIds into destRoot using official `dws chat +messages-mget --download-resources`.
+func DWSDownloadMessageResources(ctx context.Context, bin string, msgIDs []string, destRoot string) []im.Attachment {
+	if bin == "" || len(msgIDs) == 0 || strings.TrimSpace(destRoot) == "" {
+		return nil
+	}
+	var cleanIDs []string
+	seenID := map[string]struct{}{}
+	for _, raw := range msgIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seenID[id]; ok {
+			continue
+		}
+		seenID[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+		if len(cleanIDs) >= 10 {
+			break
+		}
+	}
+	if len(cleanIDs) == 0 {
+		return nil
+	}
+	dirKey := "dt_" + im.SanitizeFilename(cleanIDs[len(cleanIDs)-1])
+	destDir := filepath.Join(destRoot, dirKey)
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
+		return nil
+	}
+
+	dlCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(dlCtx, bin,
+		"chat", "+messages-mget",
+		"--msg-ids", strings.Join(cleanIDs, ","),
+		"--download-resources",
+		"--output-dir", ".",
+		"--overwrite",
+		"--no-reactions",
+		"--no-threads",
+		"--yes",
+		"--format", "json",
+	)
+	cmd.Dir = destDir
+	raw, _ := cmd.CombinedOutput()
+
+	cleanDest := filepath.Clean(destDir)
+	var out []im.Attachment
+	seenPath := map[string]struct{}{}
+	addFile := func(localPath, key, name, hintType string) {
+		p := strings.TrimSpace(localPath)
+		if p == "" {
+			return
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(cleanDest, p)
+		}
+		p = filepath.Clean(p)
+		// Strictly confine accepted paths inside destDir so unrelated metadata paths in JSON are ignored.
+		rel, relErr := filepath.Rel(cleanDest, p)
+		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return
+		}
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() || st.Size() == 0 || st.Size() > im.MaxAttachmentBytes {
+			return
+		}
+		if _, ok := seenPath[p]; ok {
+			return
+		}
+		seenPath[p] = struct{}{}
+		if strings.TrimSpace(name) == "" {
+			name = filepath.Base(p)
+		}
+		out = append(out, im.Attachment{
+			Type:      im.InferAttachmentType(name, hintType),
+			Key:       strings.TrimSpace(key),
+			Name:      name,
+			LocalPath: p,
+		})
+	}
+
+	// 1. Parse structured download ledger returned by dws JSON output (recursive walk handles versioned envelopes)
+	var parsed any
+	if json.Unmarshal(extractJSONPayload(raw), &parsed) == nil && parsed != nil {
+		var walk func(v any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case map[string]any:
+				lp := firstNonEmpty(
+					strField(x, "localPath"), strField(x, "local_path"),
+					strField(x, "savedPath"), strField(x, "saved_path"),
+					strField(x, "outputPath"), strField(x, "output_path"),
+					strField(x, "filePath"), strField(x, "file_path"),
+					strField(x, "path"),
+				)
+				if lp != "" && !strings.HasPrefix(lp, "http://") && !strings.HasPrefix(lp, "https://") {
+					key := firstNonEmpty(strField(x, "resourceId"), strField(x, "mediaId"), strField(x, "fileId"), strField(x, "key"))
+					name := firstNonEmpty(strField(x, "fileName"), strField(x, "name"))
+					hint := firstNonEmpty(strField(x, "resourceType"), strField(x, "mediaType"), strField(x, "type"))
+					addFile(lp, key, name, hint)
+				}
+				for _, child := range x {
+					walk(child)
+				}
+			case []any:
+				for _, item := range x {
+					walk(item)
+				}
+			}
+		}
+		walk(parsed)
+	}
+
+	// 2. Fallback: scan destDir for any downloaded files even if dws ledger field names vary across versions
+	if len(out) == 0 {
+		_ = filepath.WalkDir(destDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if strings.HasSuffix(d.Name(), ".tmp") || strings.HasPrefix(d.Name(), ".") {
+				return nil
+			}
+			addFile(path, d.Name(), d.Name(), "")
+			return nil
+		})
+	}
+	return out
 }
 
 func extractDWSErrorMessage(raw string) string {

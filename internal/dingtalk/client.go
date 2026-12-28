@@ -22,18 +22,17 @@ import (
 )
 
 const (
-	apiBaseURL       = "https://api.dingtalk.com"
-	oapiBaseURL      = "https://oapi.dingtalk.com"
-	topicBotMessage  = "/v1.0/im/bot/messages/get"
-	topicCardAction  = "/v1.0/card/instances/callback"
-	maxAttachBytes   = 20 << 20
-	thinkingEmotion  = "🤔 思考中"
-	thinkingEmoID    = "2659900"
+	apiBaseURL      = "https://api.dingtalk.com"
+	oapiBaseURL     = "https://oapi.dingtalk.com"
+	topicBotMessage = "/v1.0/im/bot/messages/get"
+	topicCardAction = "/v1.0/card/instances/callback"
+	maxAttachBytes  = im.MaxAttachmentBytes
+	thinkingEmotion = "🤔 思考中"
+	thinkingEmoID   = "2659900"
 )
 
 var (
 	_        im.Client = (*BotClient)(nil)
-	safeRe             = regexp.MustCompile(`[^a-zA-Z0-9._\-\p{Han}]+`)
 	mdHintRe           = regexp.MustCompile(`(?m)(^[*#>-]\s|` + "`" + `|\*\*|\[.+\]\(.+\))`)
 )
 
@@ -638,14 +637,23 @@ func extractDingText(p *dingBotPayload) string {
 	}
 	if rich, ok := p.Content["richText"].([]any); ok {
 		var parts []string
+		hasImg := false
 		for _, item := range rich {
 			if m, ok := item.(map[string]any); ok {
 				if t := strAny(m["text"]); t != "" {
 					parts = append(parts, t)
 				}
+				if strAny(m["downloadCode"]) != "" {
+					hasImg = true
+				}
 			}
 		}
-		return strings.TrimSpace(strings.Join(parts, " "))
+		if joined := strings.TrimSpace(strings.Join(parts, " ")); joined != "" {
+			return joined
+		}
+		if hasImg {
+			return "[图片]"
+		}
 	}
 	if fn := strAny(p.Content["fileName"]); fn != "" {
 		return "[文件] " + fn
@@ -1241,7 +1249,21 @@ func (c *BotClient) DownloadAttachments(ctx context.Context, messageID, msgType,
 	}
 	if p.Text.IsReplyMsg && p.Text.RepliedMsg != nil && p.Text.RepliedMsg.Content != nil {
 		if dc := strAny(p.Text.RepliedMsg.Content["downloadCode"]); dc != "" {
-			addRef("image", dc, strAny(p.Text.RepliedMsg.Content["fileName"]))
+			name := strAny(p.Text.RepliedMsg.Content["fileName"])
+			kind := im.InferAttachmentType(name, "image")
+			if name != "" && p.Text.RepliedMsg.MsgType == "file" {
+				kind = "file"
+			}
+			addRef(kind, dc, name)
+		}
+		if rich, ok := p.Text.RepliedMsg.Content["richText"].([]any); ok {
+			for _, item := range rich {
+				if m, ok := item.(map[string]any); ok {
+					if dc := strAny(m["downloadCode"]); dc != "" {
+						addRef("image", dc, "")
+					}
+				}
+			}
 		}
 	}
 	if len(refs) == 0 {
@@ -1251,15 +1273,10 @@ func (c *BotClient) DownloadAttachments(ctx context.Context, messageID, msgType,
 	if err != nil {
 		return nil
 	}
-	dir := filepath.Join(destRoot, sanitizeName(messageID))
-	_ = os.MkdirAll(dir, 0o755)
+	dir := filepath.Join(destRoot, im.SanitizeFilename(messageID))
 
 	var out []im.Attachment
 	for idx, r := range refs {
-		dlURL, err := c.exchangeDownloadURL(ctx, tok, r.code)
-		if err != nil || dlURL == "" {
-			continue
-		}
 		name := r.name
 		if name == "" {
 			if r.kind == "image" {
@@ -1268,12 +1285,26 @@ func (c *BotClient) DownloadAttachments(ctx context.Context, messageID, msgType,
 				name = fmt.Sprintf("file_%d.bin", idx+1)
 			}
 		}
-		dst := filepath.Join(dir, sanitizeName(name))
-		if err := c.downloadToFile(ctx, dlURL, dst); err != nil {
+		existingPath := filepath.Join(dir, im.SanitizeFilename(name))
+		if st, statErr := os.Stat(existingPath); statErr == nil && !st.IsDir() && st.Size() > 0 && st.Size() <= im.MaxAttachmentBytes {
+			out = append(out, im.Attachment{
+				Type:      im.InferAttachmentType(name, r.kind),
+				Key:       r.code,
+				Name:      name,
+				LocalPath: existingPath,
+			})
+			continue
+		}
+		dlURL, err := c.exchangeDownloadURL(ctx, tok, r.code)
+		if err != nil || dlURL == "" {
+			continue
+		}
+		dst, err := c.downloadToDir(ctx, dlURL, dir, name)
+		if err != nil {
 			continue
 		}
 		out = append(out, im.Attachment{
-			Type:      r.kind,
+			Type:      im.InferAttachmentType(name, r.kind),
 			Key:       r.code,
 			Name:      name,
 			LocalPath: dst,
@@ -1308,39 +1339,20 @@ func (c *BotClient) exchangeDownloadURL(ctx context.Context, tok, downloadCode s
 	return out.DownloadURL, nil
 }
 
-func (c *BotClient) downloadToFile(ctx context.Context, dlURL, dst string) error {
+func (c *BotClient) downloadToDir(ctx context.Context, dlURL, destDir, filename string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	tmp := dst + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, maxAttachBytes+1))
-	_ = f.Close()
-	if err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if n > maxAttachBytes {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("attachment exceeds size limit (%d bytes)", maxAttachBytes)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return im.SaveAttachmentStream(destDir, filename, resp.Body)
 }
 
 func (c *BotClient) GetMessageDetail(_ context.Context, _ string) (string, string, string, error) {
@@ -1505,17 +1517,4 @@ func (c *BotClient) ResolveUserName(_ context.Context, openID string) string {
 
 func (c *BotClient) ResolveUserNameInChat(ctx context.Context, _ string, openID string) string {
 	return c.ResolveUserName(ctx, openID)
-}
-
-func sanitizeName(name string) string {
-	name = filepath.Base(strings.TrimSpace(name))
-	name = safeRe.ReplaceAllString(name, "_")
-	name = strings.Trim(name, "._")
-	if name == "" {
-		return "file"
-	}
-	if len(name) > 80 {
-		name = name[:80]
-	}
-	return name
 }
