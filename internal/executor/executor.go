@@ -18,6 +18,8 @@ import (
 
 type RunRequest struct {
 	BotID         string
+	ChatID        string // optional originating chat_id injected as BOT_HUB_CHAT_ID
+	ChatType      string // optional originating chat_type ("p2p" | "group") injected as BOT_HUB_CHAT_TYPE
 	Engine        string // "codex" | "antigravity" | "claude"
 	Model         string
 	Effort        string
@@ -175,7 +177,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 			workRoot = strings.TrimSpace(bot.WorkspaceRoot)
 		}
 	}
-	proxyEnv := buildProxyEnv(e.cfg)
+	proxyEnv := appendHostEnv(buildProxyEnv(e.cfg), e.cfg, req)
 
 	if eng == config.EngineAntigravity && !checkAgyAuthCtx(runCtx, realBin, proxyEnv) {
 		res.ErrorText = "Antigravity CLI (agy) 尚未登录，请先在终端运行 `agy login` 完成授权"
@@ -335,6 +337,53 @@ func buildProxyEnv(cfg *config.Config) []string {
 		setKV("no_proxy", cfg.Proxy.NoProxy)
 	}
 	return env
+}
+
+// appendHostEnv injects non-sensitive bot-hub host context variables so agent subprocesses
+// can invoke native CLI capabilities like `bot-hub cron add` without guessing bot/chat IDs.
+func appendHostEnv(env []string, cfg *config.Config, req RunRequest) []string {
+	out := make([]string, len(env))
+	copy(out, env)
+	setKV := func(k, v string) {
+		if strings.TrimSpace(v) == "" {
+			return
+		}
+		p := k + "="
+		for i, kv := range out {
+			if strings.HasPrefix(kv, p) {
+				out[i] = p + v
+				return
+			}
+		}
+		out = append(out, p+v)
+	}
+	if bid := strings.TrimSpace(req.BotID); bid != "" {
+		setKV("BOT_HUB_BOT_ID", config.SanitizeBotID(bid))
+	}
+	if cid := strings.TrimSpace(req.ChatID); cid != "" {
+		setKV("BOT_HUB_CHAT_ID", cid)
+	}
+	if ct := strings.TrimSpace(req.ChatType); ct != "" {
+		setKV("BOT_HUB_CHAT_TYPE", ct)
+	}
+	if cfg != nil {
+		host := strings.TrimSpace(cfg.Console.Host)
+		if host == "" || host == "0.0.0.0" {
+			host = "127.0.0.1"
+		}
+		port := cfg.Console.Port
+		if port <= 0 {
+			port = 8766
+		}
+		setKV("BOT_HUB_URL", fmt.Sprintf("http://%s:%d", host, port))
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+			exe = resolved
+		}
+		setKV("BOT_HUB_BIN", exe)
+	}
+	return out
 }
 
 func extractLastJSONObject(raw string) map[string]any {

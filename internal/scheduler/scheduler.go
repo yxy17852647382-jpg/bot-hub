@@ -329,9 +329,18 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 	return &saved, err
 }
 
+func isSilentCronOutput(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return true
+	}
+	up := strings.ToUpper(s)
+	return up == "[NO_NOTIFY]" || up == "NO_NOTIFY" || up == "[SILENT]"
+}
+
 func (s *Scheduler) deliver(ctx context.Context, bot config.BotConfig, job store.ScheduledJob, text string) (string, []store.DeliveryReceipt, int, int) {
-	if strings.TrimSpace(text) == "" {
-		return "空输出，跳过推送", nil, 0, 0
+	if isSilentCronOutput(text) {
+		return "条件未触发，跳过推送", nil, 0, 0
 	}
 	targets := store.NormalizeDeliveryTargets(job.DeliveryTargets)
 	if len(targets) == 0 {
