@@ -104,6 +104,7 @@ func runInit(args []string) {
 	if err := cfg.EnsureDirs(); err != nil {
 		fatal(err)
 	}
+	service.EnsureDefaultAutoStart(cfg)
 	if err := cfg.Save(); err != nil {
 		fatal(err)
 	}
@@ -615,6 +616,7 @@ func runServe(args []string) {
 	if err := cfg.EnsureDirs(); err != nil {
 		fatal(err)
 	}
+	service.EnsureDefaultAutoStart(cfg)
 
 	dbPath := filepath.Join(cfg.Service.StateDir, "bridge.sqlite3")
 	st, err := store.Open(dbPath)
@@ -720,6 +722,13 @@ func runServe(args []string) {
 	}
 	srv.SetVersion(Version)
 	srv.SetOnBotDeleted(stopBotWS)
+	srv.SetOnBeforeRestart(func() {
+		stop()
+		sc.Stop()
+		rt.Shutdown()
+		execEngine.Close()
+		_ = st.Close()
+	})
 	log.Printf("bot-hub %s serving console at http://%s:%d (state=%s)", Version, cfg.Console.Host, cfg.Console.Port, dbPath)
 	if err := srv.Start(ctx); err != nil {
 		fatal(err)

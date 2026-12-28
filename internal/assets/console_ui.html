@@ -226,16 +226,17 @@
   .warn-banner.show { display: flex; }
 
   .stage-header {
-    padding: 15px 26px 13px;
+    padding: 15px clamp(14px, 2vw, 28px) 13px;
     border-bottom: 1px solid var(--border);
     background: rgba(250, 249, 246, 0.92);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 10px 16px;
     flex-shrink: 0;
   }
-  .stage-title-row { display: inline-flex; align-items: center; gap: 8px; }
+  .stage-title-row { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
   .stage-title { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
   .stage-sub { font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
 
@@ -402,7 +403,7 @@
 
   .detail-pane {
     overflow-y: auto;
-    padding: 20px 26px 36px;
+    padding: 20px clamp(14px, 2vw, 28px) 36px;
     background: var(--canvas-bg);
   }
 
@@ -410,9 +411,9 @@
   .scroll-pane {
     flex: 1;
     overflow-y: auto;
-    padding: 20px 26px 40px;
+    padding: 20px clamp(14px, 2vw, 28px) 40px;
   }
-  .container-narrow { width: 100%; max-width: 1180px; display: flex; flex-direction: column; gap: 16px; }
+  .container-narrow { width: 100%; max-width: none; display: flex; flex-direction: column; gap: 16px; }
 
   .card {
     background: var(--surface);
@@ -446,20 +447,29 @@
     font-size: 11.5px; color: var(--ink-2); background: var(--surface-subtle);
     border: 1px solid var(--border-soft); padding: 1px 7px; border-radius: 6px;
   }
-  .item-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .item-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
 
   .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .form-grid-1-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; }
+  .form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .todo-create-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 126px auto; gap: 8px; align-items: center; }
+  .meme-provider-grid { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 12px; align-items: start; }
+  .cron-model-grid { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.45fr) minmax(0, 1.05fr) auto; gap: 10px; align-items: end; }
+  .cron-adder-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.9fr) 106px auto; gap: 8px; }
+  .cron-picker-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+  .qr-top-grid { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 10px; }
   .router-inline-grid {
-    display: grid; grid-template-columns: 1fr 1.45fr 0.9fr auto; gap: 12px; align-items: end;
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 0.9fr) auto; gap: 12px; align-items: end;
   }
   .router-inline-grid select { width: 100%; max-width: 100%; height: 36px; }
   .grid-3 .lane-controls select { width: 100%; max-width: 100%; font-size: 12.5px; padding: 0 36px 0 10px; }
   .grid-3 .field-row { flex-direction: column; align-items: stretch; gap: 5px; padding: 7px 0; border-bottom: none; }
   .grid-3 .field-row.row-inline { flex-direction: row; align-items: center; justify-content: space-between; padding: 10px 0 2px; border-top: 1px solid var(--border-soft); margin-top: 6px; min-height: 32px; }
   @media (max-width: 1120px) {
-    .grid-3 { grid-template-columns: 1fr; }
-    .router-inline-grid { grid-template-columns: 1fr 1fr; }
+    .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .router-inline-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 
   .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; line-height: 1.45; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
@@ -512,7 +522,7 @@
   .bot-av-reroll-tag:hover { color: var(--ink); border-color: var(--ink-3); background: var(--surface-hover); }
   .bot-filter-bar {
     display: flex; align-items: center; gap: 20px;
-    padding: 0 28px; background: var(--surface);
+    padding: 0 clamp(14px, 2vw, 28px); background: var(--surface);
     border-bottom: 1px solid var(--border-soft); flex-shrink: 0;
     overflow-x: auto;
   }
@@ -693,7 +703,7 @@
   .seg-btn:hover { color: var(--ink); }
   .seg-btn.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(22,23,27,0.08); }
   .subtab-bar {
-    display: flex; align-items: center; gap: 22px;
+    display: flex; align-items: center; gap: 8px 22px; flex-wrap: wrap;
     border-bottom: 1px solid var(--border); padding: 0 2px; margin-top: 2px;
   }
   .subtab-btn {
@@ -825,7 +835,7 @@
   .adv-fold-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--border-soft); }
 
   .field-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     padding: 9px 0; border-bottom: 1px solid var(--border-soft);
   }
   .field-row:last-child { border-bottom: none; }
@@ -1005,7 +1015,8 @@
     background: linear-gradient(180deg, #ffffff 0%, #fcfbf9 100%);
   }
   .groups-toolbar-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .groups-table-el { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  #groups-table, #pc-dm-table, #pc-group-table { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .groups-table-el { width: 100%; min-width: 580px; border-collapse: collapse; table-layout: fixed; }
   .groups-table-el thead th {
     padding: 9px 16px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em;
     color: var(--ink-3); background: #f6f5f1; border-bottom: 1px solid var(--border);
@@ -1179,13 +1190,77 @@
   }
   .toast.show { opacity: 1; transform: translateY(0); }
 
+  @media (max-width: 1240px) {
+    .app-shell { grid-template-columns: 208px minmax(0, 1fr); }
+    .messages-split { grid-template-columns: clamp(260px, 32vw, 330px) minmax(0, 1fr); }
+  }
+
   @media (max-width: 960px) {
-    .app-shell { grid-template-columns: 1fr; height: auto; overflow: visible; }
-    aside.rail { border-right: none; border-bottom: 1px solid var(--border); }
-    .stage { height: auto; overflow: visible; }
-    .messages-split, .grid-2, .route-overview { grid-template-columns: 1fr; }
+    .app-shell {
+      grid-template-columns: 1fr;
+      grid-template-rows: auto minmax(0, 1fr);
+      height: 100dvh;
+      overflow: hidden;
+    }
+    aside.rail {
+      flex-direction: row;
+      align-items: center;
+      gap: 12px;
+      padding: 10px clamp(12px, 2vw, 20px);
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+    .brand-card {
+      padding: 0;
+      margin: 0;
+      border-bottom: none;
+      flex-shrink: 0;
+    }
+    .nav-sections {
+      flex-direction: row;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+    }
+    .nav-section {
+      flex-direction: row;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .nav-label { display: none; }
+    .nav-btn { width: auto; white-space: nowrap; padding: 6px 10px; font-size: 12.5px; }
+    .sidebar-update-wrap { margin-top: 0; padding-top: 0; flex-shrink: 0; }
+    .sidebar-update-btn { width: auto; padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+    .runtime-card { display: none; }
+    .stage { height: auto; min-height: 0; overflow: hidden; }
+    .messages-split {
+      grid-template-columns: 1fr;
+      grid-template-rows: minmax(210px, 42%) minmax(0, 1fr);
+    }
+    .grid-2, .route-overview, .pc-config-grid, .form-grid-3 { grid-template-columns: 1fr; }
+    .todo-create-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .route-track + .route-track { border-left: none; padding-left: 0; border-top: 1px solid var(--border-soft); padding-top: 10px; }
-    .list-pane { border-right: none; border-bottom: 1px solid var(--border); max-height: 45vh; }
+    .list-pane { border-right: none; border-bottom: 1px solid var(--border); max-height: none; }
+  }
+
+  @media (max-width: 760px) {
+    .grid-3, .form-grid-1-2, .form-grid-2, .meme-provider-grid { grid-template-columns: 1fr; }
+    .item-row { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px 16px; }
+    .item-actions { justify-content: flex-start; }
+    .groups-toolbar { padding: 14px 16px; }
+    .card { padding: 15px 16px; }
+  }
+
+  @media (max-width: 640px) {
+    .router-inline-grid, .todo-create-grid, .cron-picker-row, .qr-top-grid { grid-template-columns: 1fr; }
+    .cron-model-grid, .cron-adder-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #qr-bot-brand-wrap, #new-todo-priority { width: 100% !important; }
+    .drawer-header, .drawer-body, .drawer-footer { padding-left: 16px; padding-right: 16px; }
   }
 </style>
 </head>
@@ -1329,7 +1404,7 @@
       </div>
 
       <div class="scroll-pane">
-        <div class="container-narrow" style="max-width:1180px">
+        <div class="container-narrow">
           <!-- TIER 1: 1x3 READ-ONLY SYSTEM RESOURCE KPI STRIP -->
           <div class="mon-kpi-grid" id="mon-kpi-grid">
             <div class="mon-kpi-card">
@@ -1515,7 +1590,7 @@
       <div class="scroll-pane">
         <div class="container-narrow">
           <div class="card" style="padding:14px 18px">
-            <div style="display:grid;grid-template-columns:1.5fr 1fr 126px auto;gap:8px;align-items:center">
+            <div class="todo-create-grid">
               <input id="new-todo-title" type="text" placeholder="随手记一条待跟进事项（默认普通，也可直接写「高优：…」）" onkeydown="if(event.key==='Enter')createManualTodo()">
               <input id="new-todo-note" type="text" placeholder="可选补充备注或分支/链接提示…" onkeydown="if(event.key==='Enter')createManualTodo()">
               <select id="new-todo-priority" class="select-compact" style="width:126px;height:35px" title="新建待办优先级（默认普通）">
@@ -1799,7 +1874,7 @@
                 <span id="bot-lock-badge" class="badge badge-gray">只读锁定</span>
                 <span class="info-tip tip-left" data-tip="点击左侧头像可随机换一个新形象；基础配置默认锁定防误改，点击右侧「编辑」解锁修改">i</span>
               </div>
-              <div style="display:flex;align-items:center;gap:8px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <label class="pc-sw-item" style="cursor:pointer;gap:6px;padding-right:6px;border-right:1px solid var(--border-soft);margin-right:2px" title="关闭后立即断开该机器人长连接，并停止其全部对话任务与定时任务">
                   <span id="bot-enabled-label" style="font-size:12px;font-weight:500;color:var(--ink-2)">已启用</span>
                   <span class="switch"><input id="cfg-bot-enabled" type="checkbox" checked onchange="toggleSelectedBotEnabled(this.checked)"><span class="slider"></span></span>
@@ -1814,7 +1889,7 @@
 
             <!-- READ-ONLY SUMMARY VIEW -->
             <div id="bot-profile-readonly" style="display:flex;flex-direction:column;gap:10px">
-              <div style="display:grid;grid-template-columns:1fr 2fr;gap:12px;padding:10px 13px;background:var(--canvas-bg);border:1px solid var(--border-soft);border-radius:10px">
+              <div class="form-grid-1-2" style="padding:10px 13px;background:var(--canvas-bg);border:1px solid var(--border-soft);border-radius:10px">
                 <div>
                   <div class="field-hint">Bot 名称</div>
                   <div id="ro-bot-name" style="font-size:13.5px;font-weight:600;color:var(--ink);margin-top:2px">—</div>
@@ -1834,7 +1909,7 @@
 
             <!-- EDITABLE FORM VIEW (UNLOCKED ONLY ON CLICK EDIT) -->
             <div id="bot-profile-form" style="display:none">
-              <div style="display:grid;grid-template-columns:1fr 2fr;gap:12px;margin-bottom:12px">
+              <div class="form-grid-1-2" style="margin-bottom:12px">
                 <div>
                   <div class="field-label">Bot 名称</div>
                   <input id="cfg-bot-name" type="text" placeholder="如 AI 研发助手">
@@ -1848,7 +1923,7 @@
               <details class="adv-fold" style="margin-bottom:12px">
                 <summary id="cfg-bot-cred-summary">高级：凭证与壳目录</summary>
                 <div class="adv-fold-body">
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                  <div class="form-grid-2">
                     <div>
                       <div class="field-label" id="lbl-bot-appid">飞书 App ID</div>
                       <input id="cfg-bot-appid" type="text" placeholder="cli_xxx" style="font-family:var(--font-mono);font-size:12px">
@@ -1865,7 +1940,7 @@
                     <div class="field-label">飞书 Bot Open ID</div>
                     <input id="cfg-bot-openid" type="text" placeholder="ou_xxx" style="font-family:var(--font-mono);font-size:12px">
                   </div>
-                  <div id="cfg-bot-dingtalk-extra" style="display:none;grid-template-columns:1fr 1fr;gap:12px">
+                  <div id="cfg-bot-dingtalk-extra" class="form-grid-2" style="display:none">
                     <div>
                       <div class="field-label">主人 UserID / StaffID（首次私聊自动绑定）</div>
                       <input id="cfg-bot-owner-uid" type="text" placeholder="留空则在钉钉私聊第一条消息自动绑定" style="font-family:var(--font-mono);font-size:12px">
@@ -2167,6 +2242,13 @@
           <span class="info-tip tip-left" data-tip="配置全局收发开关、网络代理、非本人群聊隐私保护黑名单与在线升级">i</span>
         </div>
         <div style="display:flex;align-items:center;gap:12px">
+          <label id="sys-autostart-row" class="pc-sw-item" style="cursor:pointer" title="默认开启：登录 macOS 时自动在后台启动 bot-hub。关闭后当前服务继续运行，下次重启电脑不再自启">
+            <span style="font-size:12.5px;color:var(--ink-2)">开机自启动</span>
+            <label class="switch">
+              <input id="cfg-sys-autostart" type="checkbox" checked onchange="toggleSystemAutoStart(this.checked)">
+              <span class="slider"></span>
+            </label>
+          </label>
           <label class="pc-sw-item" style="cursor:pointer" title="关闭后暂停接收所有平台新消息">
             <span style="font-size:12.5px;color:var(--ink-2)">全局接收消息</span>
             <label class="switch">
@@ -2188,7 +2270,7 @@
             <div style="display:flex;flex-direction:column;gap:16px">
               <div>
                 <div class="field-label">HTTP/HTTPS 代理地址</div>
-                <input id="cfg-sys-proxy" type="text" placeholder="如 http://127.0.0.1:7890（留空自动探测）" style="max-width:440px;font-family:var(--font-mono);font-size:12px" onchange="autoSaveSystemConfig()">
+                <input id="cfg-sys-proxy" type="text" placeholder="如 http://127.0.0.1:7890（留空自动探测）" style="width:min(560px,100%);max-width:100%;font-family:var(--font-mono);font-size:12px" onchange="autoSaveSystemConfig()">
               </div>
               <div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
@@ -2228,7 +2310,7 @@
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
                 <span id="sys-ver-badge" class="badge badge-gray">v0.2.9</span>
-                <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置">i</span>
+                <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
                 <button type="button" class="btn" id="btn-check-update" onclick="checkSystemUpdate(true)">检查更新</button>
@@ -2263,11 +2345,11 @@
                 <span class="info-tip tip-left" data-tip="至少需要安装 1 个底层 Agent 引擎（Codex / Claude Code / Antigravity），未装项支持一键安装">i</span>
               </div>
             </div>
-            <div id="sys-diag-engines" style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px"></div>
+            <div id="sys-diag-engines" class="form-grid-2"></div>
             <details class="adv-fold" style="margin-top:14px">
               <summary>高级：自定义 CLI 可执行文件路径（默认自动探测，一般留空即可）</summary>
               <div class="adv-fold-body">
-                <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px">
+                <div class="form-grid-3" style="gap:12px">
                   <div>
                     <div class="field-label">Codex CLI 路径（可选）</div>
                     <input id="cfg-bin-codex" type="text" placeholder="留空自动探测" style="font-family:var(--font-mono);font-size:12px">
@@ -2293,18 +2375,18 @@
               <div class="card-title" style="margin:0">桌面接管工具（可选）</div>
               <span class="info-tip tip-left" data-tip="Orca 桌面端用于可选的一键桌面接管；不装也可直接「复制上下文」到任意 IDE / 终端继续">i</span>
             </div>
-            <div id="sys-diag-extras" style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px"></div>
+            <div id="sys-diag-extras" class="form-grid-2"></div>
           </div>
 
           <div class="card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">在线表情包图源（可选）</div>
                 <span class="info-tip tip-left" data-tip="选择一个在线图源与本地图库 ~/.bot-hub/memes/ 配合使用。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情、接口盒子填入你自己的 API Key 后即可生效">i</span>
               </div>
               <button type="button" class="btn btn-primary" onclick="saveOnlineMemeProviders()">保存图源配置</button>
             </div>
-            <div style="display:grid;grid-template-columns:240px minmax(0, 1fr);gap:12px;align-items:start">
+            <div class="meme-provider-grid">
               <div>
                 <div class="field-label">当前在线图源</div>
                 <select id="cfg-meme-provider" onchange="onMemeProviderChange()">
@@ -2337,7 +2419,7 @@
               </div>
               <div id="meme-pane-apihz" style="display:none">
                 <div class="field-label">接口盒子凭证（apihz.cn）</div>
-                <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px">
+                <div class="form-grid-2" style="gap:8px">
                   <input id="cfg-meme-apihz-id" type="text" placeholder="用户 ID" style="font-family:var(--font-mono);font-size:12px">
                   <div class="pw-wrap">
                     <input id="cfg-meme-apihz-key" type="password" placeholder="API Key" style="font-family:var(--font-mono);font-size:12px">
@@ -2368,7 +2450,7 @@
         <input type="hidden" id="cron-ed-delivery-mode" value="targets">
         <input type="hidden" id="cron-ed-model-mode" value="custom">
 
-        <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:12px">
+        <div class="form-grid-2">
           <div>
             <div class="field-label">任务名称</div>
             <input id="cron-ed-name" type="text" placeholder="例如：每日构建与异常巡检日报">
@@ -2398,7 +2480,7 @@
               <button type="button" class="seg-btn" data-val="follow" onclick="setCronModelMode('follow')">跟随机器人</button>
             </div>
           </div>
-          <div id="cron-model-custom-box" style="display:grid;grid-template-columns:minmax(0,0.95fr) minmax(0,1.45fr) minmax(0,1.05fr) auto;gap:10px;align-items:end">
+          <div id="cron-model-custom-box" class="cron-model-grid">
             <div>
               <div class="field-label">引擎</div>
               <select id="cron-ed-agent" onchange="onCronAgentOverrideChange()">
@@ -2477,7 +2559,7 @@
                 <select id="cron-ed-user-picker"><option value="">从飞书联系人选择…</option></select>
                 <button type="button" class="btn btn-primary" onclick="addCronUserTargetFromPicker()">添加</button>
               </div>
-              <div style="display:grid;grid-template-columns:1.2fr 0.9fr 106px auto;gap:8px">
+              <div class="cron-adder-grid">
                 <input id="cron-ed-custom-user" type="text" placeholder="或手填个人 open_id（ou_xxx）" style="font-family:var(--font-mono);font-size:12px">
                 <input id="cron-ed-custom-user-name" type="text" placeholder="备注名">
                 <select id="cron-ed-custom-user-as" title="默认以你本人飞书身份私聊发给对方；若对方可使用该机器人也可选机器人发">
@@ -2488,12 +2570,12 @@
               </div>
             </div>
             <div id="cron-ed-chat-adder" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px">
-              <div style="display:grid;grid-template-columns:1fr auto auto;gap:8px">
+              <div class="cron-picker-row">
                 <select id="cron-ed-group-picker"><option value="">从已同步群聊选择…</option></select>
                 <button type="button" class="btn" id="btn-cron-sync-groups" onclick="syncCronBotGroups()" title="立即同步当前绑定机器人已加入的飞书群">同步飞书群</button>
                 <button type="button" class="btn btn-primary" onclick="addCronChatTargetFromPicker()">添加</button>
               </div>
-              <div style="display:grid;grid-template-columns:1.2fr 0.9fr 96px auto;gap:8px">
+              <div class="cron-adder-grid">
                 <input id="cron-ed-custom-chat" type="text" placeholder="或手填群 chat_id（oc_xxx）" style="font-family:var(--font-mono);font-size:12px">
                 <input id="cron-ed-custom-chat-name" type="text" placeholder="备注名">
                 <select id="cron-ed-custom-chat-as" title="未拉机器人进群时可选本人发">
@@ -2517,7 +2599,7 @@
         <details class="adv-fold" id="cron-ed-adv">
           <summary>高级选项（时区 / 超时 / 补跑）</summary>
           <div class="adv-fold-body">
-            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+            <div class="form-grid-3">
               <div>
                 <div class="field-label">时区</div>
                 <input id="cron-ed-tz" type="text" value="Asia/Shanghai" style="font-family:var(--font-mono)" oninput="debouncedPreviewCron()">
@@ -2569,7 +2651,7 @@
         </div>
 
         <div id="add-bot-pane-qr">
-          <div style="display:grid;grid-template-columns:1fr auto;gap:10px;margin-bottom:12px">
+          <div class="qr-top-grid" style="margin-bottom:12px">
             <div>
               <div class="field-label">机器人名称（可选）</div>
               <input id="qr-bot-name" type="text" placeholder="如 AI 研发助手">
@@ -2597,7 +2679,7 @@
           <div id="manual-dingtalk-tip" style="display:none;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--bg-soft);margin-bottom:12px;font-size:12px;color:var(--ink-2);line-height:1.6">
             <div>在 <a href="https://open-dev.dingtalk.com/" target="_blank" rel="noreferrer" style="color:var(--sky-ink)">钉钉开放平台 ↗</a> 创建企业内部应用 → 添加「机器人」功能 → 消息接收模式选 <b>Stream 模式</b> → 开通 <code>qyapi_robot_sendmsg</code> 权限并发布，即可填入下方凭证。</div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div class="form-grid-2">
             <div>
               <div class="field-label">Bot 标识（英文/数字）</div>
               <input id="new-bot-id" type="text" placeholder="如 dt-dev（留空自动生成）" style="font-family:var(--font-mono);font-size:12px">
@@ -2607,7 +2689,7 @@
               <input id="new-bot-name" type="text" placeholder="如 产品答疑助手">
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px">
+          <div class="form-grid-2" style="margin-top:10px">
             <div>
               <div class="field-label" id="lbl-new-appid">飞书 App ID</div>
               <input id="new-bot-appid" type="text" placeholder="cli_xxx" style="font-family:var(--font-mono);font-size:12px">
@@ -2620,7 +2702,7 @@
               </div>
             </div>
           </div>
-          <div id="new-bot-feishu-fields" style="display:grid;grid-template-columns:1fr 1fr 110px;gap:10px;margin-top:10px">
+          <div id="new-bot-feishu-fields" class="form-grid-3" style="margin-top:10px">
             <div>
               <div class="field-label">主人 Open ID（可选）</div>
               <input id="new-bot-owner-openid" type="text" placeholder="ou_xxx" style="font-family:var(--font-mono);font-size:12px">
@@ -2637,7 +2719,7 @@
               </select>
             </div>
           </div>
-          <div id="new-bot-dingtalk-fields" style="display:none;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+          <div id="new-bot-dingtalk-fields" class="form-grid-2" style="display:none;gap:10px;margin-top:10px">
             <div>
               <div class="field-label">主人 UserID / StaffID（可选）</div>
               <input id="new-bot-dt-owner" type="text" placeholder="留空则在首条私聊自动绑定" style="font-family:var(--font-mono);font-size:12px">
@@ -5071,6 +5153,7 @@ async function loadSystemView(forceRefresh = false) {
   sysConfigLoaded = true;
   const urEl = document.getElementById("cfg-sys-update-repo");
   if (urEl) urEl.value = (cfg && cfg.update_repo) || "";
+  renderSystemAutoStart(cfg && cfg.auto_start);
   checkSystemUpdate(false);
   const bins = (cfg && cfg.binaries) || {};
   const bCodex = document.getElementById("cfg-bin-codex");
@@ -5311,11 +5394,10 @@ async function applySystemUpdate(infoArg = null) {
   try {
     const res = await api("/api/system/update", { method: "POST", body: JSON.stringify({}) });
     if (res && res.ok) {
-      if (box) box.textContent = (res.info && res.info.message) || "升级成功，服务正在重启…";
-      toast("升级成功！服务即将重启，几秒后自动刷新");
-      if (res.restarting) {
-        setTimeout(() => location.reload(), 3000);
-      }
+      if (box) box.textContent = ((res.info && res.info.message) || "升级成功") + "，正在自动重启服务并等待新版本就绪…";
+      toast("升级包已安装，正在自动重启服务…");
+      await waitForRestartedVersion(verLabel, box);
+      return;
     } else {
       const err = (res && res.error) || "升级失败";
       if (box) box.textContent = "升级失败：" + err;
@@ -5331,6 +5413,73 @@ async function applySystemUpdate(infoArg = null) {
   }
 }
 
+async function waitForRestartedVersion(targetVer, box) {
+  let sawDown = false;
+  for (let i = 0; i < 25; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    try {
+      const r = await fetch("/api/system/version", {
+        headers: { "X-FOB-Token": CSRF },
+        cache: "no-store",
+      });
+      if (!r.ok) {
+        sawDown = true;
+        continue;
+      }
+      const d = await r.json();
+      const cur = (d && d.current_version) || "";
+      if ((targetVer && cur && cur.includes(targetVer.replace(/^v/, ""))) || sawDown) {
+        if (box) box.textContent = `已重启至 ${cur || targetVer}，正在刷新控制台…`;
+        toast(`已升级并重启至 ${cur || targetVer}`);
+        setTimeout(() => location.reload(), 600);
+        return;
+      }
+    } catch (_) {
+      sawDown = true;
+    }
+  }
+  if (box) box.textContent = "重启耗时较长，正在尝试刷新页面…";
+  location.reload();
+}
+
+function renderSystemAutoStart(st) {
+  const row = document.getElementById("sys-autostart-row");
+  const cb = document.getElementById("cfg-sys-autostart");
+  if (!row || !cb) return;
+  if (st && st.supported === false) {
+    row.style.display = "none";
+    return;
+  }
+  row.style.display = "inline-flex";
+  cb.checked = !st || st.enabled !== false;
+}
+
+async function toggleSystemAutoStart(enabled) {
+  const cb = document.getElementById("cfg-sys-autostart");
+  if (cb) cb.disabled = true;
+  flashSaveStatus("system", "保存中…", "saving");
+  try {
+    const res = await api("/api/system/autostart", {
+      method: "POST",
+      body: JSON.stringify({ enabled: !!enabled }),
+    });
+    if (res && res.ok) {
+      renderSystemAutoStart(res.auto_start);
+      if (configCache) configCache.auto_start = res.auto_start;
+      flashSaveStatus("system", "✓ 已生效");
+      toast(enabled ? "已开启开机自启动" : "已关闭开机自启动（当前服务继续运行）");
+    } else {
+      throw new Error((res && res.error) || "设置失败");
+    }
+  } catch (e) {
+    if (cb) cb.checked = !enabled;
+    flashSaveStatus("system", "保存失败", "err");
+    toast("设置开机自启动失败：" + e.message);
+  } finally {
+    if (cb) cb.disabled = false;
+  }
+}
+
 function resetDefaultNoProxy() {
   const def = (configCache && configCache.network && configCache.network.default_no_proxy)
     || "127.0.0.1,localhost,::1,.feishu.cn,.larksuite.com,.larkoffice.com,.dingtalk.com";
@@ -5342,7 +5491,7 @@ function resetDefaultNoProxy() {
 function resetDefaultPrivacyPaths() {
   const def = (configCache && Array.isArray(configCache.default_privacy_deny_paths) && configCache.default_privacy_deny_paths.length)
     ? configCache.default_privacy_deny_paths
-    : ["~/.ssh", "~/.aws", "~/.gnupg", "~/Desktop", "~/Documents", "~/Downloads", "~/.bot-hub/config.toml", "~/.bot-hub/state"];
+    : ["~/.ssh", "~/.aws", "~/.gnupg", "~/.bot-hub/config.toml", "~/.bot-hub/state"];
   sysPrivacyPaths = def.slice();
   renderPrivacyChips();
   autoSaveSystemConfig();

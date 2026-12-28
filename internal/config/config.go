@@ -59,6 +59,12 @@ type ServiceConfig struct {
 	AssistantName    string `toml:"assistant_name" json:"assistant_name"`
 	UpdateRepo       string `toml:"update_repo" json:"update_repo"`
 	PersistConfig    bool   `toml:"persist_config" json:"persist_config"`
+	AutoStart        *bool  `toml:"auto_start,omitempty" json:"auto_start"`
+}
+
+// AutoStartEnabled reports whether login auto-start is enabled (defaults to true).
+func (c *Config) AutoStartEnabled() bool {
+	return c == nil || c.Service.AutoStart == nil || *c.Service.AutoStart
 }
 
 type FeishuConfig struct {
@@ -309,9 +315,6 @@ func DefaultPrivacyDenyPaths() []string {
 		"~/.ssh",
 		"~/.aws",
 		"~/.gnupg",
-		"~/Desktop",
-		"~/Documents",
-		"~/Downloads",
 		"~/.bot-hub/config.toml",
 		"~/.bot-hub/state",
 	}

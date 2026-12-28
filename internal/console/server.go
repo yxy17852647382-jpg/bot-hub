@@ -58,8 +58,12 @@ type Server struct {
 	cachedUpdate    *service.UpdateInfo
 	updateCheckedAt time.Time
 
-	onBotAdded   func(config.BotConfig)
-	onBotDeleted func(string)
+	onBotAdded      func(config.BotConfig)
+	onBotDeleted    func(string)
+	onBeforeRestart func()
+
+	httpSrvMu sync.Mutex
+	httpSrv   *http.Server
 }
 
 func NewServer(
@@ -162,6 +166,24 @@ func (s *Server) startUpdateChecker(ctx context.Context) {
 	}()
 }
 
+func (s *Server) SetOnBeforeRestart(fn func()) {
+	s.onBeforeRestart = fn
+}
+
+func (s *Server) prepareSelfRestart() {
+	s.httpSrvMu.Lock()
+	srv := s.httpSrv
+	s.httpSrvMu.Unlock()
+	if srv != nil {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(shutCtx)
+		cancel()
+	}
+	if s.onBeforeRestart != nil {
+		s.onBeforeRestart()
+	}
+}
+
 func (s *Server) Start(ctx context.Context) error {
 	s.startUpdateChecker(ctx)
 	mux := http.NewServeMux()
@@ -172,6 +194,9 @@ func (s *Server) Start(ctx context.Context) error {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	s.httpSrvMu.Lock()
+	s.httpSrv = srv
+	s.httpSrvMu.Unlock()
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -540,8 +565,24 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "info": info})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": service.IsLoaded(), "info": info})
-		service.ScheduleDaemonRestart()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true, "info": info})
+		service.ScheduleDaemonRestart(s.cfg, s.prepareSelfRestart)
+	case path == "/api/system/autostart" && r.Method == http.MethodPost:
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+			return
+		}
+		en := body.Enabled
+		s.cfg.Service.AutoStart = &en
+		if err := service.SetAutoStart(s.cfg, en); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = s.cfg.Save()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auto_start": service.GetAutoStartStatus(s.cfg)})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 	}
@@ -769,6 +810,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 		"typing_ack_enabled":   s.cfg.Policy.TypingAckEnabled,
 		"config_path":          s.cfg.ConfigPath,
 		"update_repo":          s.cfg.Service.UpdateRepo,
+		"auto_start":           service.GetAutoStartStatus(s.cfg),
 		"default_workspace":    s.cfg.Service.DefaultWorkspace,
 		"privacy_deny_paths":         s.cfg.Policy.PrivacyDenyPaths,
 		"default_privacy_deny_paths": config.DefaultPrivacyDenyPaths(),

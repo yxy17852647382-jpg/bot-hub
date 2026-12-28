@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
@@ -381,15 +382,37 @@ func looksLikeExecutable(b []byte) bool {
 	return false
 }
 
-// ScheduleDaemonRestart restarts the macOS LaunchAgent asynchronously after a short delay
-// so an in-flight HTTP response can finish cleanly before the process exits.
-func ScheduleDaemonRestart() {
-	if !IsLoaded() {
-		return
-	}
+// ScheduleDaemonRestart restarts the running bot-hub process into the newly upgraded binary
+// after a short delay so the in-flight HTTP response finishes cleanly.
+//   - Under macOS LaunchAgent: refreshes plist (if auto-start enabled) and runs a detached
+//     `launchctl kickstart -k` in its own process group (with retry on transient exit 37).
+//   - Standalone (`bot-hub serve`, Linux, or LaunchAgent disabled): gracefully releases the
+//     HTTP port/resources via beforeExec and replaces the process in-place with `syscall.Exec`.
+func ScheduleDaemonRestart(cfg *config.Config, beforeExec func()) {
 	go func() {
-		time.Sleep(800 * time.Millisecond)
-		target := uidDomain() + "/" + config.LaunchdLabel
-		_ = exec.Command("launchctl", "kickstart", "-k", target).Run()
+		time.Sleep(700 * time.Millisecond)
+		if runtime.GOOS == "darwin" && IsLoaded() {
+			if cfg != nil && cfg.AutoStartEnabled() {
+				_, _ = Install(cfg)
+			}
+			target := uidDomain() + "/" + config.LaunchdLabel
+			script := fmt.Sprintf("sleep 0.3; launchctl kickstart -k %s || (sleep 1; launchctl kickstart -k %s)", target, target)
+			cmd := exec.Command("/bin/sh", "-c", script)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err == nil {
+				return
+			}
+		}
+		if beforeExec != nil {
+			beforeExec()
+		}
+		exePath, err := os.Executable()
+		if err != nil {
+			return
+		}
+		if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
+			exePath = resolved
+		}
+		_ = syscall.Exec(exePath, os.Args, os.Environ())
 	}()
 }

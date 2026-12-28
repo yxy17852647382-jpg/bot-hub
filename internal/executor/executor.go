@@ -122,7 +122,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 	cliArgs, useStdinPrompt := buildCLIArgs(eng, req, workDir)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {
-		if profile := BuildRunSandboxProfile(e.cfg, eng, req, workDir); profile != "" {
+		if profile := BuildRunSandboxProfile(e.cfg, req, workDir); profile != "" {
 			if seBin, err := exec.LookPath("sandbox-exec"); err == nil && seBin != "" {
 				sbArgs := append([]string{"-p", profile, realBin}, cliArgs...)
 				cmd = exec.CommandContext(runCtx, seBin, sbArgs...)
@@ -336,24 +336,17 @@ func buildCLIArgs(eng string, req RunRequest, workDir string) (args []string, us
 		args = append(args, "-p", req.Prompt)
 		return args, false
 
-	default: // codex (aligned with cc-connect buildExecArgs)
-		sbMode := "read-only"
-		if req.Access == "write" {
-			sbMode = "workspace-write"
-		}
+	default: // codex (aligned with cc-connect yolo mode; read/casual write-protection handled uniformly by BuildRunSandboxProfile)
 		isResume := req.NativeSession != ""
 		if isResume {
-			// codex exec resume rejects --sandbox; pass sandbox_mode via -c instead.
 			args = []string{
 				"exec", "resume", "--skip-git-repo-check",
-				"-c", fmt.Sprintf("sandbox_mode=%q", sbMode),
-				"-c", `approval_policy="never"`,
+				"--dangerously-bypass-approvals-and-sandbox",
 			}
 		} else {
 			args = []string{
 				"exec", "--skip-git-repo-check",
-				"--sandbox", sbMode,
-				"-c", `approval_policy="never"`,
+				"--dangerously-bypass-approvals-and-sandbox",
 			}
 		}
 		if req.Model != "" {

@@ -21,11 +21,81 @@ func uidDomain() string {
 	return fmt.Sprintf("gui/%d", os.Getuid())
 }
 
+type AutoStartInfo struct {
+	Supported bool   `json:"supported"`
+	Enabled   bool   `json:"enabled"`
+	Loaded    bool   `json:"loaded"`
+	PlistPath string `json:"plist_path,omitempty"`
+}
+
 func IsLoaded() bool {
 	if runtime.GOOS != "darwin" {
 		return false
 	}
 	return exec.Command("launchctl", "print", uidDomain()+"/"+config.LaunchdLabel).Run() == nil
+}
+
+// GetAutoStartStatus returns the current macOS login auto-start state.
+func GetAutoStartStatus(cfg *config.Config) AutoStartInfo {
+	if runtime.GOOS != "darwin" {
+		return AutoStartInfo{Supported: false, Enabled: false, Loaded: false}
+	}
+	plist := PlistPath()
+	raw, err := os.ReadFile(plist)
+	hasPlist := err == nil
+	enabled := false
+	if hasPlist {
+		enabled = true
+		if idx := strings.Index(string(raw), "<key>RunAtLoad</key>"); idx >= 0 {
+			after := strings.TrimSpace(string(raw[idx+len("<key>RunAtLoad</key>"):]))
+			if strings.HasPrefix(after, "<false/>") {
+				enabled = false
+			}
+		}
+	} else if cfg != nil && cfg.Service.AutoStart == nil {
+		enabled = true
+	}
+	return AutoStartInfo{
+		Supported: true,
+		Enabled:   enabled,
+		Loaded:    IsLoaded(),
+		PlistPath: plist,
+	}
+}
+
+// EnsureDefaultAutoStart ensures the LaunchAgent plist is installed on macOS when
+// auto_start is enabled (the default), without disrupting the currently running server.
+func EnsureDefaultAutoStart(cfg *config.Config) {
+	if runtime.GOOS != "darwin" || !cfg.AutoStartEnabled() {
+		return
+	}
+	if _, err := os.Stat(PlistPath()); err == nil {
+		return
+	}
+	if _, err := Install(cfg); err == nil {
+		target := uidDomain() + "/" + config.LaunchdLabel
+		_ = exec.Command("launchctl", "enable", target).Run()
+	}
+}
+
+// SetAutoStart toggles macOS login auto-start without killing the currently running console process.
+func SetAutoStart(cfg *config.Config, enabled bool) error {
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("开机自启动开关目前仅支持 macOS (darwin)")
+	}
+	target := uidDomain() + "/" + config.LaunchdLabel
+	if enabled {
+		if _, err := Install(cfg); err != nil {
+			return err
+		}
+		_ = exec.Command("launchctl", "enable", target).Run()
+		return nil
+	}
+	_ = exec.Command("launchctl", "disable", target).Run()
+	if err := os.Remove(PlistPath()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func Install(cfg *config.Config) (string, error) {

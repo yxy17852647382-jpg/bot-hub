@@ -384,7 +384,7 @@ func (p *agyPool) spawnWorker(key, scopeKey, realBin, workDir string, req RunReq
 	cliArgs := buildAgyStreamArgs(req, nativeSID)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {
-		if profile := BuildRunSandboxProfile(p.cfg, config.EngineAntigravity, req, workDir); profile != "" {
+		if profile := BuildRunSandboxProfile(p.cfg, req, workDir); profile != "" {
 			if seBin, err := exec.LookPath("sandbox-exec"); err == nil && seBin != "" {
 				sbArgs := append([]string{"-p", profile, realBin}, cliArgs...)
 				cmd = exec.Command(seBin, sbArgs...)

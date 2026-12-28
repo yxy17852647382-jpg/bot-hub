@@ -71,15 +71,15 @@ func isKeychainPath(raw string) bool {
 	return strings.HasSuffix(p, "/library/keychains") || strings.Contains(p, "/library/keychains/")
 }
 
-// BuildRunSandboxProfile constructs the macOS Seatbelt profile for a CLI invocation.
+// BuildRunSandboxProfile constructs the macOS Seatbelt profile uniformly across all engines.
 // Returns "" when no sandbox restriction is required.
 //
 // Codex, Antigravity (`agy`), and Claude Code (`claude`) may read OAuth tokens,
 // TLS certificates, or git credentials via macOS Keychain (`/usr/bin/security`);
 // Keychain paths are stripped (including legacy `~/Library/Keychains` entries in
 // existing config.toml) while personal privacy folders, clipboard (`/usr/bin/pbpaste`),
-// and read-mode workspace write blocks remain enforced.
-func BuildRunSandboxProfile(cfg *config.Config, eng string, req RunRequest, workDir string) string {
+// and read/casual workspace write blocks remain enforced without breaking network or /tmp caches.
+func BuildRunSandboxProfile(cfg *config.Config, req RunRequest, workDir string) string {
 	var denyRW, denyWrite []string
 	blockClipboard := false
 
@@ -92,8 +92,8 @@ func BuildRunSandboxProfile(cfg *config.Config, eng string, req RunRequest, work
 		}
 		blockClipboard = true
 	}
-	// Enforce kernel-level workspace read-only protection for non-Codex CLIs (Codex uses native --sandbox read-only).
-	if req.Access == "read" && eng != config.EngineCodex {
+	// Enforce kernel-level workspace read-only protection uniformly across all engines in read/casual mode.
+	if req.Access != "write" {
 		if workDir != "" {
 			denyWrite = append(denyWrite, workDir)
 		}
