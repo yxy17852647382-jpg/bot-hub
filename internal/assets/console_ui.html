@@ -620,6 +620,8 @@
   .save-status.show { opacity: 1; }
   .save-status.saving { color: var(--ink-3); }
   .save-status.err { color: var(--rose-ink); }
+  .btn-blue { background: var(--sky); color: #fff; border-color: var(--sky); }
+  .btn-blue:hover { background: var(--sky-ink); }
   .btn-emerald { background: var(--emerald-ink); color: #fff; border-color: var(--emerald-ink); }
   .btn-emerald:hover { background: #065f46; }
   .btn-danger { background: var(--rose-soft); color: var(--rose-ink); border-color: #fda4af; }
@@ -3064,12 +3066,14 @@ function resolveBotDisplayName(botName, botId) {
   return bn || String(botId || "").trim();
 }
 
-function renderBotBadge(botName, botId) {
+function renderBotBadge(botName, botId, opts) {
   const found = findBotById(botId);
   const label = resolveBotDisplayName(botName, botId);
   if (!label) return "";
-  const tip = `所属机器人：${label}`;
-  return `<span class="bot-pill" title="${esc(tip)}">${renderBotAvatarSVG(botId || label, 15, found ? found.avatar : "")}<span>${esc(label)}</span></span>`;
+  const prefix = (opts && opts.prefix) || "";
+  const suffix = (opts && opts.suffix) || "";
+  const tip = (opts && opts.title) ? `${opts.title}：${label}` : `所属机器人：${label}`;
+  return `<span class="bot-pill" title="${esc(tip)}">${renderBotAvatarSVG(botId || label, 15, found ? found.avatar : "")}<span>${esc(prefix + label + suffix)}</span></span>`;
 }
 
 async function ensureBotsLoaded() {
@@ -3653,7 +3657,7 @@ function renderCodeApprovalCard(a) {
         </div>
         <div class="item-actions">
           ${a.status === "pending"
-            ? `<button class="btn btn-emerald" onclick="decideApproval('${esc(a.action_id)}', true)">同意并执行</button>
+            ? `<button class="btn btn-blue" onclick="decideApproval('${esc(a.action_id)}', true)">同意并执行</button>
                <button class="btn btn-danger" onclick="decideApproval('${esc(a.action_id)}', false)">拒绝</button>`
             : `<span style="font-size:12px;color:var(--ink-3)">${esc(a.decided_by || "-")}${a.work_id ? " · " + esc(a.work_id) : ""}</span>`}
         </div>
@@ -3721,7 +3725,7 @@ function renderPersonalDraftApprovalCard(d) {
        </div>`;
   } else if (isPending) {
     actionHtml = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-         <button class="btn btn-emerald" onclick="sendPersonalDraft('${esc(d.draft_id)}')">以我身份发送</button>
+         <button class="btn btn-blue" onclick="sendPersonalDraft('${esc(d.draft_id)}')">以我身份发送</button>
          <button class="btn" onclick="copyPersonalDraft('${esc(d.draft_id)}', this)">复制草稿</button>
          <button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入待跟进</button>
          <button class="btn btn-danger" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
@@ -3745,7 +3749,7 @@ function renderPersonalDraftApprovalCard(d) {
           ${kindBadge}
           ${srcTag}
           ${extBadge}
-          ${renderBotBadge(d.bot_name, d.bot_id)}
+          ${renderBotBadge(d.bot_name, d.bot_id, { prefix: "由 ", suffix: " 起草", title: "托管起草通道（发送时以你本人身份发出）" })}
           ${statusBadge}
           <code>${esc(d.draft_id)}</code>
           <span style="font-weight:600;font-size:13.5px;color:var(--ink)">${esc(d.topic_title || srcText)}</span>
@@ -3987,7 +3991,7 @@ async function loadTodos() {
     if (!isDone) {
       actionsHtml = `
         ${prioSelectHtml}
-        <button class="btn btn-emerald" onclick="updateTodoStatus('${esc(t.todo_id)}', 'done')">完成</button>
+        <button class="btn btn-blue" onclick="updateTodoStatus('${esc(t.todo_id)}', 'done')">完成</button>
         <button class="btn" onclick="startTodoEdit('${esc(t.todo_id)}')">编辑</button>
         <button class="btn btn-danger" onclick="deleteTodoInUi('${esc(t.todo_id)}')">删除</button>`;
     } else {
