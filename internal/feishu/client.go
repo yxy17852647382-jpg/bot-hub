@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,10 +45,19 @@ type BotClient struct {
 	connSince int64
 	connErr   string
 
-	nameCache     sync.Map // open_id -> display name
+	nameCache     sync.Map // open_id or app_id -> display name
 	chatCache     sync.Map // chat_id -> chat name
 	chatMembersAt sync.Map // chat_id -> time.Time (last member list sync)
 	listDenyUntil sync.Map // containerType:containerID -> time.Time (24h cooldown on permission error)
+	msgChatCache  sync.Map // message_id -> chat_id (group chats)
+
+	rosterMu   sync.RWMutex
+	chatRoster map[string]map[string]string // chat_id -> (display name -> open_id)
+	selfOpenID string
+
+	tatMu    sync.Mutex
+	tatToken string
+	tatExp   time.Time
 
 	onMessage       func(context.Context, IncomingMessage)
 	onCardAction    func(context.Context, CardAction) (string, map[string]any)
@@ -63,11 +74,12 @@ func NewBotClient(botID, appID, appSecret, brand string) *BotClient {
 		api = lark.NewClient(appID, appSecret, opts...)
 	}
 	return &BotClient{
-		BotID:     botID,
-		AppID:     appID,
-		AppSecret: appSecret,
-		Brand:     brand,
-		api:       api,
+		BotID:      botID,
+		AppID:      appID,
+		AppSecret:  appSecret,
+		Brand:      brand,
+		api:        api,
+		chatRoster: make(map[string]map[string]string),
 	}
 }
 
@@ -126,9 +138,15 @@ func (c *BotClient) StartWS(ctx context.Context) error {
 				return nil
 			}
 			msg := parseIncoming(c.BotID, ev.Event)
+			if msg.ChatType != "p2p" && msg.MessageID != "" && msg.ChatID != "" {
+				c.msgChatCache.Store(msg.MessageID, msg.ChatID)
+			}
 			for _, mt := range msg.Mentions {
 				if mt.OpenID != "" && mt.Name != "" && !strings.HasPrefix(mt.Name, "ou_") {
 					c.nameCache.Store(mt.OpenID, mt.Name)
+					if msg.ChatType != "p2p" && msg.ChatID != "" {
+						c.recordChatMember(msg.ChatID, mt.Name, mt.OpenID)
+					}
 				}
 			}
 			if c.onMessage != nil {
@@ -555,6 +573,9 @@ func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text
 	if c.api == nil {
 		return "", fmt.Errorf("feishu api client not initialized")
 	}
+	if receiveIDType == "chat_id" && receiveID != "" {
+		text = c.ResolveGroupMentions(ctx, receiveID, text)
+	}
 	// 1. Bare Card 2.0 / VChart JSON passthrough (cc-connect style)
 	if cardJSON, ok := NormalizeCardJSON(text); ok && len(cardJSON) <= maxFeishuRichBytes {
 		if mid, code, msg, err := c.sendCreateRaw(ctx, receiveIDType, receiveID, larkim.MsgTypeInteractive, cardJSON); err == nil && code == 0 {
@@ -588,6 +609,11 @@ func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text
 func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, replyInThread bool) (string, error) {
 	if c.api == nil {
 		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	if cidRaw, ok := c.msgChatCache.Load(messageID); ok {
+		if cid, _ := cidRaw.(string); cid != "" {
+			text = c.ResolveGroupMentions(ctx, cid, text)
+		}
 	}
 	// 1. Bare Card 2.0 / VChart JSON passthrough (cc-connect style)
 	if cardJSON, ok := NormalizeCardJSON(text); ok && len(cardJSON) <= maxFeishuRichBytes {
@@ -855,11 +881,11 @@ func (c *BotClient) ResolveUserName(ctx context.Context, openID string) string {
 		return ""
 	}
 	if v, ok := c.nameCache.Load(openID); ok {
-		if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") {
+		if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") && !strings.HasPrefix(s, "cli_") {
 			return s
 		}
 	}
-	if c.api == nil {
+	if c.api == nil || strings.HasPrefix(openID, "cli_") {
 		return openID
 	}
 	req := larkcontact.NewGetUserReqBuilder().UserId(openID).UserIdType("open_id").Build()
@@ -872,8 +898,207 @@ func (c *BotClient) ResolveUserName(ctx context.Context, openID string) string {
 	return openID
 }
 
-// WarmChatMembers pulls member display names for a group chat via im/v1/chats/:chat_id/members.
-// Unlike contact/v3/users, this works whenever the bot is in the group without requiring org contact scopes.
+func (c *BotClient) getTenantAccessToken(ctx context.Context) (string, error) {
+	if c.AppID == "" || c.AppSecret == "" {
+		return "", fmt.Errorf("missing app credentials")
+	}
+	c.tatMu.Lock()
+	if c.tatToken != "" && time.Now().Before(c.tatExp.Add(-90*time.Second)) {
+		tok := c.tatToken
+		c.tatMu.Unlock()
+		return tok, nil
+	}
+	c.tatMu.Unlock()
+
+	_, openBase := oauthDomains(c.Brand)
+	hc := &http.Client{Timeout: 10 * time.Second}
+	tokBody, _ := json.Marshal(map[string]string{
+		"app_id":     c.AppID,
+		"app_secret": c.AppSecret,
+	})
+	tokReq, err := http.NewRequestWithContext(ctx, http.MethodPost, openBase+"/open-apis/auth/v3/tenant_access_token/internal", strings.NewReader(string(tokBody)))
+	if err != nil {
+		return "", err
+	}
+	tokReq.Header.Set("Content-Type", "application/json; charset=utf-8")
+	tokResp, err := hc.Do(tokReq)
+	if err != nil {
+		return "", err
+	}
+	defer tokResp.Body.Close()
+	var tokOut struct {
+		Code              int    `json:"code"`
+		Msg               string `json:"msg"`
+		TenantAccessToken string `json:"tenant_access_token"`
+		Expire            int    `json:"expire"`
+	}
+	if err := json.NewDecoder(tokResp.Body).Decode(&tokOut); err != nil {
+		return "", err
+	}
+	if tokOut.Code != 0 || tokOut.TenantAccessToken == "" {
+		return "", fmt.Errorf("tenant token error (%d): %s", tokOut.Code, tokOut.Msg)
+	}
+	expSec := tokOut.Expire
+	if expSec <= 0 {
+		expSec = 7200
+	}
+	c.tatMu.Lock()
+	c.tatToken = tokOut.TenantAccessToken
+	c.tatExp = time.Now().Add(time.Duration(expSec) * time.Second)
+	c.tatMu.Unlock()
+	return tokOut.TenantAccessToken, nil
+}
+
+func (c *BotClient) recordChatMember(chatID, name, openID string) {
+	chatID = strings.TrimSpace(chatID)
+	name = strings.TrimSpace(name)
+	openID = strings.TrimSpace(openID)
+	if chatID == "" || name == "" || openID == "" || strings.HasPrefix(name, "ou_") {
+		return
+	}
+	c.rosterMu.Lock()
+	defer c.rosterMu.Unlock()
+	if c.selfOpenID != "" && openID == c.selfOpenID {
+		return
+	}
+	if c.chatRoster == nil {
+		c.chatRoster = make(map[string]map[string]string)
+	}
+	if c.chatRoster[chatID] == nil {
+		c.chatRoster[chatID] = make(map[string]string)
+	}
+	c.chatRoster[chatID][name] = openID
+}
+
+func (c *BotClient) snapshotChatRoster(chatID string) map[string]string {
+	c.rosterMu.RLock()
+	defer c.rosterMu.RUnlock()
+	src := c.chatRoster[chatID]
+	if len(src) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(src))
+	for k, v := range src {
+		if c.selfOpenID != "" && v == c.selfOpenID {
+			continue
+		}
+		cp[k] = v
+	}
+	return cp
+}
+
+// ResolveGroupMentions converts plain-text @Name mentions in a group reply into real Feishu
+// <at user_id="ou_...">Name</at> tags for both human members and peer bots in the group.
+func (c *BotClient) ResolveGroupMentions(ctx context.Context, chatID, text string) string {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" || !strings.Contains(text, "@") {
+		return text
+	}
+	if _, synced := c.chatMembersAt.Load(chatID); !synced {
+		c.WarmChatMembers(ctx, chatID)
+	}
+	roster := c.snapshotChatRoster(chatID)
+	if len(roster) == 0 {
+		return text
+	}
+	rewritten, _ := im.RewriteMentions(text, roster, func(name, id string) string {
+		return fmt.Sprintf(`<at user_id="%s">%s</at>`, id, name)
+	})
+	return rewritten
+}
+
+// warmChatMembersList calls Feishu GET /open-apis/im/v1/chats/:chat_id/members/list which returns
+// both users[] and bots[] (including cross-tenant peer bots with their open_id and app_id).
+func (c *BotClient) warmChatMembersList(ctx context.Context, chatID string) bool {
+	tok, err := c.getTenantAccessToken(ctx)
+	if err != nil || tok == "" {
+		return false
+	}
+	_, openBase := oauthDomains(c.Brand)
+	hc := &http.Client{Timeout: 10 * time.Second}
+	pageToken := ""
+	gotAny := false
+	for page := 0; page < 5; page++ {
+		u := fmt.Sprintf("%s/open-apis/im/v1/chats/%s/members/list?member_id_type=open_id&page_size=100", openBase, url.PathEscape(chatID))
+		if pageToken != "" {
+			u += "&page_token=" + url.QueryEscape(pageToken)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			break
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := hc.Do(req)
+		if err != nil {
+			break
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		resp.Body.Close()
+		var out struct {
+			Code int `json:"code"`
+			Data struct {
+				HasMore   bool   `json:"has_more"`
+				PageToken string `json:"page_token"`
+				Users     []struct {
+					MemberID string `json:"member_id"`
+					Name     string `json:"name"`
+				} `json:"users"`
+				Bots []struct {
+					MemberID string `json:"member_id"`
+					AppID    string `json:"app_id"`
+					Name     string `json:"name"`
+				} `json:"bots"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil || out.Code != 0 {
+			break
+		}
+		gotAny = true
+		for _, u := range out.Data.Users {
+			mid := strings.TrimSpace(u.MemberID)
+			name := strings.TrimSpace(u.Name)
+			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
+				c.nameCache.Store(mid, name)
+				c.recordChatMember(chatID, name, mid)
+			}
+		}
+		for _, b := range out.Data.Bots {
+			mid := strings.TrimSpace(b.MemberID)
+			aid := strings.TrimSpace(b.AppID)
+			name := strings.TrimSpace(b.Name)
+			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
+				c.nameCache.Store(mid, name)
+			}
+			if aid != "" && name != "" {
+				c.nameCache.Store(aid, name)
+			}
+			if aid != "" && aid == c.AppID && mid != "" {
+				c.rosterMu.Lock()
+				c.selfOpenID = mid
+				if m := c.chatRoster[chatID]; m != nil {
+					for k, v := range m {
+						if v == mid {
+							delete(m, k)
+						}
+					}
+				}
+				c.rosterMu.Unlock()
+				continue
+			}
+			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
+				c.recordChatMember(chatID, name, mid)
+			}
+		}
+		if !out.Data.HasMore || strings.TrimSpace(out.Data.PageToken) == "" {
+			break
+		}
+		pageToken = strings.TrimSpace(out.Data.PageToken)
+	}
+	return gotAny
+}
+
+// WarmChatMembers pulls member display names (both users and bots) for a group chat.
+// Prefers im/v1/chats/:chat_id/members/list (returns users + bots), falling back to /members.
 func (c *BotClient) WarmChatMembers(ctx context.Context, chatID string) {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" || c.api == nil {
@@ -885,6 +1110,9 @@ func (c *BotClient) WarmChatMembers(ctx context.Context, chatID string) {
 		}
 	}
 	c.chatMembersAt.Store(chatID, time.Now())
+	if c.warmChatMembersList(ctx, chatID) {
+		return
+	}
 	pageToken := ""
 	for page := 0; page < 5; page++ {
 		b := larkim.NewGetChatMembersReqBuilder().
@@ -906,6 +1134,7 @@ func (c *BotClient) WarmChatMembers(ctx context.Context, chatID string) {
 			name := strings.TrimSpace(strPtr(it.Name))
 			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
 				c.nameCache.Store(mid, name)
+				c.recordChatMember(chatID, name, mid)
 			}
 		}
 		if resp.Data.HasMore == nil || !*resp.Data.HasMore || strPtr(resp.Data.PageToken) == "" {
@@ -920,14 +1149,14 @@ func (c *BotClient) ResolveUserNameInChat(ctx context.Context, chatID, openID st
 		return ""
 	}
 	if v, ok := c.nameCache.Load(openID); ok {
-		if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") {
+		if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") && !strings.HasPrefix(s, "cli_") {
 			return s
 		}
 	}
 	if chatID != "" {
 		c.WarmChatMembers(ctx, chatID)
 		if v, ok := c.nameCache.Load(openID); ok {
-			if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") {
+			if s, ok := v.(string); ok && s != "" && !strings.HasPrefix(s, "ou_") && !strings.HasPrefix(s, "cli_") {
 				return s
 			}
 		}

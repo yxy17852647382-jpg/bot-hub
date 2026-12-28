@@ -1523,6 +1523,11 @@ func (r *Router) replyHelper(ctx context.Context, client im.Client, msg feishu.I
 	if client == nil || strings.TrimSpace(text) == "" {
 		return "", nil
 	}
+	if msg.ChatType != "p2p" && msg.ChatID != "" {
+		if resolver, ok := client.(im.GroupMentionResolver); ok {
+			text = resolver.ResolveGroupMentions(ctx, msg.ChatID, text)
+		}
+	}
 	if msg.MessageID != "" {
 		mid, err := client.ReplyText(ctx, msg.MessageID, text, inThread)
 		if err == nil {
@@ -1541,7 +1546,7 @@ func (r *Router) replyHelper(ctx context.Context, client im.Client, msg feishu.I
 
 func isRawPlatformID(s string) bool {
 	s = strings.TrimSpace(s)
-	return strings.HasPrefix(s, "ou_") || strings.HasPrefix(s, "oc_") || strings.HasPrefix(s, "on_")
+	return strings.HasPrefix(s, "ou_") || strings.HasPrefix(s, "oc_") || strings.HasPrefix(s, "on_") || strings.HasPrefix(s, "cli_")
 }
 
 func isRuleIgnoreReason(reason string) bool {

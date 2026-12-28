@@ -89,6 +89,11 @@ type RecallAware interface {
 	SetRecallHandler(onRecall func(botID, chatID, messageID string))
 }
 
+// GroupMentionResolver 将群聊回复正文中的纯文本 @名称 转为平台原生真 @ 格式。
+type GroupMentionResolver interface {
+	ResolveGroupMentions(ctx context.Context, chatID, text string) string
+}
+
 // Client is the unified IM transport implemented by both Feishu and DingTalk bot clients.
 type Client interface {
 	Platform() string

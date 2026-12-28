@@ -75,6 +75,10 @@ type BotClient struct {
 	dedupMu   sync.Mutex
 	dedupSeen map[string]time.Time
 
+	rosterMu   sync.RWMutex
+	chatRoster map[string]map[string]string // chatID -> (nick -> staffID)
+	nickToID   map[string]string            // global fallback (nick -> staffID)
+
 	onMessage    func(context.Context, im.IncomingMessage)
 	onCardAction func(context.Context, im.CardAction) (string, map[string]any)
 }
@@ -92,6 +96,8 @@ func NewBotClient(botID, clientID, clientSecret, robotCode, cardTemplateID strin
 		CardTemplateID: strings.TrimSpace(cardTemplateID),
 		httpClient:     &http.Client{Timeout: 25 * time.Second},
 		dedupSeen:      make(map[string]time.Time),
+		chatRoster:     make(map[string]map[string]string),
+		nickToID:       make(map[string]string),
 	}
 }
 
@@ -541,6 +547,7 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 	}
 	if senderID != "" && p.SenderNick != "" {
 		c.userNames.Store(senderID, p.SenderNick)
+		c.recordChatMember(p.ConversationID, p.SenderNick, senderID)
 	}
 
 	// Cache sessionWebhook for immediate replies and image sending.
@@ -719,6 +726,104 @@ func buildMarkdownTitle(text string) string {
 	return line
 }
 
+func (c *BotClient) recordChatMember(chatID, nick, staffID string) {
+	nick = strings.TrimSpace(nick)
+	staffID = strings.TrimSpace(staffID)
+	if nick == "" || staffID == "" {
+		return
+	}
+	c.rosterMu.Lock()
+	defer c.rosterMu.Unlock()
+	if c.nickToID == nil {
+		c.nickToID = make(map[string]string)
+	}
+	c.nickToID[nick] = staffID
+	chatID = strings.TrimSpace(chatID)
+	if chatID != "" {
+		if c.chatRoster == nil {
+			c.chatRoster = make(map[string]map[string]string)
+		}
+		if c.chatRoster[chatID] == nil {
+			c.chatRoster[chatID] = make(map[string]string)
+		}
+		c.chatRoster[chatID][nick] = staffID
+	}
+}
+
+func (c *BotClient) resolveGroupMentions(chatID, text string) (string, []string) {
+	if !strings.Contains(text, "@") {
+		return text, nil
+	}
+	c.rosterMu.RLock()
+	roster := make(map[string]string, len(c.nickToID))
+	for k, v := range c.nickToID {
+		roster[k] = v
+	}
+	if m := c.chatRoster[strings.TrimSpace(chatID)]; m != nil {
+		for k, v := range m {
+			roster[k] = v
+		}
+	}
+	c.rosterMu.RUnlock()
+	if len(roster) == 0 {
+		return text, nil
+	}
+	return im.RewriteMentions(text, roster, func(_ string, id string) string {
+		return "@" + id
+	})
+}
+
+func buildSessionWebhookBody(text string, isGroup bool, fallbackSenderID string, explicitAtIDs []string) map[string]any {
+	atIDs := make([]string, 0, len(explicitAtIDs)+1)
+	seen := make(map[string]bool)
+	for _, id := range explicitAtIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			atIDs = append(atIDs, id)
+		}
+	}
+	// If the reply didn't explicitly @mention anyone in a group, keep @mentioning the requester.
+	autoAtSender := false
+	if isGroup && len(atIDs) == 0 && strings.TrimSpace(fallbackSenderID) != "" {
+		atIDs = append(atIDs, strings.TrimSpace(fallbackSenderID))
+		autoAtSender = true
+	}
+
+	// DingTalk only highlights @userId in blue inside msgtype="text"; markdown triggers
+	// notification via atUserIds but renders plain black text. So when explicit @mentions
+	// are present without rich markdown formatting, prefer "text" for native blue @ highlight.
+	hasMarkdown := mdHintRe.MatchString(text)
+	useMarkdown := hasMarkdown || (strings.Contains(text, "\n") && len(explicitAtIDs) == 0)
+
+	var body map[string]any
+	if useMarkdown {
+		mdText := text
+		if autoAtSender {
+			mdText = fmt.Sprintf("@%s\n\n%s", fallbackSenderID, text)
+		}
+		body = map[string]any{
+			"msgtype": "markdown",
+			"markdown": map[string]any{
+				"title": buildMarkdownTitle(text),
+				"text":  mdText,
+			},
+		}
+	} else {
+		body = map[string]any{
+			"msgtype": "text",
+			"text":    map[string]any{"content": text},
+		}
+	}
+	if isGroup && len(atIDs) > 0 {
+		body["at"] = map[string]any{
+			"atUserIds": atIDs,
+			"isAtAll":   false,
+		}
+	}
+	return body
+}
+
 func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, _ bool) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", nil
@@ -726,31 +831,12 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, _ boo
 	if raw, ok := c.msgHooks.Load(messageID); ok {
 		hk := raw.(cachedWebhook)
 		if hk.URL != "" && time.Now().Before(hk.ExpiresAt) {
-			var body map[string]any
-			if mdHintRe.MatchString(text) || strings.Contains(text, "\n") {
-				mdText := text
-				if hk.ChatType == "group" && hk.SenderID != "" {
-					mdText = fmt.Sprintf("@%s\n\n%s", hk.SenderID, text)
-				}
-				body = map[string]any{
-					"msgtype": "markdown",
-					"markdown": map[string]any{
-						"title": buildMarkdownTitle(text),
-						"text":  mdText,
-					},
-				}
-			} else {
-				body = map[string]any{
-					"msgtype": "text",
-					"text":    map[string]any{"content": text},
-				}
+			sendText := text
+			var explicitAtIDs []string
+			if hk.ChatType == "group" {
+				sendText, explicitAtIDs = c.resolveGroupMentions(hk.ChatID, text)
 			}
-			if hk.ChatType == "group" && hk.SenderID != "" {
-				body["at"] = map[string]any{
-					"atUserIds": []string{hk.SenderID},
-					"isAtAll":   false,
-				}
-			}
+			body := buildSessionWebhookBody(sendText, hk.ChatType == "group", hk.SenderID, explicitAtIDs)
 			if err := c.postSessionWebhook(ctx, hk.URL, body); err == nil {
 				return "dt_reply_" + fmt.Sprintf("%d", time.Now().UnixNano()), nil
 			}
@@ -769,6 +855,21 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, _ boo
 func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text string) (string, error) {
 	if strings.TrimSpace(receiveID) == "" || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("dingtalk target and text required")
+	}
+	// DingTalk's /v1.0/robot/groupMessages/send OpenAPI has no `at.atUserIds` field;
+	// when sending a group message with explicit @mentions, prefer the cached sessionWebhook.
+	if receiveIDType == "chat_id" {
+		if rewritten, atIDs := c.resolveGroupMentions(receiveID, text); len(atIDs) > 0 {
+			if raw, ok := c.chatHooks.Load(receiveID); ok {
+				hk := raw.(cachedWebhook)
+				if hk.URL != "" && time.Now().Before(hk.ExpiresAt) {
+					body := buildSessionWebhookBody(rewritten, true, "", atIDs)
+					if err := c.postSessionWebhook(ctx, hk.URL, body); err == nil {
+						return "dt_wh_" + fmt.Sprintf("%d", time.Now().UnixNano()), nil
+					}
+				}
+			}
+		}
 	}
 	tok, err := c.getAccessToken(ctx)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agent-bridge/bot-hub/internal/im"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
@@ -724,4 +725,95 @@ func (s *UserOAuthStore) SendMessageAsUser(ctx context.Context, token, brand, ch
 		}
 	}
 	return "", nil
+}
+
+// ReplyMessageAsUser replies directly to a specific message as the authorized personal user.
+func (s *UserOAuthStore) ReplyMessageAsUser(ctx context.Context, token, brand, messageID, text string) (string, error) {
+	mid := strings.TrimSpace(messageID)
+	if mid == "" {
+		return "", fmt.Errorf("缺少目标消息 ID")
+	}
+	_, openBase := oauthDomains(brand)
+	u := openBase + "/open-apis/im/v1/messages/" + url.PathEscape(mid) + "/reply"
+	if ShouldRenderMarkdown(text) {
+		if postJSON, ok := BuildMarkdownPostJSON(text); ok {
+			if res, err := s.doUserJSON(ctx, http.MethodPost, u, token, map[string]any{
+				"msg_type": "post",
+				"content":  postJSON,
+			}); err == nil {
+				if data, ok := res["data"].(map[string]any); ok {
+					if rmid, ok := data["message_id"].(string); ok {
+						return rmid, nil
+					}
+				}
+				return "", nil
+			}
+		}
+	}
+	contentJSON, _ := json.Marshal(map[string]string{"text": text})
+	res, err := s.doUserJSON(ctx, http.MethodPost, u, token, map[string]any{
+		"msg_type": "text",
+		"content":  string(contentJSON),
+	})
+	if err != nil {
+		return "", err
+	}
+	if data, ok := res["data"].(map[string]any); ok {
+		if rmid, ok := data["message_id"].(string); ok {
+			return rmid, nil
+		}
+	}
+	return "", nil
+}
+
+// ResolveGroupMentionsAsUser converts plain-text @Name mentions in a personal group reply
+// into real Feishu <at user_id="ou_...">Name</at> tags using the group's users[] and bots[].
+func (s *UserOAuthStore) ResolveGroupMentionsAsUser(ctx context.Context, token, brand, chatID, selfOpenID, text string) string {
+	cid := strings.TrimSpace(chatID)
+	if cid == "" || strings.HasPrefix(cid, "open:") || strings.HasPrefix(cid, "dt:") || !strings.Contains(text, "@") {
+		return text
+	}
+	_, openBase := oauthDomains(brand)
+	roster := make(map[string]string)
+	pageToken := ""
+	for page := 0; page < 3; page++ {
+		u := openBase + "/open-apis/im/v1/chats/" + url.PathEscape(cid) + "/members/list?member_id_type=open_id&page_size=100"
+		if pageToken != "" {
+			u += "&page_token=" + url.QueryEscape(pageToken)
+		}
+		res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
+		if err != nil {
+			break
+		}
+		data, _ := res["data"].(map[string]any)
+		for _, bucket := range []string{"users", "bots"} {
+			items, _ := data[bucket].([]any)
+			for _, it := range items {
+				m, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				id, _ := m["member_id"].(string)
+				name, _ := m["name"].(string)
+				id = strings.TrimSpace(id)
+				name = strings.TrimSpace(name)
+				if id != "" && name != "" && id != selfOpenID && !strings.HasPrefix(name, "ou_") {
+					roster[name] = id
+				}
+			}
+		}
+		hasMore, _ := data["has_more"].(bool)
+		nextToken, _ := data["page_token"].(string)
+		if !hasMore || strings.TrimSpace(nextToken) == "" {
+			break
+		}
+		pageToken = strings.TrimSpace(nextToken)
+	}
+	if len(roster) == 0 {
+		return text
+	}
+	rewritten, _ := im.RewriteMentions(text, roster, func(name, id string) string {
+		return fmt.Sprintf(`<at user_id="%s">%s</at>`, id, name)
+	})
+	return rewritten
 }
