@@ -245,15 +245,19 @@ func (r *Router) executeWorkTurn(
 	if sessID == "" {
 		sessID = item.SessionID
 	}
-	updatedItem, _ := r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{
+	patch := store.WorkItemPatch{
 		Status:        &status,
-		Access:        &access,
 		Summary:       &sum,
 		SessionID:     &sessID,
 		Engine:        &eng,
 		SentMessageID: &sentMID,
 		RawContext:    rc,
-	})
+	}
+	// 非本人仅触发只读跟进时，保留原写入事项的存储权限，避免主人后续在同话题回复时被静默降级为只读
+	if item.Access != "write" || isOwner || !bot.EnableWrite {
+		patch.Access = &access
+	}
+	updatedItem, _ := r.store.UpdateWorkItem(item.WorkID, patch)
 	backend := "local"
 	if updatedItem != nil && updatedItem.Backend != "" {
 		backend = updatedItem.Backend

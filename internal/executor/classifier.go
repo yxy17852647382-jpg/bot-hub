@@ -20,12 +20,22 @@ type RouteDecision struct {
 }
 
 var (
-	todoCmdRe      = regexp.MustCompile(`(?i)(记个?待办|加个?待办|记录一下|记一下|待办[:：\s]|/todo\b)`)
+	todoCmdRe      = regexp.MustCompile(`(?i)(^/todo\b|记个?待办|加个?待办|建个?待办|新增待办|创建待办|加入待办|放进待办|^待办[:：\s])`)
 	stopCmdRe      = regexp.MustCompile(`(?i)^(/stop|停止|停一下|取消任务|别查了|不用查了)$`)
 	readOnlyDenyRe = regexp.MustCompile(`(?i)(不要改|别改|先别改|先不改|不要修改|别修改|不用改|只读|只查|只看|仅分析|仅评审|先评审|先看方案|不要提交|别提交|不要动代码|不改代码)`)
-	writeHintsRe   = regexp.MustCompile(`(?i)(帮我改|开始改|去改|直接改|改吧|先改|动手改|修改代码|修复|重构|写代码|新增功能|提交|建个表|改一下|实现一下|加上|删掉|更新配置|提个\s*PR|提个\s*MR|fix\s+bug|implement|refactor)`)
+	writeHintsRe   = regexp.MustCompile(`(?i)(帮我改|开始改|去改|直接改|改吧|先改|动手改|修改代码|修复|重构|写代码|新增功能|提交|建个表|改一下|实现一下|加上|删掉|更新配置|提个\s*PR|提个\s*MR|fix\s+bug|implement|refactor|(?:取消|停用|停掉|禁用|关闭|关掉|删除)(?:这个|该|掉|一下)?(?:定时)?(?:任务|提醒|监控)|把.{0,12}(?:任务|提醒|监控).{0,6}(?:取消|停用|停掉|禁用|关闭|关掉|删掉|删除)|(?:开启|创建|新建|设置|加个|建个|修改|更新)(?:一个|个)?(?:定时任务|定时提醒|充值提醒|监控提醒))`)
 	readHintsRe    = regexp.MustCompile(`(?i)(查一下|排查|看看代码|日志|报错|异常|怎么实现|逻辑|链路|架构|接口|数据库|SQL|为什么|原因|分析一下|review|评审|代码里)`)
 )
+
+// GroupAllowsCasual reports whether casual chat is allowed for a conversation.
+// P2P chats allow casual when the bot's global EnableCasual is enabled;
+// group chats only allow casual when the group role explicitly enables it ("casual_*").
+func GroupAllowsCasual(isP2P bool, groupRole string) bool {
+	if isP2P {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(groupRole), "casual")
+}
 
 // IsStopCommand reports whether text is an explicit stop instruction.
 func IsStopCommand(text string) bool {
@@ -60,6 +70,7 @@ func NewClassifier(cfg *config.Config, exec *DirectExecutor) *Classifier {
 // ClassifyInput carries the message context needed by the intent router.
 type ClassifyInput struct {
 	ChatID        string
+	ChatName      string
 	Text          string
 	SenderName    string
 	RecentContext string
@@ -124,38 +135,48 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 		}
 	}
 
+	allowRead := bot.EnableRead
+	allowWrite := bot.EnableWrite
+	allowCasual := bot.EnableCasual && GroupAllowsCasual(in.IsP2P, in.GroupRole)
+	if !allowRead && !allowWrite && !allowCasual {
+		if !in.IsP2P && !GroupAllowsCasual(in.IsP2P, in.GroupRole) && bot.EnableCasual {
+			return RouteDecision{Route: "ignored", Reason: "group_casual_disabled"}
+		}
+		return RouteDecision{Route: "ignored", Reason: "unmatched"}
+	}
+
 	// Explicit read-only / do-not-modify constraint takes precedence over write keywords
-	if readOnlyDenyRe.MatchString(clean) && bot.EnableRead {
+	if readOnlyDenyRe.MatchString(clean) && allowRead {
 		return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "read_keyword"}
 	}
 
 	// Fast deterministic work intent detection (when both read & write keywords match, defer to LLM)
 	hasWrite := writeHintsRe.MatchString(clean)
 	hasRead := readHintsRe.MatchString(clean)
-	if hasWrite && !hasRead && bot.EnableWrite {
+	if hasWrite && !hasRead && allowWrite {
 		return RouteDecision{Route: "write", Title: trimTitle(clean), Reason: "write_keyword"}
 	}
-	if hasRead && !hasWrite && bot.EnableRead {
+	if hasRead && !hasWrite && allowRead {
 		return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "read_keyword"}
 	}
 
-	// Mentioned message in casual-only group roles
-	if !in.IsP2P && strings.HasPrefix(in.GroupRole, "casual") && bot.EnableCasual {
-		return RouteDecision{Route: "casual", Title: trimTitle(clean), Reason: "casual_group"}
+	// If casual is the sole enabled capability for this conversation, skip LLM classification
+	if allowCasual && !allowRead && !allowWrite {
+		return RouteDecision{Route: "casual", Title: trimTitle(clean), Reason: "single_capability_casual"}
 	}
 
 	// Lightweight LLM classification for ambiguous direct/mentioned prompts
 	if in.IsP2P || in.IsMentioned {
-		if dec, ok := c.classifyWithLLM(ctx, bot, in); ok {
+		if dec, ok := c.classifyWithLLM(ctx, bot, in, allowRead, allowWrite, allowCasual); ok {
 			return dec
 		}
 		if ctx.Err() != nil {
 			return RouteDecision{Route: "ignored", Reason: "cancelled"}
 		}
-		if bot.EnableRead {
+		if allowRead {
 			return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "fallback_read"}
 		}
-		if bot.EnableCasual {
+		if allowCasual {
 			return RouteDecision{Route: "casual", Title: trimTitle(clean), Reason: "fallback_casual"}
 		}
 	}
@@ -259,15 +280,19 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 	if bot.EnableWrite {
 		allowedRoutes = append([]string{"write"}, allowedRoutes...)
 	}
-	prompt := fmt.Sprintf(`你是群聊研发/工作助手「%s」的分流判断器。当前群开启了「监听所有（免 @）」且**已关闭闲聊**，本条消息没有 @ 你。
+	chatLabel := strings.TrimSpace(in.ChatName)
+	if chatLabel == "" {
+		chatLabel = in.ChatID
+	}
+	prompt := fmt.Sprintf(`你是群聊研发/工作助手「%s」的分流判断器。当前群「%s」开启了「监听所有（免 @）」且**已关闭闲聊**，本条消息没有 @ 你。
 请结合群聊近期上下文，判断是否需要你执行工作任务，仅输出一行严格 JSON（不要 markdown 代码块）：
 {"route":"%s","title":"不超过20字的简短标题","reason":"一句话说明为什么处理或保持静默"}
 
 判断规则：
-- read（仅当开启读取能力时可选）：消息明确在提问、排查问题、查代码/日志/数据/状态、分析需求或请助手帮忙查询（只读）。
-- write（仅当开启写入能力时可选）：消息明确要求改代码、修 bug、新建文件、改配置或执行写入动作。
+- read（仅当开启读取能力时可选）：消息明确在提问、排查问题、查代码/日志/配置、查询业务数据（如查手机号/用户/账号/订单/店铺/项目/线上状态）、分析需求或请助手帮忙查询（只读）。
+- write（仅当开启写入能力时可选）：消息明确要求改代码、修 bug、新建文件、改配置、记录长期业务规则、创建/修改/取消定时提醒或巡检任务等写入动作。
 - ignored（保持静默）：
-  1. 日常闲聊、打招呼、吐槽、斗图或纯结束语（本群已关闭闲聊，严禁闲聊回复）；
+  1. 日常闲聊、打招呼、吐槽、玩笑、斗图/表情包互动或纯结束语（本群已关闭闲聊，严禁闲聊回复）；
   2. 群成员明确 @ 了其他人，或两人正在一对一私下讨论、并非在向助手提需求；
   3. 同伴机器人已经回复或系统通知播报，无需重复介入。
 
@@ -276,7 +301,7 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 
 【当前消息】
 发送人：%s（%s）
-内容：%s`, bot.Name, strings.Join(allowedRoutes, "|"), ctxBlock, in.SenderName, roleHint, strings.TrimSpace(in.Text))
+内容：%s`, bot.Name, chatLabel, strings.Join(allowedRoutes, "|"), ctxBlock, in.SenderName, roleHint, strings.TrimSpace(in.Text))
 
 	res := c.exec.Run(ctx, RunRequest{
 		BotID:         bot.BotID,
@@ -328,21 +353,57 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 	return RouteDecision{}, false
 }
 
-func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, in ClassifyInput) (RouteDecision, bool) {
+func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, in ClassifyInput, allowRead, allowWrite, allowCasual bool) (RouteDecision, bool) {
+	allowedRoutes := make([]string, 0, 4)
+	var ruleLines []string
+	if allowRead {
+		allowedRoutes = append(allowedRoutes, "read")
+		ruleLines = append(ruleLines, "- read：查代码、查日志、解释业务逻辑、技术咨询、排查问题、评审方案，以及查询线上/平台业务数据（如查手机号、用户、账号、订单、店铺、项目、余额、监控、任务状态等；在工作/查询群中诸如「159xxxx8086，这个是谁」「查下这个单」等简短查询也属于 read）。")
+	}
+	if allowWrite {
+		allowedRoutes = append(allowedRoutes, "write")
+		ruleLines = append(ruleLines, "- write：明确要求改代码、修 bug、新建/修改文件、改配置、发版，以及保存业务备注/记忆、创建/修改/取消/停用定时提醒或巡检任务等会改变状态的写操作。")
+	}
+	if allowCasual {
+		allowedRoutes = append(allowedRoutes, "casual")
+		ruleLines = append(ruleLines, "- casual：打招呼、闲聊、开玩笑、斗图/表情包互动、简单常识问答、无需查代码或业务数据的轻松对话。")
+		ruleLines = append(ruleLines, "- ignored：无需回复的噪音、纯结束语或已无需再接话的寒暄。")
+	} else {
+		ruleLines = append(ruleLines, "- ignored：本会话**已关闭闲聊**。任何日常寒暄、玩笑、吐槽、发图/表情包互动、角色调侃，或与研发/业务查询/工作执行无关的对话，即使 @ 了机器人也必须输出 ignored 保持静默，严禁按闲聊处理或勉强转入 read/write。")
+	}
+	allowedRoutes = append(allowedRoutes, "ignored")
+
+	sceneDesc := "私聊"
+	if !in.IsP2P {
+		chatLabel := strings.TrimSpace(in.ChatName)
+		if chatLabel == "" {
+			chatLabel = in.ChatID
+		}
+		if allowCasual {
+			sceneDesc = fmt.Sprintf("群聊「%s」（支持闲聊）", chatLabel)
+		} else {
+			sceneDesc = fmt.Sprintf("群聊「%s」（工作群，已关闭闲聊）", chatLabel)
+		}
+	}
+	roleHint := "群友"
+	if in.IsOwner {
+		roleHint = "主人"
+	}
 	ctxPart := ""
 	if rc := trimRecentContextForRouter(in.RecentContext, 900); rc != "" {
-		ctxPart = "\n\n近期上下文：\n" + rc
+		ctxPart = "\n\n【近期上下文】\n" + rc
 	}
-	prompt := fmt.Sprintf(`你是消息路由分类器。请判断下面这条消息的意图，仅输出一行严格 JSON（不要 markdown 代码块）：
-{"route":"read|write|casual|ignored","title":"不超过20字的简短标题","reason":"一句话原因"}
+	prompt := fmt.Sprintf(`你是助手「%s」的消息路由分类器。请结合会话场景与上下文判断下面这条消息的真实意图，仅输出一行严格 JSON（不要 markdown 代码块）：
+{"route":"%s","title":"不超过20字的简短标题","reason":"一句话原因"}
 
 规则：
-- read：查代码、查日志、解释业务逻辑、技术咨询、排查问题、评审方案（只读）。
-- write：明确要求改代码、修 bug、新建文件、改配置、发版等写操作。
-- casual：打招呼、闲聊、简单常识问答、无需查本地代码的轻松对话。
-- ignored：无需回复的噪音或已结束寒暄。%s
+%s
 
-消息内容：%s`, ctxPart, strings.TrimSpace(in.Text))
+【当前场景】%s
+【发送人】%s（%s）%s
+
+【消息内容】
+%s`, bot.Name, strings.Join(allowedRoutes, "|"), strings.Join(ruleLines, "\n"), sceneDesc, in.SenderName, roleHint, ctxPart, strings.TrimSpace(in.Text))
 
 	res := c.exec.Run(ctx, RunRequest{
 		BotID:         bot.BotID,
@@ -366,12 +427,35 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 	route, _ := obj["route"].(string)
 	title, _ := obj["title"].(string)
 	reason, _ := obj["reason"].(string)
+	if title == "" {
+		title = trimTitle(in.Text)
+	}
+	reason = strings.TrimSpace(reason)
 	switch route {
-	case "read", "write", "casual", "ignored":
-		if title == "" {
-			title = trimTitle(in.Text)
+	case "read":
+		if allowRead {
+			return RouteDecision{Route: "read", Title: title, Reason: reason}, true
 		}
-		return RouteDecision{Route: route, Title: title, Reason: strings.TrimSpace(reason)}, true
+	case "write":
+		if allowWrite {
+			return RouteDecision{Route: "write", Title: title, Reason: reason}, true
+		}
+		if allowRead {
+			return RouteDecision{Route: "read", Title: title, Reason: reason}, true
+		}
+	case "casual":
+		if allowCasual {
+			return RouteDecision{Route: "casual", Title: title, Reason: reason}, true
+		}
+		if reason == "" {
+			reason = "本群未开启闲聊能力"
+		}
+		return RouteDecision{Route: "ignored", Title: title, Reason: reason}, true
+	case "ignored":
+		if reason == "" && !allowCasual {
+			reason = "本群未开启闲聊能力"
+		}
+		return RouteDecision{Route: "ignored", Title: title, Reason: reason}, true
 	}
 	return RouteDecision{}, false
 }
