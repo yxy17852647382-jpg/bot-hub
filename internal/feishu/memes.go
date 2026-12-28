@@ -43,7 +43,9 @@ type onlineMemeHit struct {
 	Source string
 }
 
-// PickMeme selects a matching or random local meme image from memeDir.
+// PickMeme selects a matching local meme image from memeDir when query is non-empty,
+// or a random local meme when query is empty. Returning nil on unmatched non-empty queries
+// lets PickMemeSmart fall back to online keyword search instead of sending an unrelated image.
 func PickMeme(memeDir, query string) *MemeEntry {
 	entries, err := os.ReadDir(memeDir)
 	if err != nil || len(entries) == 0 {
@@ -72,7 +74,7 @@ func PickMeme(memeDir, query string) *MemeEntry {
 		}
 	}
 	pool := matched
-	if len(pool) == 0 {
+	if q == "" {
 		pool = all
 	}
 	if len(pool) == 0 {

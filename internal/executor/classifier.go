@@ -22,9 +22,9 @@ type RouteDecision struct {
 }
 
 var (
-	todoCmdRe      = regexp.MustCompile(`(?i)(^/todo\b|记个?待办|加个?待办|建个?待办|新增待办|创建待办|加入待办|放进待办|^待办[:：\s])`)
-	stopCmdRe      = regexp.MustCompile(`(?i)^(/stop|停止|停一下|取消任务|别查了|不用查了)$`)
-	readOnlyDenyRe = regexp.MustCompile(`(?i)(不要改|别改|先别改|先不改|不要修改|别修改|不用改|只读|只查|只看|仅分析|仅评审|先评审|先看方案|不要提交|别提交|不要动代码|不改代码)`)
+	slashTodoRe   = regexp.MustCompile(`(?i)^/todo(?:\s+(.*))?$`)
+	slashStopRe   = regexp.MustCompile(`(?i)^/stop[。！!.\s]*$`)
+	naturalStopRe = regexp.MustCompile(`(?i)^(停止|停一下|先停下|取消任务|别查了|不用查了|别跑了)[。！!.\s]*$`)
 )
 
 // GroupAllowsCasual reports whether casual chat is allowed for a conversation.
@@ -37,19 +37,29 @@ func GroupAllowsCasual(isP2P bool, groupRole string) bool {
 	return strings.HasPrefix(strings.TrimSpace(groupRole), "casual")
 }
 
-// IsStopCommand reports whether text is an explicit stop instruction.
-func IsStopCommand(text string) bool {
-	return stopCmdRe.MatchString(strings.TrimSpace(text))
+// IsSlashStopCommand reports whether text is an explicit /stop slash command.
+func IsSlashStopCommand(text string) bool {
+	return slashStopRe.MatchString(strings.TrimSpace(text))
 }
 
-// IsTodoCommand reports whether text is an explicit todo creation instruction.
-func IsTodoCommand(text string) bool {
-	return todoCmdRe.MatchString(strings.TrimSpace(text))
+// IsNaturalStopInterrupt reports whether text is a standalone short stop utterance,
+// used only to break out of an in-flight turn before acquiring the session mutex.
+func IsNaturalStopInterrupt(text string) bool {
+	return naturalStopRe.MatchString(strings.TrimSpace(text))
 }
 
-// IsReadOnlyDeny reports whether text explicitly forbids modifying code/files/config.
-func IsReadOnlyDeny(text string) bool {
-	return readOnlyDenyRe.MatchString(strings.TrimSpace(text))
+// ParseSlashTodoCommand parses an explicit "/todo [title]" slash command.
+// Natural-language todo requests are routed by the LLM classifier instead of regex.
+func ParseSlashTodoCommand(text string) (string, bool) {
+	m := slashTodoRe.FindStringSubmatch(strings.TrimSpace(text))
+	if len(m) == 0 {
+		return "", false
+	}
+	title := strings.TrimSpace(m[1])
+	if title == "" {
+		title = "待办事项"
+	}
+	return title, true
 }
 
 type Classifier struct {
@@ -89,24 +99,18 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 	if clean == "" {
 		return RouteDecision{Route: "ignored", Reason: "empty"}
 	}
-	if stopCmdRe.MatchString(clean) {
-		return RouteDecision{Route: "command", Reason: "explicit_stop"}
-	}
-	if todoCmdRe.MatchString(clean) {
-		prio := "normal"
-		if strings.Contains(clean, "高优") || strings.Contains(clean, "紧急") || strings.Contains(clean, "P0") {
-			prio = "high"
-		}
-		title := strings.TrimSpace(todoCmdRe.ReplaceAllString(clean, ""))
-		if title == "" {
-			title = clean
-		}
-		return RouteDecision{Route: "todo", Title: trimTitle(title), Priority: prio, Reason: "todo_command"}
-	}
-
 	// Blocked groups ignore all messages regardless of @mention
 	if !in.IsP2P && in.GroupRole == "ignore" {
 		return RouteDecision{Route: "ignored", Reason: "group_ignored"}
+	}
+
+	if in.IsP2P || in.IsMentioned {
+		if IsSlashStopCommand(clean) {
+			return RouteDecision{Route: "command", Reason: "explicit_stop"}
+		}
+		if title, ok := ParseSlashTodoCommand(clean); ok {
+			return RouteDecision{Route: "todo", Title: trimTitle(title), Priority: "normal", Reason: "todo_command"}
+		}
 	}
 
 	// Group role filtering for non-mentioned messages (skip when continuing an active work thread)
@@ -143,17 +147,6 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 		return RouteDecision{Route: "ignored", Reason: "unmatched"}
 	}
 
-	// Single-capability fast paths (avoid unnecessary router calls when there is only one valid lane)
-	if allowCasual && !allowRead && !allowWrite {
-		return RouteDecision{Route: "casual", Title: trimTitle(clean), Reason: "single_capability_casual"}
-	}
-	if in.IsP2P && allowRead && !allowWrite && !allowCasual {
-		return RouteDecision{Route: "read", Title: trimTitle(clean), Reason: "single_capability_read"}
-	}
-	if in.IsP2P && allowWrite && !allowRead && !allowCasual {
-		return RouteDecision{Route: "write", Title: trimTitle(clean), Reason: "single_capability_write"}
-	}
-
 	// Lightweight LLM classification with conversation & active-work context
 	if in.IsP2P || in.IsMentioned || in.HasActiveWork {
 		if dec, ok := c.classifyWithLLM(ctx, bot, in, allowRead, allowWrite, allowCasual); ok {
@@ -164,7 +157,7 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 		}
 		// Fallback when router LLM times out or fails
 		if in.HasActiveWork {
-			if in.ActiveWorkAccess == "write" && allowWrite && !IsReadOnlyDeny(clean) {
+			if in.ActiveWorkAccess == "write" && allowWrite {
 				return RouteDecision{Route: "write", Title: trimTitle(clean), Reason: "llm_fallback"}
 			}
 			if allowRead {
@@ -177,7 +170,7 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 		if allowCasual {
 			return RouteDecision{Route: "casual", Title: trimTitle(clean), Reason: "fallback_casual"}
 		}
-		if allowWrite && !IsReadOnlyDeny(clean) {
+		if allowWrite {
 			return RouteDecision{Route: "write", Title: trimTitle(clean), Reason: "llm_fallback"}
 		}
 	}
@@ -274,7 +267,7 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 	if ctxBlock == "" {
 		ctxBlock = "(无)"
 	}
-	allowedRoutes := []string{"ignored"}
+	allowedRoutes := []string{"todo", "ignored"}
 	if bot.EnableRead {
 		allowedRoutes = append([]string{"read"}, allowedRoutes...)
 	}
@@ -287,11 +280,12 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 	}
 	prompt := fmt.Sprintf(`你是群聊研发/工作助手「%s」的分流判断器。当前群「%s」开启了「监听所有（免 @）」且**已关闭闲聊**，本条消息没有 @ 你。
 请结合群聊近期上下文，判断是否需要你执行工作任务，仅输出一行严格 JSON（不要 markdown 代码块）：
-{"route":"%s","title":"不超过20字的简短标题","reason":"一句话说明为什么处理或保持静默"}
+{"route":"%s","title":"不超过20字的简短标题（todo时填提炼后的待办内容）","priority":"normal|high","reason":"一句话说明为什么处理或保持静默"}
 
 判断规则：
-- read（仅当开启读取能力时可选）：消息明确在提问、排查问题、查代码/日志/配置、查询业务数据（如查手机号/用户/账号/订单/店铺/项目/线上状态）、分析需求或请助手帮忙查询（只读）。
-- write（仅当开启写入能力时可选）：消息明确要求改代码、修 bug、新建文件、改配置、记录长期业务规则、创建/修改/取消定时提醒或巡检任务等写入动作。
+- read（仅当开启读取能力时可选）：消息明确在提问、排查问题、查代码/日志/配置、查询业务数据（如查手机号/用户/账号/订单/店铺/项目/线上状态）、评审方案或只读核查（如要求「先分析别改/先看方案」）。
+- write（仅当开启写入能力时可选）：消息明确要求改代码、修 bug、新建/修改文件、改配置、记录长期业务规则、创建/修改/取消定时提醒或巡检任务等落地改动（即使附带「别改其他模块」「改好不要 commit」「加个只读接口」等范围/提交约束，只要本轮要求动手修改仍选 write）。
+- todo：消息明确在向助手要求记一条待办事项（如「帮我记个待办：…」），title 填待办内容，紧急/高优事项 priority 填 "high"（默认 "normal"）；业务讨论中提到的“待办功能/新增待办接口”绝不属于 todo。
 - ignored（保持静默）：
   1. 日常闲聊、打招呼、吐槽、玩笑、斗图/表情包互动或纯结束语（本群已关闭闲聊，严禁闲聊回复）；
   2. 群成员明确 @ 了其他人，或两人正在一对一私下讨论、并非在向助手提需求；
@@ -325,9 +319,15 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 	}
 	route, _ := obj["route"].(string)
 	title, _ := obj["title"].(string)
+	prio, _ := obj["priority"].(string)
 	reason, _ := obj["reason"].(string)
 	if title == "" {
 		title = trimTitle(in.Text)
+	}
+	if strings.EqualFold(strings.TrimSpace(prio), "high") {
+		prio = "high"
+	} else {
+		prio = "normal"
 	}
 	if strings.TrimSpace(reason) == "" {
 		if route == "ignored" {
@@ -342,15 +342,14 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 			return RouteDecision{Route: "read", Title: title, Reason: strings.TrimSpace(reason)}, true
 		}
 	case "write":
-		if IsReadOnlyDeny(in.Text) && bot.EnableRead {
-			return RouteDecision{Route: "read", Title: title, Reason: "用户明确要求只读，已降级为读取排查"}, true
-		}
 		if bot.EnableWrite {
 			return RouteDecision{Route: "write", Title: title, Reason: strings.TrimSpace(reason)}, true
 		}
 		if bot.EnableRead {
 			return RouteDecision{Route: "read", Title: title, Reason: strings.TrimSpace(reason)}, true
 		}
+	case "todo":
+		return RouteDecision{Route: "todo", Title: trimTitle(title), Priority: prio, Reason: strings.TrimSpace(reason)}, true
 	case "ignored":
 		return RouteDecision{Route: "ignored", Title: title, Reason: strings.TrimSpace(reason)}, true
 	}
@@ -358,16 +357,18 @@ func (c *Classifier) classifyActiveWorkGroupWithLLM(ctx context.Context, bot con
 }
 
 func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, in ClassifyInput, allowRead, allowWrite, allowCasual bool) (RouteDecision, bool) {
-	allowedRoutes := make([]string, 0, 4)
+	allowedRoutes := make([]string, 0, 5)
 	var ruleLines []string
 	if allowRead {
 		allowedRoutes = append(allowedRoutes, "read")
-		ruleLines = append(ruleLines, "- read：查代码、查日志、解释业务逻辑、技术咨询、排查问题、评审方案、只读核对，以及查询线上/平台业务数据（如查手机号、用户、账号、订单、店铺、项目、余额、监控、任务状态等；包含「为什么/怎么实现/看下这个/查下原因/先分析别改」等不修改状态的诉求）。")
+		ruleLines = append(ruleLines, "- read：查代码、查日志、解释业务逻辑、技术咨询、排查问题、评审方案、只读核对，以及查询线上/平台业务数据（如查手机号、用户、账号、订单、店铺、项目、余额、监控、任务状态等；包含整句诉求仅要求「为什么/怎么实现/看下这个/查下原因/先分析别改/先看方案」等不修改状态的请求）。")
 	}
 	if allowWrite {
 		allowedRoutes = append(allowedRoutes, "write")
-		ruleLines = append(ruleLines, "- write：明确要求改动工作区或外部状态的操作，包括改代码、修 bug、新建/修改/删除文件、改配置、发版、保存长期业务备注/记忆、创建/修改/取消/停用定时提醒或巡检任务等。注意：仅仅询问「为什么提交报错」「改一下这里会怎样」等分析类问题属于 read，不属于 write。")
+		ruleLines = append(ruleLines, "- write：明确要求改动工作区或外部状态的操作，包括改代码、修 bug、新建/修改/删除文件、改配置、发版、保存长期业务备注/记忆、创建/修改/取消/停用定时提醒或巡检任务等。注意：即使消息里带有「别改其他模块」「改完不要提交(commit)」「加个只读查询接口」等范围或提交约束，只要本轮要求动手修改仍属于 write；仅询问「为什么报错」「改这里会怎样」或要求「先给方案先别改代码」才属于 read。")
 	}
+	allowedRoutes = append(allowedRoutes, "todo")
+	ruleLines = append(ruleLines, "- todo：用户明确要求助手把某件事记入待办清单（如「帮我记个待办：…」「把这件事加到待办里」），title 填提炼后的待办事项内容（去掉“帮我记个待办”等指令前缀），紧急/高优/P0 事项将 priority 设为 \"high\"（其余填 \"normal\"）。注意：研发或业务讨论中提到的产品功能（如“点击新增待办按钮报错”“开发一个创建待办接口”）属于 read 或 write，绝不属于 todo。")
 	if allowCasual {
 		allowedRoutes = append(allowedRoutes, "casual")
 		ruleLines = append(ruleLines, "- casual：打招呼、日常闲聊、夸奖吐槽、开玩笑、斗图/表情包互动、简单常识聊天，以及私聊中的礼貌收尾（如「好的」「收到」「谢谢」）等无需查代码/查工具/改状态的轻松对话。")
@@ -415,7 +416,7 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 		msgText = msgText + " " + attSum
 	}
 	prompt := fmt.Sprintf(`你是助手「%s」的消息路由分类器。请结合会话场景、近期上下文与活跃工作事项判断下面这条消息的真实意图，仅输出一行严格 JSON（不要 markdown 代码块）：
-{"route":"%s","title":"不超过20字的简短标题","reason":"一句话原因"}
+{"route":"%s","title":"不超过20字的简短标题（todo时填提炼后的待办内容）","priority":"normal|high","reason":"一句话原因"}
 
 规则：
 %s
@@ -447,9 +448,15 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 	}
 	route, _ := obj["route"].(string)
 	title, _ := obj["title"].(string)
+	prio, _ := obj["priority"].(string)
 	reason, _ := obj["reason"].(string)
 	if title == "" {
 		title = trimTitle(in.Text)
+	}
+	if strings.EqualFold(strings.TrimSpace(prio), "high") {
+		prio = "high"
+	} else {
+		prio = "normal"
 	}
 	reason = strings.TrimSpace(reason)
 	switch route {
@@ -458,15 +465,14 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 			return RouteDecision{Route: "read", Title: title, Reason: reason}, true
 		}
 	case "write":
-		if IsReadOnlyDeny(in.Text) && allowRead {
-			return RouteDecision{Route: "read", Title: title, Reason: "用户明确要求只读，已降级为读取排查"}, true
-		}
 		if allowWrite {
 			return RouteDecision{Route: "write", Title: title, Reason: reason}, true
 		}
 		if allowRead {
 			return RouteDecision{Route: "read", Title: title, Reason: reason}, true
 		}
+	case "todo":
+		return RouteDecision{Route: "todo", Title: trimTitle(title), Priority: prio, Reason: reason}, true
 	case "casual":
 		if allowCasual {
 			return RouteDecision{Route: "casual", Title: title, Reason: reason}, true
@@ -524,6 +530,7 @@ func (c *Classifier) GenerateCasualReply(ctx context.Context, bot config.BotConf
 
 表情包配图判断（严格按语境选择性发，不要每条都发）：
 - 默认不配图（meme_query 留空 ""），普通搭腔、平淡回应或简短确认一律不配图；
+- 若上一轮刚配过图，除非对方在斗图或明确要图，否则避免连续每轮都配图；对方明确表示别发图时一律留空 ""；
 - 只有在明显适合斗图烘托气氛时（如搞笑吐槽、哈哈大笑、吃瓜起哄、自嘲翻车、庆祝、或对方明确要表情包），才在 meme_query 填入一个 2～4 字精准中文表情包搜索词（如「吃瓜」「捂脸」「大笑」「震惊」「鼓掌」「摸鱼」「加油」），禁止填整句原话。`
 	}
 	if useJSON {
@@ -570,7 +577,7 @@ func (c *Classifier) GenerateCasualReply(ctx context.Context, bot config.BotConf
 			esc := rawEsc
 			escReason := strings.TrimSpace(stringField(obj, "reason"))
 			if canEscalate && (esc == "read" || esc == "write") {
-				if esc == "write" && (!canEscalateWrite || IsReadOnlyDeny(text)) {
+				if esc == "write" && !canEscalateWrite {
 					if canEscalateRead {
 						esc = "read"
 					} else {
@@ -595,10 +602,6 @@ func (c *Classifier) GenerateCasualReply(ctx context.Context, bot config.BotConf
 					Reply:     rep,
 					MemeQuery: mq,
 				}, nil
-			}
-			// Never leak raw JSON back to chat if the model returned a JSON envelope with empty reply
-			if rawEsc == "write" && IsReadOnlyDeny(text) && !canEscalateRead {
-				return CasualReplyResult{Reply: "当前未开启只读排查能力，如需修改请明确告知允许改动后再试。"}, nil
 			}
 			return CasualReplyResult{}, fmt.Errorf("闲聊模型返回空回复")
 		}
