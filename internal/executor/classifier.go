@@ -12,11 +12,12 @@ import (
 )
 
 type RouteDecision struct {
-	Route      string `json:"route"` // "read" | "write" | "casual" | "todo" | "command" | "ignored"
-	Title      string `json:"title"`
-	Reason     string `json:"reason"`
-	CasualText string `json:"casual_text"`
-	Priority   string `json:"priority"`
+	Route         string `json:"route"` // "read" | "write" | "casual" | "todo" | "command" | "ignored"
+	Title         string `json:"title"`
+	Reason        string `json:"reason"`
+	CasualText    string `json:"casual_text"`
+	Priority      string `json:"priority"`
+	CasualBlocked bool   `json:"casual_blocked,omitempty"` // true when classified as casual chat but blocked by group casual gate
 }
 
 var (
@@ -369,7 +370,11 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 		ruleLines = append(ruleLines, "- casual：打招呼、闲聊、开玩笑、斗图/表情包互动、简单常识问答、无需查代码或业务数据的轻松对话。")
 		ruleLines = append(ruleLines, "- ignored：无需回复的噪音、纯结束语或已无需再接话的寒暄。")
 	} else {
-		ruleLines = append(ruleLines, "- ignored：本会话**已关闭闲聊**。任何日常寒暄、玩笑、吐槽、发图/表情包互动、角色调侃，或与研发/业务查询/工作执行无关的对话，即使 @ 了机器人也必须输出 ignored 保持静默，严禁按闲聊处理或勉强转入 read/write。")
+		// 仍保留 casual 路由供模型精准区分“明确找机器人闲聊”与“纯结束语/并非对机器人说话”，
+		// 命中 casual 后由下游门禁拦截为 ignored + CasualBlocked，严禁转入 read/write。
+		allowedRoutes = append(allowedRoutes, "casual")
+		ruleLines = append(ruleLines, "- casual：对方明确在向机器人打招呼、闲聊、开玩笑、吐槽、发图/表情包互动、角色调侃等与工作无关的对话（本群已关闭闲聊，标记为 casual 后系统会统一拦截，严禁勉强归到 read/write）。")
+		ruleLines = append(ruleLines, "- ignored：纯结束语（如「好的」「收到」「谢谢」）、误触、或明显是在对别人说话而非找机器人的噪音。")
 	}
 	allowedRoutes = append(allowedRoutes, "ignored")
 
@@ -450,7 +455,7 @@ func (c *Classifier) classifyWithLLM(ctx context.Context, bot config.BotConfig, 
 		if reason == "" {
 			reason = "本群未开启闲聊能力"
 		}
-		return RouteDecision{Route: "ignored", Title: title, Reason: reason}, true
+		return RouteDecision{Route: "ignored", Title: title, Reason: reason, CasualBlocked: !in.IsP2P}, true
 	case "ignored":
 		if reason == "" && !allowCasual {
 			reason = "本群未开启闲聊能力"

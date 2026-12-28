@@ -63,6 +63,9 @@ type Router struct {
 	memeMu     sync.Mutex
 	lastMemeAt map[string]time.Time
 
+	casualHintMu     sync.Mutex
+	lastCasualHintAt map[string]time.Time
+
 	inFlightMsgs sync.Map // trigger_message_id -> struct{}
 
 	personalApprover PersonalDraftApprover
@@ -82,7 +85,11 @@ var (
 	memeNegativeRe = regexp.MustCompile(`(?i)(别发|不要发|少发|停发|收手|太糊|太大|太小|模糊)`)
 )
 
-const casualMemeCooldown = 60 * time.Second
+const (
+	casualMemeCooldown         = 60 * time.Second
+	casualDisabledHintCooldown = 30 * time.Minute
+	groupCasualDisabledHint    = "本群目前只处理工作与排查问题，有需求直接 @我"
+)
 
 func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls *executor.Classifier, orca *takeover.OrcaClient) *Router {
 	rCap := cfg.Policy.ReadConcurrency
@@ -94,24 +101,25 @@ func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls
 		wCap = 1
 	}
 	rt := &Router{
-		cfg:         cfg,
-		store:       st,
-		exec:        exec,
-		classifier:  cls,
-		orca:        orca,
-		baseCtx:     context.Background(),
-		clients:     make(map[string]im.Client),
-		readSem:     make(chan struct{}, rCap),
-		writeSem:    make(chan struct{}, wCap),
-		workLocks:   make(map[string]*sync.Mutex),
-		chatLocks:   make(map[string]*sync.Mutex),
-		runningWork: make(map[string]context.CancelFunc),
-		runningChat: make(map[string]map[string]context.CancelFunc),
-		chatReset:   make(map[string]time.Time),
-		recalled:    make(map[string]time.Time),
-		ctxBuf:      newGroupContextBuffer(defaultContextBucketCap),
-		a2aStreak:   make(map[string]peerBotStreak),
-		lastMemeAt:  make(map[string]time.Time),
+		cfg:              cfg,
+		store:            st,
+		exec:             exec,
+		classifier:       cls,
+		orca:             orca,
+		baseCtx:          context.Background(),
+		clients:          make(map[string]im.Client),
+		readSem:          make(chan struct{}, rCap),
+		writeSem:         make(chan struct{}, wCap),
+		workLocks:        make(map[string]*sync.Mutex),
+		chatLocks:        make(map[string]*sync.Mutex),
+		runningWork:      make(map[string]context.CancelFunc),
+		runningChat:      make(map[string]map[string]context.CancelFunc),
+		chatReset:        make(map[string]time.Time),
+		recalled:         make(map[string]time.Time),
+		ctxBuf:           newGroupContextBuffer(defaultContextBucketCap),
+		a2aStreak:        make(map[string]peerBotStreak),
+		lastMemeAt:       make(map[string]time.Time),
+		lastCasualHintAt: make(map[string]time.Time),
 	}
 	win := time.Duration(cfg.Policy.DebounceSeconds * float64(time.Second))
 	rt.debouncer = newMessageDebouncer(win, rt.isControlMessage, rt.processMessageBatch)
@@ -574,6 +582,41 @@ func (r *Router) recordMemeSent(botID, chatID string) {
 	r.memeMu.Unlock()
 }
 
+// allowCasualDisabledHint enforces a per-(bot, chat, sender) cooldown for the
+// "work-only group" hint so repeated casual mentions by the same user do not spam the chat.
+func (r *Router) allowCasualDisabledHint(botID, chatID, senderKey string) bool {
+	if senderKey == "" {
+		return false
+	}
+	key := botID + "|" + chatID + "|" + senderKey
+	now := time.Now()
+	r.casualHintMu.Lock()
+	defer r.casualHintMu.Unlock()
+	if last, ok := r.lastCasualHintAt[key]; ok && now.Sub(last) < casualDisabledHintCooldown {
+		return false
+	}
+	// Lazy eviction of stale entries to keep map bounded
+	if len(r.lastCasualHintAt) > 256 {
+		for k, ts := range r.lastCasualHintAt {
+			if now.Sub(ts) >= casualDisabledHintCooldown {
+				delete(r.lastCasualHintAt, k)
+			}
+		}
+	}
+	r.lastCasualHintAt[key] = now
+	return true
+}
+
+func (r *Router) rollbackCasualDisabledHint(botID, chatID, senderKey string) {
+	if senderKey == "" {
+		return
+	}
+	key := botID + "|" + chatID + "|" + senderKey
+	r.casualHintMu.Lock()
+	delete(r.lastCasualHintAt, key)
+	r.casualHintMu.Unlock()
+}
+
 func (r *Router) checkAndTrackA2ALoop(chatID, senderOpenID, cleanText string) bool {
 	if a2aReceiptRe.MatchString(strings.TrimSpace(cleanText)) {
 		return true // drop pure receipt/ack messages from peer bots
@@ -979,6 +1022,29 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if !isRuleIgnoreReason(dec.Reason) {
 			modelLabel = formatModelLabel(bot.RouterAgent, bot.RouterModel, bot.RouterEffort, bot.RouterFast)
 		}
+		replyText := ""
+		noteExtra := ""
+		// 未开启闲聊的工作群：真人显式 @机器人 闲聊时，同一发送者 30 分钟内轻提示一次，其余时间保持静默
+		if dec.CasualBlocked && !isP2P && isMentioned &&
+			msg.SenderType != "app" && msg.SenderType != "bot" &&
+			groupRule.Role != "ignore" && !executor.GroupAllowsCasual(isP2P, groupRule.Role) &&
+			(bot.EnableRead || bot.EnableWrite) {
+			senderKey := strings.TrimSpace(msg.SenderOpenID)
+			if senderKey == "" {
+				senderKey = strings.TrimSpace(senderName)
+			}
+			if r.allowCasualDisabledHint(bot.BotID, msg.ChatID, senderKey) {
+				if _, sendErr := r.replyHelper(ctx, client, msg, groupCasualDisabledHint, true); sendErr == nil {
+					replyText = groupCasualDisabledHint
+					noteExtra = "已轻提示仅处理工作问题（同人 30 分钟冷却）"
+				} else {
+					r.rollbackCasualDisabledHint(bot.BotID, msg.ChatID, senderKey)
+					noteExtra = fmt.Sprintf("轻提示发送失败：%v", sendErr)
+				}
+			} else {
+				noteExtra = "同人 30 分钟内已提示过，本次静默"
+			}
+		}
 		_ = r.store.SaveMessage(store.MessageRecord{
 			BotID:            bot.BotID,
 			ChatID:           msg.ChatID,
@@ -991,8 +1057,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			TriggerText:      cleanText,
 			Route:            "ignored",
 			Status:           "done",
+			ReplyText:        replyText,
 			ModelLabel:       modelLabel,
-			Note:             formatExecutionNote("ignored", modelLabel, dec.Reason, ""),
+			Note:             formatExecutionNote("ignored", modelLabel, dec.Reason, noteExtra),
 		})
 		return
 	case "command":
