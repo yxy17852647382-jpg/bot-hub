@@ -939,6 +939,10 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		}
 	}
 
+	// Snapshot recent chat memory BEFORE recording the incoming message so prompts/classifier
+	// receive strictly prior conversation context without duplicating the current user turn.
+	priorChatMemory := r.formatRecentMemoryCapped(bot.BotID, msg.ChatID, 8, 2400)
+
 	// Record incoming memory
 	r.store.AppendChatMemory(bot.BotID, msg.ChatID, "user", senderName, cleanText)
 
@@ -949,70 +953,143 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		defer ack.Release()
 	}
 
-	// Continue existing WorkItem thread or active P2P session (unless user issued an explicit todo command)
-	if existing != nil && !executor.IsTodoCommand(cleanText) {
-		if existing.TakenOver {
-			existingRoute := "read"
-			if existing.Access == "write" {
-				existingRoute = "write"
-			}
-			_ = r.store.SaveMessage(store.MessageRecord{
-				BotID:            bot.BotID,
-				ChatID:           msg.ChatID,
-				ChatName:         chatName,
-				ChatType:         msg.ChatType,
-				SenderOpenID:     msg.SenderOpenID,
-				SenderName:       senderName,
-				IsOwner:          isOwner,
-				TriggerMessageID: msg.MessageID,
-				TriggerText:      cleanText,
-				Route:            existingRoute,
-				Status:           "taken_over",
-				Backend:          "orca",
-				WorkID:           existing.WorkID,
-				Note:             formatExecutionNote(existingRoute, "", "事项已转 Orca 接管，暂停群内自动回复", ""),
-			})
-			return
+	// If the matched WorkItem is currently taken over in Orca, pause automatic handling
+	if existing != nil && existing.TakenOver && !executor.IsTodoCommand(cleanText) {
+		existingRoute := "read"
+		if existing.Access == "write" {
+			existingRoute = "write"
 		}
-		// Recompute effective access per turn: non-owners never silently inherit write permission,
-		// and disabling EnableWrite immediately downgrades follow-up turns to read.
-		turnAccess := "read"
-		if bot.EnableWrite {
-			if isOwner {
-				if existing.Access == "write" {
-					turnAccess = "write"
-				} else if executor.IsWriteHint(cleanText) {
-					turnAccess = "write"
-					existingNote += " · 升级为写入修改"
-				}
-			} else if executor.IsWriteHint(cleanText) {
-				r.requestWriteApproval(ctx, bot, client, msg, cleanText, quotedText, chatContext, attachments, senderName, chatName, existing.Title, existing.WorkID)
-				return
-			}
-		}
-		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, chatContext, consumeContext, attachments, senderName, chatName, isOwner, turnAccess, existing.Title, existing, existingNote, "")
+		_ = r.store.SaveMessage(store.MessageRecord{
+			BotID:            bot.BotID,
+			ChatID:           msg.ChatID,
+			ChatName:         chatName,
+			ChatType:         msg.ChatType,
+			SenderOpenID:     msg.SenderOpenID,
+			SenderName:       senderName,
+			IsOwner:          isOwner,
+			TriggerMessageID: msg.MessageID,
+			TriggerText:      cleanText,
+			Route:            existingRoute,
+			Status:           "taken_over",
+			Backend:          "orca",
+			WorkID:           existing.WorkID,
+			Note:             formatExecutionNote(existingRoute, "", "事项已转 Orca 接管，暂停群内自动回复", ""),
+		})
 		return
 	}
 
-	clsCtx, clsCancel := context.WithCancel(ctx)
-	unregCls := r.registerRunningChat(bot.BotID, msg.ChatID, "classify", clsCancel)
-	dec := r.classifier.Classify(clsCtx, bot, executor.ClassifyInput{
+	// Build prior context for the intent classifier (P2P uses prior chat memory; group uses group buffer + active work turns fallback)
+	classifierContext := chatContext
+	if isP2P {
+		classifierContext = priorChatMemory
+	} else if classifierContext == "" && existing != nil {
+		classifierContext = formatWorkTurnsForClassifier(existing.RawContext, 2, 1000)
+	}
+
+	// When transitioning from P2P casual chat into a brand-new WorkItem, pass prior P2P memory as background context
+	workChatContext := chatContext
+	if isP2P && existing == nil && priorChatMemory != "" {
+		workChatContext = "【近期私聊对话背景】\n" + priorChatMemory
+	}
+
+	clsInput := executor.ClassifyInput{
 		ChatID:        msg.ChatID,
 		ChatName:      chatName,
 		Text:          cleanText,
 		SenderName:    senderName,
-		RecentContext: chatContext,
+		RecentContext: classifierContext,
 		IsMentioned:   isMentioned,
 		IsP2P:         isP2P,
 		IsOwner:       isOwner,
 		GroupRole:     groupRule.Role,
-	})
+	}
+	if existing != nil {
+		clsInput.HasActiveWork = true
+		clsInput.ActiveWorkTitle = existing.Title
+		clsInput.ActiveWorkAccess = existing.Access
+	}
+
+	clsCtx, clsCancel := context.WithCancel(ctx)
+	unregCls := r.registerRunningChat(bot.BotID, msg.ChatID, "classify", clsCancel)
+	dec := r.classifier.Classify(clsCtx, bot, clsInput)
 	unregCls()
 	clsCancelled := clsCtx.Err() != nil
 	clsCancel()
 	if clsCancelled {
 		return
 	}
+
+	// Dispatch helper shared by direct read/write routes and in-turn casual escalation
+	dispatchWork := func(targetAccess, targetTitle, noteReason string) {
+		if targetAccess == "write" && executor.IsReadOnlyDeny(cleanText) && bot.EnableRead {
+			targetAccess = "read"
+			noteReason = "用户明确要求只读，已降级为读取排查"
+		}
+		if existing != nil {
+			workTitle := existing.Title
+			if strings.TrimSpace(workTitle) == "" {
+				workTitle = targetTitle
+			}
+			if targetAccess == "write" {
+				if !bot.EnableWrite {
+					if !bot.EnableRead {
+						return
+					}
+					_, _ = r.replyHelper(ctx, client, msg, "当前未开启写入修改能力，我先按读取排查方式帮你处理。", !isP2P)
+					r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "read", workTitle, existing, existingNote+" · 未开启写入修改，自动降级为读取排查", "")
+					return
+				}
+				if !isOwner {
+					r.requestWriteApproval(ctx, bot, client, msg, cleanText, quotedText, workChatContext, attachments, senderName, chatName, workTitle, existing.WorkID)
+					return
+				}
+				note := existingNote
+				if existing.Access != "write" {
+					note += " · 升级为写入修改"
+				}
+				if strings.TrimSpace(noteReason) != "" {
+					note += " · " + strings.TrimSpace(noteReason)
+				}
+				r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "write", workTitle, existing, note, "")
+				return
+			}
+			if !bot.EnableRead {
+				if bot.EnableWrite && isOwner && !executor.IsReadOnlyDeny(cleanText) {
+					r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "write", workTitle, existing, existingNote, "")
+				}
+				return
+			}
+			note := existingNote
+			if strings.TrimSpace(noteReason) != "" {
+				note += " · " + strings.TrimSpace(noteReason)
+			}
+			r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "read", workTitle, existing, note, "")
+			return
+		}
+
+		// Create new WorkItem
+		if targetAccess == "write" {
+			if !bot.EnableWrite {
+				if !bot.EnableRead {
+					return
+				}
+				_, _ = r.replyHelper(ctx, client, msg, "当前未开启写入修改能力，我先按读取排查方式帮你处理。", !isP2P)
+				r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "read", targetTitle, nil, "未开启写入修改，自动降级为读取排查", "")
+				return
+			}
+			if !isOwner {
+				r.requestWriteApproval(ctx, bot, client, msg, cleanText, quotedText, workChatContext, attachments, senderName, chatName, targetTitle, "")
+				return
+			}
+			r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "write", targetTitle, nil, noteReason, "")
+			return
+		}
+		if !bot.EnableRead {
+			return
+		}
+		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "read", targetTitle, nil, noteReason, "")
+	}
+
 	switch dec.Route {
 	case "ignored":
 		if !isP2P && groupRule.Role != "ignore" {
@@ -1140,7 +1217,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			return
 		}
 		t0 := time.Now()
-		mem := r.formatRecentMemory(bot.BotID, msg.ChatID, 8)
+		mem := priorChatMemory
 		if chatContext != "" {
 			if mem != "" {
 				mem = chatContext + "\n\n" + mem
@@ -1148,7 +1225,6 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				mem = chatContext
 			}
 		}
-		consumeContext()
 		inText := cleanText
 		if quotedText != "" {
 			inText = "（引用：" + quotedText + "）\n" + cleanText
@@ -1159,7 +1235,21 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		}
 		explicitMeme := memeExplicitRe.MatchString(cleanText) && !memeNegativeRe.MatchString(cleanText)
 		allowMeme := botMemesOn && client != nil && r.canSendMemeNow(bot.BotID, msg.ChatID, explicitMeme)
-		reply, memeQuery, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem, allowMeme)
+		// Allow in-turn escalation from casual -> read/write on direct/mentioned/active-work conversations
+		canEscRead := bot.EnableRead && (isP2P || isMentioned || existing != nil)
+		canEscWrite := bot.EnableWrite && (isP2P || isMentioned || existing != nil)
+		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem, allowMeme, canEscRead, canEscWrite)
+		if err == nil && (casualRes.Escalate == "read" || casualRes.Escalate == "write") {
+			escReason := "闲聊识别为工作需求，自动升级"
+			if strings.TrimSpace(casualRes.Reason) != "" {
+				escReason += "（" + strings.TrimSpace(casualRes.Reason) + "）"
+			}
+			dispatchWork(casualRes.Escalate, dec.Title, escReason)
+			return
+		}
+		consumeContext()
+		reply := casualRes.Reply
+		memeQuery := casualRes.MemeQuery
 		status := "done"
 		execExtra := ""
 		if err != nil {
@@ -1202,6 +1292,11 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			}
 		}
 		r.store.AppendChatMemory(bot.BotID, msg.ChatID, "assistant", bot.Name, reply)
+		// If an active WorkItem exists in this conversation, record this interleaved casual turn
+		// so subsequent read/write turns receive incremental context without losing continuity.
+		if status == "done" && existing != nil {
+			r.appendCasualTurnToWorkItem(existing.WorkID, senderName, cleanText, reply, bot.CasualAgent)
+		}
 		casualModelLabel := formatModelLabel(bot.CasualAgent, bot.CasualModel, bot.CasualEffort, bot.CasualFast)
 		_ = r.store.SaveMessage(store.MessageRecord{
 			BotID:            bot.BotID,
@@ -1224,23 +1319,11 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 
 	case "write":
-		if !bot.EnableWrite {
-			_, _ = r.replyHelper(ctx, client, msg, "当前未开启写入修改能力，我先按读取排查方式帮你处理。", !isP2P)
-			r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, chatContext, consumeContext, attachments, senderName, chatName, isOwner, "read", dec.Title, nil, "未开启写入修改，自动降级为读取排查", "")
-			return
-		}
-		if !isOwner {
-			r.requestWriteApproval(ctx, bot, client, msg, cleanText, quotedText, chatContext, attachments, senderName, chatName, dec.Title, "")
-			return
-		}
-		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, chatContext, consumeContext, attachments, senderName, chatName, isOwner, "write", dec.Title, nil, dec.Reason, "")
+		dispatchWork("write", dec.Title, dec.Reason)
 		return
 
 	default: // read
-		if !bot.EnableRead {
-			return
-		}
-		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, chatContext, consumeContext, attachments, senderName, chatName, isOwner, "read", dec.Title, nil, dec.Reason, "")
+		dispatchWork("read", dec.Title, dec.Reason)
 	}
 }
 
@@ -1819,13 +1902,62 @@ func isMachineCode(s string) bool {
 }
 
 func (r *Router) formatRecentMemory(botID, chatID string, limit int) string {
+	return r.formatRecentMemoryCapped(botID, chatID, limit, 2400)
+}
+
+func (r *Router) formatRecentMemoryCapped(botID, chatID string, limit, maxTotalRunes int) string {
 	entries := r.store.RecentChatMemory(botID, chatID, limit)
 	if len(entries) == 0 {
 		return ""
 	}
+	// Walk from newest to oldest so recent turns are always kept within budget
+	var kept []string
+	used := 0
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		content := truncateRunes(e.Content, 600)
+		line := fmt.Sprintf("[%s] %s", e.SenderName, content)
+		rc := len([]rune(line)) + 1
+		if maxTotalRunes > 0 && used > 0 && used+rc > maxTotalRunes {
+			break
+		}
+		kept = append(kept, line)
+		used += rc
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	return strings.Join(kept, "\n")
+}
+
+func formatWorkTurnsForClassifier(rc map[string]any, maxTurns, maxTotalRunes int) string {
+	turns := extractTurns(rc)
+	if len(turns) == 0 {
+		return ""
+	}
+	if maxTurns <= 0 {
+		maxTurns = 2
+	}
+	start := len(turns) - maxTurns
+	if start < 0 {
+		start = 0
+	}
 	var lines []string
-	for _, e := range entries {
-		lines = append(lines, fmt.Sprintf("[%s] %s", e.SenderName, e.Content))
+	used := 0
+	for _, t := range turns[start:] {
+		sender, _ := t["sender_name"].(string)
+		if strings.TrimSpace(sender) == "" {
+			sender = "用户"
+		}
+		q, _ := t["trigger_text"].(string)
+		a, _ := t["reply_text"].(string)
+		block := fmt.Sprintf("[%s] %s\n[助手] %s", sender, truncateRunes(q, 240), truncateRunes(a, 360))
+		rcLen := len([]rune(block)) + 1
+		if maxTotalRunes > 0 && used > 0 && used+rcLen > maxTotalRunes {
+			break
+		}
+		lines = append(lines, block)
+		used += rcLen
 	}
 	return strings.Join(lines, "\n")
 }
