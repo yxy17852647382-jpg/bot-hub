@@ -78,7 +78,8 @@ var (
 	dtTextApprRe   = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject)\s*([a-zA-Z0-9_-]*)$`)
 	dtApprIDRe     = regexp.MustCompile(`\b([AD]-[A-Za-z0-9]{4,12})\b`)
 	newTopicCmdRe  = regexp.MustCompile(`(?i)^(/new|新话题|开启新话题|新建话题)[。！!.\s]*$`)
-	memeExplicitRe = regexp.MustCompile(`(?i)(表情包|斗图|来张图|发个图|发张图)`)
+	memeExplicitRe = regexp.MustCompile(`(?i)((发个|发张|来个|来张|整张|整点|给个|配个|配点|丢个|甩个).{0,6}(表情包|图)|斗图)`)
+	memeNegativeRe = regexp.MustCompile(`(?i)(别发|不要发|少发|停发|收手|太糊|太大|太小|模糊)`)
 )
 
 const casualMemeCooldown = 60 * time.Second
@@ -954,6 +955,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	unregCls := r.registerRunningChat(bot.BotID, msg.ChatID, "classify", clsCancel)
 	dec := r.classifier.Classify(clsCtx, bot, executor.ClassifyInput{
 		ChatID:        msg.ChatID,
+		ChatName:      chatName,
 		Text:          cleanText,
 		SenderName:    senderName,
 		RecentContext: chatContext,
@@ -1059,7 +1061,15 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 
 	case "casual":
-		if !bot.EnableCasual {
+		if !bot.EnableCasual || !executor.GroupAllowsCasual(isP2P, groupRule.Role) {
+			reason := "group_casual_disabled"
+			if !bot.EnableCasual {
+				reason = "casual_disabled"
+			}
+			if !isP2P && groupRule.Role != "ignore" {
+				r.rememberGroupBatch(ctx, bot, client, batch)
+			}
+			r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, reason)
 			return
 		}
 		t0 := time.Now()
@@ -1080,7 +1090,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if bot.MemesEnabled != nil {
 			botMemesOn = *bot.MemesEnabled
 		}
-		explicitMeme := memeExplicitRe.MatchString(cleanText)
+		explicitMeme := memeExplicitRe.MatchString(cleanText) && !memeNegativeRe.MatchString(cleanText)
 		allowMeme := botMemesOn && client != nil && r.canSendMemeNow(bot.BotID, msg.ChatID, explicitMeme)
 		reply, memeQuery, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem, allowMeme)
 		status := "done"
@@ -1093,9 +1103,6 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if _, sendErr := r.replyHelper(ctx, client, msg, reply, false); sendErr != nil && status == "done" {
 			status = "failed"
 			execExtra = fmt.Sprintf("消息回发失败：%v", sendErr)
-		}
-		if explicitMeme && memeQuery == "" {
-			memeQuery = "搞笑"
 		}
 		// 进入 casual 分支即表示当前私聊或群聊已开启闲聊；按总开关 + 冷却 + 语境判断选择性附发表情包
 		if status == "done" && allowMeme && memeQuery != "" {
@@ -1642,7 +1649,7 @@ func isRawPlatformID(s string) bool {
 
 func isRuleIgnoreReason(reason string) bool {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "empty", "group_ignored", "not_mentioned", "unmatched", "paused", "casual_disabled":
+	case "empty", "group_ignored", "not_mentioned", "unmatched", "paused", "casual_disabled", "group_casual_disabled":
 		return true
 	default:
 		return false
@@ -1671,6 +1678,7 @@ func formatExecutionNote(route, modelLabel, reason, extra string) string {
 		"group_ignored":            "当前群已设为忽略",
 		"paused":                   "全局已暂停接收",
 		"casual_disabled":          "当前机器人未开启闲聊能力",
+		"group_casual_disabled":    "当前群未开启闲聊能力",
 		"write_keyword":            "命中写入修改关键词",
 		"read_keyword":             "命中读取排查关键词",
 		"casual_group":             "",
