@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -369,6 +370,7 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 				SenderID:   senderID,
 				SenderName: senderName,
 				Text:       strings.TrimSpace(txt),
+				CreateMs:   parseDWSCreateMs(it),
 			})
 		}
 	}
@@ -565,4 +567,41 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func parseDWSCreateMs(m map[string]any) int64 {
+	if m == nil {
+		return 0
+	}
+	for _, k := range []string{"createAt", "createTime", "createdAt", "timestamp", "sendTime"} {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch x := v.(type) {
+		case float64:
+			n := int64(x)
+			if n > 0 && n < 1e12 {
+				return n * 1000
+			}
+			if n > 0 {
+				return n
+			}
+		case string:
+			s := strings.TrimSpace(x)
+			if s == "" {
+				continue
+			}
+			if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+				if n < 1e12 {
+					return n * 1000
+				}
+				return n
+			}
+			if t, err := time.Parse(time.RFC3339, s); err == nil {
+				return t.UnixMilli()
+			}
+		}
+	}
+	return 0
 }

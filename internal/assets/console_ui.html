@@ -6942,6 +6942,7 @@ function personalDraftStatusBadge(st) {
   if (st === "processing") return '<span class="badge badge-blue">处理中…</span>';
   if (st === "sent") return '<span class="badge badge-green">已发送</span>';
   if (st === "todo") return '<span class="badge badge-purple">已入待跟进</span>';
+  if (st === "superseded") return '<span class="badge badge-gray">已被新草稿替代</span>';
   if (st === "ignored") return '<span class="badge badge-gray">已忽略</span>';
   if (st === "failed") return '<span class="badge badge-rose">发送失败</span>';
   return `<span class="badge badge-gray">${esc(st || "-")}</span>`;
