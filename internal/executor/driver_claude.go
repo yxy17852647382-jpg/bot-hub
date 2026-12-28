@@ -1,0 +1,238 @@
+package executor
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/agent-bridge/bot-hub/internal/config"
+)
+
+type claudeDriver struct {
+	cfg *config.Config
+}
+
+func newClaudeDriver(cfg *config.Config) *claudeDriver {
+	return &claudeDriver{cfg: cfg}
+}
+
+func (d *claudeDriver) Engine() string { return config.EngineClaude }
+
+func buildClaudeStreamArgs(spec SessionSpec) []string {
+	// Aligned with cc-connect (agent/claudecode/session.go):
+	// long-lived process with bidirectional stream-json over stdio.
+	headlessPerm := "bypassPermissions"
+	if os.Geteuid() == 0 {
+		headlessPerm = "acceptEdits"
+	}
+	args := []string{
+		"-p",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+	}
+	switch spec.Access {
+	case "write":
+		args = append(args, "--permission-mode", headlessPerm)
+	case "casual":
+		args = append(args, "--permission-mode", "dontAsk", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch")
+	default: // "read"
+		args = append(args, "--permission-mode", headlessPerm, "--disallowedTools", "Edit,Write,NotebookEdit")
+	}
+	if spec.Model != "" {
+		args = append(args, "--model", spec.Model)
+	}
+	if spec.Effort != "" {
+		args = append(args, "--effort", spec.Effort)
+	}
+	if spec.NativeSession != "" {
+		args = append(args, "--resume", spec.NativeSession)
+	} else if spec.Ephemeral {
+		args = append(args, "--no-session-persistence")
+	}
+	return args
+}
+
+func (d *claudeDriver) StartSession(ctx context.Context, spec SessionSpec) (AgentSession, error) {
+	cmd, stdin, stdout, stderr, err := spawnSandboxedCmd(d.cfg, spec, buildClaudeStreamArgs(spec))
+	if err != nil {
+		return nil, err
+	}
+	s := &claudeSession{
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: stdout,
+		stderr: stderr,
+	}
+	s.alive.Store(true)
+	if spec.NativeSession != "" {
+		s.sessionID.Store(spec.NativeSession)
+	}
+	return s, nil
+}
+
+type claudeSession struct {
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    *bufio.Reader
+	stderr    *cappedBuffer
+	sessionID atomic.Value // stores string
+	alive     atomic.Bool
+	closeOnce sync.Once
+}
+
+func (s *claudeSession) CurrentSessionID() string {
+	if v, ok := s.sessionID.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+func (s *claudeSession) Alive() bool {
+	return s.alive.Load()
+}
+
+func (s *claudeSession) readUntilResult() TurnOutput {
+	var lastAssistantText string
+	for {
+		line, err := s.stdout.ReadString('\n')
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && strings.HasPrefix(trimmed, "{") {
+			var ev map[string]any
+			if json.Unmarshal([]byte(trimmed), &ev) == nil {
+				if sid, _ := ev["session_id"].(string); sid != "" {
+					s.sessionID.Store(sid)
+				}
+				evType, _ := ev["type"].(string)
+				switch evType {
+				case "assistant":
+					if msg, ok := ev["message"].(map[string]any); ok {
+						if txt := extractClaudeContentText(msg["content"]); txt != "" {
+							lastAssistantText = txt
+						}
+					}
+				case "result":
+					isErr, _ := ev["is_error"].(bool)
+					resStr, _ := ev["result"].(string)
+					resStr = strings.TrimSpace(resStr)
+					if isErr {
+						errMsg := resStr
+						if errMsg == "" {
+							errMsg = "claude returned is_error=true"
+						}
+						return TurnOutput{
+							Reply:           lastAssistantText,
+							NativeSessionID: s.CurrentSessionID(),
+							ErrText:         errMsg,
+							RequestSent:     true,
+						}
+					}
+					if resStr == "" {
+						resStr = lastAssistantText
+					}
+					return TurnOutput{
+						Reply:           resStr,
+						NativeSessionID: s.CurrentSessionID(),
+						RequestSent:     true,
+					}
+				}
+			}
+		}
+		if err != nil {
+			s.alive.Store(false)
+			errMsg := strings.TrimSpace(s.stderr.String())
+			if errMsg == "" && err != io.EOF {
+				errMsg = err.Error()
+			}
+			return TurnOutput{
+				Reply:           lastAssistantText,
+				NativeSessionID: s.CurrentSessionID(),
+				ErrText:         errMsg,
+				ProcessDead:     true,
+				RequestSent:     true,
+			}
+		}
+	}
+}
+
+func extractClaudeContentText(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		var parts []string
+		for _, item := range v {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if tp, _ := m["type"].(string); tp == "text" {
+				if txt, _ := m["text"].(string); strings.TrimSpace(txt) != "" {
+					parts = append(parts, strings.TrimSpace(txt))
+				}
+			}
+		}
+		return strings.TrimSpace(strings.Join(parts, "\n"))
+	default:
+		return ""
+	}
+}
+
+func (s *claudeSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, error) {
+	if !s.alive.Load() {
+		return TurnOutput{ProcessDead: true, ErrText: "claude 进程未运行"}, io.ErrClosedPipe
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": in.Prompt,
+		},
+	})
+	payload = append(payload, '\n')
+	if _, err := s.stdin.Write(payload); err != nil {
+		s.alive.Store(false)
+		return TurnOutput{
+			NativeSessionID: s.CurrentSessionID(),
+			ErrText:         fmt.Sprintf("claude 发送消息失败: %v", err),
+			ProcessDead:     true,
+			RequestSent:     false,
+		}, err
+	}
+
+	ch := make(chan TurnOutput, 1)
+	go func() {
+		ch <- s.readUntilResult()
+	}()
+
+	select {
+	case out := <-ch:
+		return out, nil
+	case <-ctx.Done():
+		return TurnOutput{
+			NativeSessionID: s.CurrentSessionID(),
+			Interrupted:     true,
+			RequestSent:     true,
+		}, ctx.Err()
+	}
+}
+
+func (s *claudeSession) CancelTurn(ctx context.Context) error {
+	return ErrCancelUnsupported
+}
+
+func (s *claudeSession) Close() error {
+	s.closeOnce.Do(func() {
+		s.alive.Store(false)
+		terminateProcessGroup(s.cmd, s.stdin, 2*time.Second)
+	})
+	return nil
+}

@@ -250,6 +250,27 @@ func (r *Router) SetPersonalApprover(p PersonalDraftApprover) {
 	r.personalApprover = p
 }
 
+// PrewarmBot triggers asynchronous zero-token prewarming for a bot's hot channels.
+func (r *Router) PrewarmBot(bot config.BotConfig) {
+	if r != nil && r.exec != nil {
+		r.exec.PrewarmBot(r.baseCtx, bot)
+	}
+}
+
+// ResetSessions closes all active and standby CLI processes and re-prewarms enabled bots
+// so updated privacy deny paths, proxy, or binary overrides take effect immediately.
+func (r *Router) ResetSessions() {
+	if r == nil || r.exec == nil {
+		return
+	}
+	r.exec.ResetSessions()
+	for _, bot := range r.cfg.BotsSnapshot() {
+		if bot.IsEnabled() {
+			r.exec.PrewarmBot(r.baseCtx, bot)
+		}
+	}
+}
+
 // IsMessageInFlight reports whether a bot is currently processing the given platform message_id.
 func (r *Router) IsMessageInFlight(messageID string) bool {
 	mid := strings.TrimSpace(messageID)
@@ -888,14 +909,21 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			})
 			return
 		}
-		turnAccess := existing.Access
-		if turnAccess != "write" && bot.EnableWrite && executor.IsWriteHint(cleanText) {
-			if !isOwner {
+		// Recompute effective access per turn: non-owners never silently inherit write permission,
+		// and disabling EnableWrite immediately downgrades follow-up turns to read.
+		turnAccess := "read"
+		if bot.EnableWrite {
+			if isOwner {
+				if existing.Access == "write" {
+					turnAccess = "write"
+				} else if executor.IsWriteHint(cleanText) {
+					turnAccess = "write"
+					existingNote += " · 升级为写入修改"
+				}
+			} else if executor.IsWriteHint(cleanText) {
 				r.requestWriteApproval(ctx, bot, client, msg, cleanText, quotedText, chatContext, attachments, senderName, chatName, existing.Title, existing.WorkID)
 				return
 			}
-			turnAccess = "write"
-			existingNote += " · 升级为写入修改"
 		}
 		r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, chatContext, consumeContext, attachments, senderName, chatName, isOwner, turnAccess, existing.Title, existing, existingNote, "")
 		return

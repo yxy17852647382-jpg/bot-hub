@@ -1279,7 +1279,7 @@
 
     <div class="nav-sections" style="gap:12px">
       <div class="nav-section">
-        <div class="nav-label">托管中心</div>
+        <div class="nav-label">托管</div>
         <button class="nav-btn" data-tab="models" onclick="switchTab('models')">
           <span class="nav-btn-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>
@@ -1295,25 +1295,25 @@
       </div>
 
       <div class="nav-section">
-        <div class="nav-label">待办中心</div>
+        <div class="nav-label">待办</div>
         <button class="nav-btn" data-tab="approvals" onclick="switchTab('approvals')">
           <span class="nav-btn-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-            <span>待审批</span>
+            <span>审批中心</span>
           </span>
           <span id="badge-approvals" class="nav-badge" style="display:none">0</span>
         </button>
         <button class="nav-btn" data-tab="todos" onclick="switchTab('todos')">
           <span class="nav-btn-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-            <span>待跟进</span>
+            <span>跟进中心</span>
           </span>
           <span id="badge-todos" class="nav-badge" style="display:none">0</span>
         </button>
       </div>
 
       <div class="nav-section">
-        <div class="nav-label">运行中心</div>
+        <div class="nav-label">运行</div>
         <button class="nav-btn" data-tab="messages" onclick="switchTab('messages')">
           <span class="nav-btn-left">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1527,13 +1527,33 @@
         <div class="list-pane">
           <div class="list-toolbar">
             <input id="msg-search" type="text" placeholder="搜索发送人、群名、内容或事项编号..." oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';debouncedLoadMessages()" oninput="if(!this.dataset.ime)debouncedLoadMessages()">
-            <div class="filter-pills" id="route-filters">
-              <button class="active" data-route="" onclick="setRouteFilter('')">全部</button>
-              <button data-route="read" onclick="setRouteFilter('read')">读取排查</button>
-              <button data-route="write" onclick="setRouteFilter('write')">写入修改</button>
-              <button data-route="casual" onclick="setRouteFilter('casual')">日常闲聊</button>
-              <button data-route="personal" onclick="setRouteFilter('personal')">个人托管</button>
-              <button data-route="ignored" onclick="setRouteFilter('ignored')">已忽略</button>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="font-size:11.5px;color:var(--ink-3);width:26px;flex-shrink:0">状态</span>
+              <div class="seg-group" id="msg-status-filters" style="flex:1">
+                <button type="button" class="seg-btn active" style="flex:1;justify-content:center" data-st="" onclick="setMsgStatusFilter('')">全部 <span id="msg-cnt-all" style="color:var(--ink-3);font-weight:500"></span></button>
+                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-st="responded" onclick="setMsgStatusFilter('responded')">已响应 <span id="msg-cnt-responded" style="color:var(--ink-3);font-weight:500"></span></button>
+                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-st="failed" onclick="setMsgStatusFilter('failed')">异常 <span id="msg-cnt-failed" style="color:var(--ink-3);font-weight:500"></span></button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="font-size:11.5px;color:var(--ink-3);width:26px;flex-shrink:0">来源</span>
+              <div class="seg-group" id="msg-chattype-filters" style="flex:1">
+                <button type="button" class="seg-btn active" style="flex:1;justify-content:center" data-ct="" onclick="setMsgChatTypeFilter('')">全部</button>
+                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-ct="group" onclick="setMsgChatTypeFilter('group')">群聊</button>
+                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-ct="p2p" onclick="setMsgChatTypeFilter('p2p')">私聊</button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="font-size:11.5px;color:var(--ink-3);width:26px;flex-shrink:0">类型</span>
+              <select id="msg-route-select" class="select-compact" style="flex:1;width:100%;height:31px;font-size:12px" onchange="setRouteFilter(this.value)">
+                <option value="">全部类型</option>
+                <option value="read">读取排查</option>
+                <option value="write">写入修改</option>
+                <option value="casual">日常闲聊</option>
+                <option value="personal">个人托管</option>
+                <option value="todo">待办指令</option>
+                <option value="ignored">已忽略</option>
+              </select>
             </div>
           </div>
           <div id="msg-list" class="list-scroll"><div class="empty">暂无飞书记录</div></div>
@@ -1548,7 +1568,7 @@
     <section id="view-approvals" class="view-body">
       <div class="stage-header">
         <div class="stage-title-row">
-          <h1 class="stage-title">待审批</h1>
+          <h1 class="stage-title">审批中心</h1>
           <span class="info-tip tip-left" data-tip="统一管理写入审批与个人回复审批；审批卡片仅发送到对应机器人私聊窗口，不向原对话或群话题发送提示">i</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
@@ -1558,15 +1578,20 @@
       <div class="bot-filter-bar" id="bot-tabs-approvals"></div>
       <div class="scroll-pane">
         <div class="container-narrow">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-            <div class="filter-pills" id="appr-type-filters">
-              <button class="active" data-kind="" onclick="setApprovalTypeFilter('')">全部类型</button>
-              <button data-kind="code" onclick="setApprovalTypeFilter('code')">写入审批</button>
-              <button data-kind="personal" onclick="setApprovalTypeFilter('personal')">个人回复审批</button>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <div class="seg-group" id="appr-status-filters">
+              <button type="button" class="seg-btn active" data-st="pending" onclick="setApprovalStatusFilter('pending')">待审批 <span id="appr-cnt-pending" style="color:var(--ink-3);font-weight:500"></span></button>
+              <button type="button" class="seg-btn" data-st="handled" onclick="setApprovalStatusFilter('handled')">已处理 <span id="appr-cnt-handled" style="color:var(--ink-3);font-weight:500"></span></button>
+              <button type="button" class="seg-btn" data-st="" onclick="setApprovalStatusFilter('')">全部</button>
             </div>
-            <div class="filter-pills" id="appr-status-filters">
-              <button class="active" data-st="" onclick="setApprovalStatusFilter('')">全部状态</button>
-              <button data-st="pending" onclick="setApprovalStatusFilter('pending')">仅待处理</button>
+            <span style="width:1px;height:18px;background:var(--border);flex-shrink:0"></span>
+            <div style="display:inline-flex;align-items:center;gap:6px">
+              <span style="font-size:12px;color:var(--ink-3)">类型</span>
+              <div class="seg-group" id="appr-type-filters">
+                <button type="button" class="seg-btn active" data-kind="" onclick="setApprovalTypeFilter('')">全部</button>
+                <button type="button" class="seg-btn" data-kind="code" onclick="setApprovalTypeFilter('code')">写入审批</button>
+                <button type="button" class="seg-btn" data-kind="personal" onclick="setApprovalTypeFilter('personal')">个人回复审批</button>
+              </div>
             </div>
           </div>
           <div id="approvals-box" style="display:flex;flex-direction:column;gap:12px"></div>
@@ -1578,7 +1603,7 @@
     <section id="view-todos" class="view-body">
       <div class="stage-header">
         <div class="stage-title-row">
-          <h1 class="stage-title">待跟进</h1>
+          <h1 class="stage-title">跟进中心</h1>
           <span class="info-tip tip-left" data-tip="在飞书群 @机器人 记个待办、引用消息 @机器人 记一下 或私聊记录，自动归档上下文与截图，随时一键开窗跟进">i</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
@@ -1589,6 +1614,26 @@
       <div class="bot-filter-bar" id="bot-tabs-todos"></div>
       <div class="scroll-pane">
         <div class="container-narrow">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <div class="seg-group" id="todo-filters">
+                <button type="button" class="seg-btn active" data-st="active" onclick="setTodoFilter('active')">待跟进 <span id="todo-cnt-active" style="color:var(--ink-3);font-weight:500"></span></button>
+                <button type="button" class="seg-btn" data-st="done" onclick="setTodoFilter('done')">已完成 <span id="todo-cnt-done" style="color:var(--ink-3);font-weight:500"></span></button>
+                <button type="button" class="seg-btn" data-st="" onclick="setTodoFilter('')">全部</button>
+              </div>
+              <span style="width:1px;height:18px;background:var(--border);flex-shrink:0"></span>
+              <div style="display:inline-flex;align-items:center;gap:6px">
+                <span style="font-size:12px;color:var(--ink-3)">优先级</span>
+                <div class="seg-group" id="todo-prio-filters">
+                  <button type="button" class="seg-btn active" data-prio="" onclick="setTodoPriorityFilter('')">全部</button>
+                  <button type="button" class="seg-btn" data-prio="high" onclick="setTodoPriorityFilter('high')">高优</button>
+                  <button type="button" class="seg-btn" data-prio="normal" onclick="setTodoPriorityFilter('normal')">普通</button>
+                  <button type="button" class="seg-btn" data-prio="low" onclick="setTodoPriorityFilter('low')">低优</button>
+                </div>
+              </div>
+            </div>
+            <span class="info-tip tip-right" data-tip="飞书口令：@机器人 记个高优待办：… ｜ 引用消息 @机器人 记一下 ｜ 私聊 TD-xxxx 高优 / 完成 TD-xxxx">i</span>
+          </div>
           <div class="card" style="padding:14px 18px">
             <div class="todo-create-grid">
               <input id="new-todo-title" type="text" placeholder="随手记一条待跟进事项（默认普通，也可直接写「高优：…」）" onkeydown="if(event.key==='Enter')createManualTodo()">
@@ -1599,14 +1644,6 @@
                 <option value="low">低优</option>
               </select>
               <button class="btn btn-primary" id="btn-create-todo" onclick="createManualTodo()">+ 添加待办</button>
-            </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:11px;padding-top:10px;border-top:1px solid var(--border-soft)">
-              <div class="filter-pills" id="todo-filters">
-                <button class="active" data-st="active" onclick="setTodoFilter('active')">待处理</button>
-                <button data-st="done" onclick="setTodoFilter('done')">已完成</button>
-                <button data-st="" onclick="setTodoFilter('')">全部</button>
-              </div>
-              <span class="info-tip tip-right" data-tip="飞书口令：@机器人 记个高优待办：… ｜ 引用消息 @机器人 记一下 ｜ 私聊 TD-xxxx 高优 / 完成 TD-xxxx">i</span>
             </div>
           </div>
           <div class="card card-flush" id="todos-box"></div>
@@ -1626,6 +1663,26 @@
       <div class="bot-filter-bar" id="bot-tabs-works"></div>
       <div class="scroll-pane">
         <div class="container-narrow">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <div class="seg-group" id="work-status-filters">
+                <button type="button" class="seg-btn active" data-st="" onclick="setWorkStatusFilter('')">全部 <span id="work-cnt-all" style="color:var(--ink-3);font-weight:500"></span></button>
+                <button type="button" class="seg-btn" data-st="active" onclick="setWorkStatusFilter('active')">进行中 <span id="work-cnt-active" style="color:var(--ink-3);font-weight:500"></span></button>
+                <button type="button" class="seg-btn" data-st="done" onclick="setWorkStatusFilter('done')">已完成 <span id="work-cnt-done" style="color:var(--ink-3);font-weight:500"></span></button>
+                <button type="button" class="seg-btn" data-st="failed" onclick="setWorkStatusFilter('failed')">异常 <span id="work-cnt-failed" style="color:var(--ink-3);font-weight:500"></span></button>
+              </div>
+              <span style="width:1px;height:18px;background:var(--border);flex-shrink:0"></span>
+              <div style="display:inline-flex;align-items:center;gap:6px">
+                <span style="font-size:12px;color:var(--ink-3)">类型</span>
+                <div class="seg-group" id="work-access-filters">
+                  <button type="button" class="seg-btn active" data-acc="" onclick="setWorkAccessFilter('')">全部</button>
+                  <button type="button" class="seg-btn" data-acc="read" onclick="setWorkAccessFilter('read')">读取排查</button>
+                  <button type="button" class="seg-btn" data-acc="write" onclick="setWorkAccessFilter('write')">写入修改</button>
+                </div>
+              </div>
+            </div>
+            <input id="work-search" type="search" placeholder="搜索事项编号、标题、摘要或来源群..." style="width:min(280px,100%);height:32px;font-size:12.5px" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';renderWorksList()" oninput="if(!this.dataset.ime)renderWorksList()">
+          </div>
           <div class="card card-flush" id="works-box"></div>
         </div>
       </div>
@@ -2184,7 +2241,7 @@
                   <span id="status-prefs" class="save-status">✓ 已生效</span>
                 </div>
                 <div class="field-row">
-                  <span style="display:inline-flex;align-items:center;gap:6px"><span>私聊主人发送审批卡片</span><span class="info-tip tip-left" data-tip="开启后，产生待审批单时由该机器人发送带「同意/拒绝」按钮的交互卡片到你本人飞书私聊；关闭则仅在控制台「待审批」中处理">i</span></span>
+                  <span style="display:inline-flex;align-items:center;gap:6px"><span>私聊主人发送审批卡片</span><span class="info-tip tip-left" data-tip="开启后，产生待审批单时由该机器人发送带「同意/拒绝」按钮的交互卡片到你本人飞书私聊；关闭则仅在控制台「审批中心」中处理">i</span></span>
                   <label class="switch"><input id="cfg-sys-notify-card" type="checkbox" onchange="autoSaveBotPrefs()"><span class="slider"></span></label>
                 </div>
                 <div class="field-row">
@@ -2852,11 +2909,17 @@
 const CSRF = "__FOB_CSRF_TOKEN__";
 let currentTab = "messages";
 let routeFilter = "";
+let msgStatusFilter = "";
+let msgChatTypeFilter = "";
+let workStatusFilter = "";
+let workAccessFilter = "";
+let worksCache = [];
 let selectedRecordId = "";
 let messagesCache = [];
 let configCache = null;
 let modelCatalogCache = null;
 let todoFilter = "active";
+let todoPriorityFilter = "";
 let todosCache = [];
 let editingTodoId = "";
 const botTabFilter = { messages: "", approvals: "", todos: "", works: "" };
@@ -3291,9 +3354,34 @@ async function toggleGlobal(enabled) {
 }
 
 function setRouteFilter(r) {
-  routeFilter = r;
-  document.querySelectorAll("#route-filters button").forEach(b => b.classList.toggle("active", b.dataset.route === r));
+  routeFilter = r || "";
+  const sel = document.getElementById("msg-route-select");
+  if (sel && sel.value !== routeFilter) sel.value = routeFilter;
   loadMessages();
+}
+
+function setMsgStatusFilter(st) {
+  msgStatusFilter = st || "";
+  document.querySelectorAll("#msg-status-filters button").forEach(b => b.classList.toggle("active", b.dataset.st === msgStatusFilter));
+  loadMessages();
+}
+
+function setMsgChatTypeFilter(ct) {
+  msgChatTypeFilter = ct || "";
+  document.querySelectorAll("#msg-chattype-filters button").forEach(b => b.classList.toggle("active", b.dataset.ct === msgChatTypeFilter));
+  loadMessages();
+}
+
+function setWorkStatusFilter(st) {
+  workStatusFilter = st || "";
+  document.querySelectorAll("#work-status-filters button").forEach(b => b.classList.toggle("active", b.dataset.st === workStatusFilter));
+  renderWorksList();
+}
+
+function setWorkAccessFilter(acc) {
+  workAccessFilter = acc || "";
+  document.querySelectorAll("#work-access-filters button").forEach(b => b.classList.toggle("active", b.dataset.acc === workAccessFilter));
+  renderWorksList();
 }
 
 let searchTimer = null;
@@ -3384,10 +3472,17 @@ async function loadMessages() {
   const q = document.getElementById("msg-search").value.trim();
   const params = new URLSearchParams({ limit: "80" });
   if (routeFilter) params.set("route", routeFilter);
+  if (msgStatusFilter) params.set("status", msgStatusFilter);
+  if (msgChatTypeFilter) params.set("chat_type", msgChatTypeFilter);
   if (q) params.set("q", q);
   if (botTabFilter.messages) params.set("bot_id", botTabFilter.messages);
   const res = await api("/api/messages?" + params.toString());
   messagesCache = res.items || [];
+  const cnts = res.counts || {};
+  const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = (typeof n === "number" && n > 0) ? String(n) : ""; };
+  setCnt("msg-cnt-all", cnts.all);
+  setCnt("msg-cnt-responded", cnts.responded);
+  setCnt("msg-cnt-failed", cnts.failed);
   const box = document.getElementById("msg-list");
   if (!messagesCache.length) { box.innerHTML = '<div class="empty">暂无匹配记录</div>'; return; }
   box.innerHTML = messagesCache.map(m => `
@@ -3512,7 +3607,7 @@ function approvalStatusBadge(st) {
 }
 
 let approvalTypeFilter = "";
-let approvalStatusFilter = "";
+let approvalStatusFilter = "pending";
 
 function setApprovalTypeFilter(kind) {
   approvalTypeFilter = kind || "";
@@ -3678,11 +3773,9 @@ async function loadApprovals() {
 
   const codeQs = new URLSearchParams();
   if (botId) codeQs.set("bot_id", botId);
-  if (approvalStatusFilter === "pending") codeQs.set("status", "pending");
 
   const draftQs = new URLSearchParams();
   if (botId) draftQs.set("bot_id", botId);
-  if (approvalStatusFilter === "pending") draftQs.set("status", "pending");
 
   const [codeRes, draftRes] = await Promise.all([
     needCode ? api("/api/approvals" + (codeQs.toString() ? ("?" + codeQs.toString()) : "")) : Promise.resolve({ items: [] }),
@@ -3701,22 +3794,37 @@ async function loadApprovals() {
   for (const d of (draftRes.drafts || [])) {
     unified.push({
       kind: "draft",
-      pending: d.status === "pending" || d.status === "approval_needed",
+      pending: d.status === "pending",
       created_at: Number(d.created_at || 0),
       data: d,
     });
   }
-  unified.sort((x, y) => {
+  const pendingCnt = unified.filter(it => it.pending).length;
+  const handledCnt = unified.length - pendingCnt;
+  const pCntEl = document.getElementById("appr-cnt-pending");
+  if (pCntEl) pCntEl.textContent = pendingCnt > 0 ? String(pendingCnt) : "";
+  const hCntEl = document.getElementById("appr-cnt-handled");
+  if (hCntEl) hCntEl.textContent = handledCnt > 0 ? String(handledCnt) : "";
+
+  const filtered = unified.filter(it => {
+    if (approvalStatusFilter === "pending") return it.pending;
+    if (approvalStatusFilter === "handled") return !it.pending;
+    return true;
+  });
+  filtered.sort((x, y) => {
     if (x.pending !== y.pending) return x.pending ? -1 : 1;
     return y.created_at - x.created_at;
   });
 
   const box = document.getElementById("approvals-box");
-  if (!unified.length) {
-    box.innerHTML = '<div class="card"><div class="empty">当前没有匹配的审批或待发草稿</div></div>';
+  if (!filtered.length) {
+    const emptyMsg = approvalStatusFilter === "pending"
+      ? "当前没有待审批事项，可切换到「已处理」或「全部」查看历史记录"
+      : (approvalStatusFilter === "handled" ? "暂无已处理的审批记录" : "暂无审批或待发草稿记录");
+    box.innerHTML = `<div class="card"><div class="empty">${emptyMsg}</div></div>`;
     return;
   }
-  box.innerHTML = unified.map(it =>
+  box.innerHTML = filtered.map(it =>
     it.kind === "code" ? renderCodeApprovalCard(it.data) : renderPersonalDraftApprovalCard(it.data)
   ).join("");
 }
@@ -3766,13 +3874,31 @@ function buildTodoImageUrl(todoId, attId) {
   return "/api/todo-image?" + p.toString();
 }
 
+function setTodoPriorityFilter(prio) {
+  todoPriorityFilter = prio || "";
+  document.querySelectorAll("#todo-prio-filters button").forEach(b => b.classList.toggle("active", b.dataset.prio === todoPriorityFilter));
+  loadTodos();
+}
+
 async function loadTodos() {
   await ensureBotsLoaded();
   const qs = new URLSearchParams();
-  if (todoFilter) qs.set("status", todoFilter);
   if (botTabFilter.todos) qs.set("bot_id", botTabFilter.todos);
   const res = await api("/api/todos" + (qs.toString() ? ("?" + qs.toString()) : ""));
-  todosCache = res.items || [];
+  const allItems = res.items || [];
+  const prioItems = todoPriorityFilter
+    ? allItems.filter(x => (x.priority || "normal") === todoPriorityFilter)
+    : allItems;
+  const activeItems = prioItems.filter(x => x.status !== "done" && x.status !== "archived");
+  const doneItems = prioItems.filter(x => x.status === "done" || x.status === "archived");
+  const aCntEl = document.getElementById("todo-cnt-active");
+  if (aCntEl) aCntEl.textContent = activeItems.length > 0 ? String(activeItems.length) : "";
+  const dCntEl = document.getElementById("todo-cnt-done");
+  if (dCntEl) dCntEl.textContent = doneItems.length > 0 ? String(doneItems.length) : "";
+
+  todosCache = todoFilter === "active"
+    ? activeItems
+    : (todoFilter === "done" ? doneItems : prioItems);
   const bt = document.getElementById("badge-todos");
   if (bt) {
     const cnt = Number(res.open_count || 0);
@@ -4287,9 +4413,46 @@ async function loadWorks() {
   ]);
   configCache = cfg;
   renderAllBotFilterBars();
-  const items = res.items || [];
+  worksCache = res.items || [];
+  renderWorksList();
+}
+
+function workMatchesStatus(w, st) {
+  if (!st) return true;
+  const s = String(w.status || "");
+  if (st === "active") return s === "running" || s === "pending_approval" || s === "taken_over" || !!w.taken_over;
+  if (st === "done") return s === "done" || s === "closed";
+  if (st === "failed") return s === "failed" || s === "cancelled";
+  return s === st;
+}
+
+function renderWorksList() {
   const box = document.getElementById("works-box");
-  if (!items.length) { box.innerHTML = '<div class="empty">暂无工作事项（飞书触发排查任务后会自动记录）</div>'; return; }
+  if (!box) return;
+  const cfg = configCache;
+  const qEl = document.getElementById("work-search");
+  const q = qEl ? qEl.value.trim().toLowerCase() : "";
+
+  // Base set after access + search filter so status tab counts remain accurate.
+  const base = (worksCache || []).filter(w => {
+    const acc = w.access === "write" ? "write" : "read";
+    if (workAccessFilter && acc !== workAccessFilter) return false;
+    if (q) {
+      const hay = `${w.work_id || ""} ${w.title || ""} ${w.summary || ""} ${w.source_chat_name || ""} ${w.source_chat_id || ""} ${w.bot_name || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n > 0 ? String(n) : ""; };
+  setCnt("work-cnt-all", base.length);
+  setCnt("work-cnt-active", base.filter(w => workMatchesStatus(w, "active")).length);
+  setCnt("work-cnt-done", base.filter(w => workMatchesStatus(w, "done")).length);
+  setCnt("work-cnt-failed", base.filter(w => workMatchesStatus(w, "failed")).length);
+
+  const items = base.filter(w => workMatchesStatus(w, workStatusFilter));
+  if (!worksCache.length) { box.innerHTML = '<div class="empty">暂无工作事项（飞书触发排查任务后会自动记录）</div>'; return; }
+  if (!items.length) { box.innerHTML = '<div class="empty">当前筛选条件下暂无工作事项</div>'; return; }
   box.innerHTML = items.map(w => {
     const summary = stripMarkdownPreview(w.summary, 150);
     const rc = (w.raw_context && typeof w.raw_context === "object") ? w.raw_context : {};

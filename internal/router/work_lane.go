@@ -115,8 +115,10 @@ func (r *Router) executeWorkTurn(
 		delete(rc, "engine_sessions")
 	}
 
-	// Dual/triple-engine session lookup + monotonic seq delta sync
-	nativeSID, deltaPrefix := resolveEngineSessionAndDelta(rc, eng)
+	// Isolate native CLI sessions by (engine + access + isOwner) so non-owners never resume owner-only history
+	// and read/write boundaries never leak raw tool outputs across modes.
+	engSessKey := fmt.Sprintf("%s:%s:owner=%t", eng, access, isOwner)
+	nativeSID, deltaPrefix := resolveEngineSessionAndDelta(rc, engSessKey)
 	prompt := buildWorkPrompt(bot.Name, access, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
 	if consumeContext != nil {
 		consumeContext()
@@ -163,7 +165,7 @@ func (r *Router) executeWorkTurn(
 		staleRetried = true
 		r.exec.CloseScopePrefix(bot.BotID, workScopeKey)
 		freshRC := map[string]any{"turns": extractTurns(rc)}
-		_, freshDelta := resolveEngineSessionAndDelta(freshRC, eng)
+		_, freshDelta := resolveEngineSessionAndDelta(freshRC, engSessKey)
 		runReq.NativeSession = ""
 		runReq.Prompt = buildWorkPrompt(bot.Name, access, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
@@ -218,7 +220,7 @@ func (r *Router) executeWorkTurn(
 			if engSessions == nil {
 				engSessions = map[string]any{}
 			}
-			engSessions[eng] = map[string]any{
+			engSessions[engSessKey] = map[string]any{
 				"session_id":       res.SessionID,
 				"native_thread_id": res.NativeSession,
 				"last_turn_seq":    float64(nextSeq),
@@ -228,7 +230,7 @@ func (r *Router) executeWorkTurn(
 	} else if staleRetried {
 		// Clear confirmed stale native session so next turn won't retry the broken ID again
 		if engSessions, ok := rc["engine_sessions"].(map[string]any); ok {
-			delete(engSessions, eng)
+			delete(engSessions, engSessKey)
 			rc["engine_sessions"] = engSessions
 		}
 	}

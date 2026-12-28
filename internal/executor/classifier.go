@@ -462,15 +462,16 @@ func (c *Classifier) GeneratePersonalDraft(ctx context.Context, bot config.BotCo
 {"need_reply":true,"summary":"一句话概括对方核心诉求","draft":"可直接发出的自然得体回复草稿（中文，简洁；need_reply为false时留空）"}`,
 		bot.OwnerName, senderName, chatName, text, casualRule)
 	res := c.exec.Run(ctx, RunRequest{
-		BotID:   bot.BotID,
-		Engine:  bot.CasualAgent,
-		Model:   bot.CasualModel,
-		Effort:  bot.CasualEffort,
-		Fast:    bot.CasualFast,
-		Access:  "casual",
-		IsOwner: true,
-		Prompt:  prompt,
-		Timeout: 45 * time.Second,
+		BotID:        bot.BotID,
+		Engine:       bot.CasualAgent,
+		Model:        bot.CasualModel,
+		Effort:       bot.CasualEffort,
+		Fast:         bot.CasualFast,
+		Access:       "casual",
+		IsOwner:      true,
+		MaxPoolTurns: 1,
+		Prompt:       prompt,
+		Timeout:      45 * time.Second,
 	})
 	if !res.OK {
 		return false, "", "", fmt.Errorf("%s", res.ErrorText)

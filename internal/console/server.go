@@ -762,24 +762,66 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	route := strings.TrimSpace(r.URL.Query().Get("route"))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	chatType := strings.TrimSpace(r.URL.Query().Get("chat_type"))
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	if route != "" || q != "" {
-		filtered := make([]store.MessageRecord, 0, len(items))
-		for _, m := range items {
-			if route != "" && m.Route != route {
+
+	// First apply non-status dimensions (route / chat_type / search) so status tab counters stay accurate.
+	base := make([]store.MessageRecord, 0, len(items))
+	var cntAll, cntResponded, cntFailed int
+	for _, m := range items {
+		if route != "" && m.Route != route {
+			continue
+		}
+		if chatType != "" && m.ChatType != chatType {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(m.SenderName + " " + m.ChatName + " " + m.TriggerText + " " + m.ReplyText + " " + m.WorkID + " " + m.ApprovalID + " " + m.Note)
+			if !strings.Contains(hay, q) {
 				continue
 			}
-			if q != "" {
-				hay := strings.ToLower(m.SenderName + " " + m.ChatName + " " + m.TriggerText + " " + m.ReplyText + " " + m.WorkID + " " + m.ApprovalID + " " + m.Note)
-				if !strings.Contains(hay, q) {
+		}
+		base = append(base, m)
+		cntAll++
+		if m.Route != "ignored" {
+			cntResponded++
+		}
+		if m.Status == "failed" {
+			cntFailed++
+		}
+	}
+
+	out := base
+	if status != "" {
+		filtered := make([]store.MessageRecord, 0, len(base))
+		for _, m := range base {
+			switch status {
+			case "responded":
+				if m.Route == "ignored" {
+					continue
+				}
+			case "failed":
+				if m.Status != "failed" {
+					continue
+				}
+			default:
+				if m.Status != status {
 					continue
 				}
 			}
 			filtered = append(filtered, m)
 		}
-		items = filtered
+		out = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": out,
+		"counts": map[string]int{
+			"all":       cntAll,
+			"responded": cntResponded,
+			"failed":    cntFailed,
+		},
+	})
 }
 
 func (s *Server) detectInstalledEngines() []string {
@@ -1336,8 +1378,8 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 		if s.onBotDeleted != nil {
 			s.onBotDeleted(saved.BotID)
 		}
-		s.router.CancelBotRunning(saved.BotID)
 		s.scheduler.CancelBotRunning(saved.BotID)
+		s.router.CancelBotRunning(saved.BotID)
 		_ = s.scheduler.Reload()
 	} else {
 		needReconnect := !existed ||
@@ -1350,6 +1392,13 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 			s.router.BotClient(saved.BotID) == nil
 		if needReconnect && s.onBotAdded != nil && saved.AppID != "" && saved.AppSecret != "" {
 			s.onBotAdded(saved)
+		} else if !existed ||
+			prev.RouterAgent != saved.RouterAgent || prev.RouterModel != saved.RouterModel ||
+			prev.RouterEffort != saved.RouterEffort || prev.RouterFast != saved.RouterFast ||
+			prev.CasualAgent != saved.CasualAgent || prev.CasualModel != saved.CasualModel ||
+			prev.CasualEffort != saved.CasualEffort || prev.CasualFast != saved.CasualFast ||
+			prev.EnableCasual != saved.EnableCasual {
+			s.router.PrewarmBot(saved)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot": saved, "bots": s.safeBoundBots()})
@@ -1379,12 +1428,12 @@ func (s *Server) handleBotToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	var cancelledWorks, cancelledCrons int
 	if !en {
-		// Stop everything belonging to this bot: WS/Stream connection, in-flight chats, and scheduled jobs.
+		// Stop everything belonging to this bot: WS/Stream connection, scheduled jobs, in-flight chats & sessions.
 		if s.onBotDeleted != nil {
 			s.onBotDeleted(saved.BotID)
 		}
-		cancelledWorks = s.router.CancelBotRunning(saved.BotID)
 		cancelledCrons = s.scheduler.CancelBotRunning(saved.BotID)
+		cancelledWorks = s.router.CancelBotRunning(saved.BotID)
 		_ = s.scheduler.Reload()
 	} else {
 		if s.onBotAdded != nil && saved.AppID != "" && saved.AppSecret != "" {
@@ -1419,12 +1468,14 @@ func (s *Server) handleBotDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Disable any scheduled jobs bound to the deleted bot so they never fall back to another bot
+	// Disable any scheduled jobs bound to the deleted bot and terminate all running chats/sessions.
 	_ = s.store.DisableScheduledJobsByBot(botID)
 	_ = s.scheduler.Reload()
 	if s.onBotDeleted != nil {
 		s.onBotDeleted(botID)
 	}
+	s.scheduler.CancelBotRunning(botID)
+	s.router.CancelBotRunning(botID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bots": s.safeBoundBots()})
 }
 
@@ -1708,6 +1759,9 @@ func (s *Server) handleConfigSystem(w http.ResponseWriter, r *http.Request) {
 	if err := s.cfg.Save(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	if body.HasPrivacyPaths || body.ProxyURL != nil || body.NoProxy != nil || body.Binaries != nil {
+		s.router.ResetSessions()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                 true,

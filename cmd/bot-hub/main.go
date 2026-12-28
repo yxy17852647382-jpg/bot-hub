@@ -670,6 +670,9 @@ func runServe(args []string) {
 		botCancels[id] = bCancel
 		botMu.Unlock()
 
+		// Zero-token prewarm of this bot's hot channels (router + casual) to eliminate first-turn cold start.
+		execEngine.PrewarmBot(bCtx, bot)
+
 		var client im.Client
 		if im.NormalizePlatform(bot.Platform) == im.PlatformDingTalk {
 			dtClient := dingtalk.NewBotClient(bot.BotID, bot.AppID, bot.AppSecret, bot.RobotCode, bot.CardTemplateID)
