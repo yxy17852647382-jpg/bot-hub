@@ -1013,9 +1013,20 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 
 // SendPersonalMessage sends a message as the logged-in personal account (Feishu OAuth or DingTalk dws).
 func (m *Manager) SendPersonalMessage(ctx context.Context, chatID, targetOpenID, text string) (string, error) {
+	return m.SendPersonalReply(ctx, chatID, "", targetOpenID, "", text)
+}
+
+// SendPersonalReply sends or quotes-replies a message as the logged-in personal account.
+// For group chats with replyToMsgID, prefers native message reply (Feishu /reply or DingTalk dws +messages-reply)
+// and resolves plain-text @Name mentions in Feishu groups into real <at> tags.
+func (m *Manager) SendPersonalReply(ctx context.Context, chatID, chatType, targetOpenID, replyToMsgID, text string) (string, error) {
 	if strings.HasPrefix(chatID, "dt:") {
 		rawCID := strings.TrimPrefix(chatID, "dt:")
-		return dingtalk.DWSSendMessage(ctx, dingtalk.DetectDWSBinary(m.cfg), rawCID, "", text)
+		replyID := ""
+		if chatType != "p2p" {
+			replyID = strings.TrimSpace(replyToMsgID)
+		}
+		return dingtalk.DWSSendMessage(ctx, dingtalk.DetectDWSBinary(m.cfg), rawCID, replyID, text)
 	}
 	bot, ok := m.oauthBot()
 	if !ok {
@@ -1024,6 +1035,20 @@ func (m *Manager) SendPersonalMessage(ctx context.Context, chatID, targetOpenID,
 	tok, brand, err := m.oauth.ValidAccessToken(ctx, bot.AppID, bot.AppSecret)
 	if err != nil {
 		return "", err
+	}
+	if chatType != "p2p" && chatID != "" && !strings.HasPrefix(chatID, "open:") {
+		selfOID := ""
+		if snap := m.oauth.TokenSnapshot(); snap != nil {
+			selfOID = snap.OpenID
+		}
+		text = m.oauth.ResolveGroupMentionsAsUser(ctx, tok, brand, chatID, selfOID, text)
+		if rid := strings.TrimSpace(replyToMsgID); rid != "" {
+			if mid, rErr := m.oauth.ReplyMessageAsUser(ctx, tok, brand, rid, text); rErr == nil {
+				return mid, nil
+			} else if feishu.IsExternalChatPermError(rErr) {
+				return "", rErr
+			}
+		}
 	}
 	return m.oauth.SendMessageAsUser(ctx, tok, brand, chatID, targetOpenID, text)
 }
@@ -1072,7 +1097,11 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 		_ = m.store.UpdatePersonalDraftStatus(draftID, "pending", "", "", "草稿内容为空")
 		return fmt.Errorf("草稿内容为空")
 	}
-	if _, err := m.SendPersonalMessage(ctx, d.ChatID, d.SenderOpenID, text); err != nil {
+	replyTarget := strings.TrimSpace(d.ReplyTargetMessageID)
+	if replyTarget == "" {
+		replyTarget = strings.TrimSpace(d.TriggerMessageID)
+	}
+	if _, err := m.SendPersonalReply(ctx, d.ChatID, d.ChatType, d.SenderOpenID, replyTarget, text); err != nil {
 		if !strings.HasPrefix(d.ChatID, "dt:") && feishu.IsExternalChatPermError(err) {
 			m.chatMetaMu.Lock()
 			m.chatExternal[d.ChatID] = true
