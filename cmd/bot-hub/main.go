@@ -54,6 +54,8 @@ func main() {
 		runDoctor(args)
 	case "service":
 		runService(args)
+	case "cron":
+		runCron(args)
 	case "update":
 		runUpdate(args)
 	case "help", "--help", "-h":
@@ -86,6 +88,7 @@ Usage:
   bot-hub serve [--config <path>]                            Run Feishu / DingTalk bridge, scheduler, custody & Web Console
   bot-hub service <install|start|stop|restart|uninstall|status> [--config <path>]
                                                              Manage macOS LaunchAgent (com.agent.bridge.bot-hub)
+  bot-hub cron <add|list|edit|run|enable|disable|del> [...]  Manage built-in scheduled jobs (replaces launchd/crontab)
   bot-hub update [--check] [--repo owner/repo] [--json]      Check or upgrade binary (preserves local config & DB)
   bot-hub version                                            Print version
 `)
