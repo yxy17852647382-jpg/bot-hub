@@ -528,6 +528,8 @@ type UserSearchMessage struct {
 	SenderOpenID string
 	SenderName   string
 	SenderType   string
+	MessageType  string
+	ContentRaw   string
 	Text         string
 	Mentions     []Mention
 	CreateTimeMs int64
@@ -620,6 +622,8 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 		SenderOpenID: senderID,
 		SenderName:   senderID,
 		SenderType:   senderType,
+		MessageType:  msgType,
+		ContentRaw:   contentRaw,
 		Text:         text,
 		Mentions:     mentions,
 		CreateTimeMs: createMs,
@@ -698,8 +702,15 @@ func (s *UserOAuthStore) ListChatMessagesAsUser(ctx context.Context, token, bran
 			}
 		}
 		text := strings.TrimSpace(extractMessageText(msgType, contentRaw, mentions))
-		if text == "" {
+		if text == "" && len(ExtractMediaRefs(msgType, contentRaw)) == 0 {
 			continue
+		}
+		if text == "" {
+			if msgType == "file" {
+				text = "[文件]"
+			} else {
+				text = "[图片]"
+			}
 		}
 		senderMap, _ := m["sender"].(map[string]any)
 		senderID, _ := senderMap["id"].(string)
@@ -710,12 +721,47 @@ func (s *UserOAuthStore) ListChatMessagesAsUser(ctx context.Context, token, bran
 			SenderOpenID: senderID,
 			SenderName:   senderID,
 			SenderType:   senderType,
+			MessageType:  msgType,
+			ContentRaw:   contentRaw,
 			Text:         text,
 			Mentions:     mentions,
 			CreateTimeMs: parseFeishuTimestampMs(m["create_time"]),
 		})
 	}
 	return out, nil
+}
+
+// DownloadAttachmentsAsUser downloads images/files referenced in a Feishu message using the
+// owner's personal user_access_token, sharing the same extraction and atomic save pipeline as BotClient.
+func (s *UserOAuthStore) DownloadAttachmentsAsUser(ctx context.Context, token, brand, messageID, msgType, contentRaw, destRoot string) []Attachment {
+	if s == nil || strings.TrimSpace(token) == "" {
+		return nil
+	}
+	_, openBase := oauthDomains(brand)
+	return downloadAttachmentsWith(ctx, messageID, msgType, contentRaw, destRoot, func(ctx context.Context, mid, fileKey, resType string) (io.ReadCloser, error) {
+		u := fmt.Sprintf("%s/open-apis/im/v1/messages/%s/resources/%s?type=%s",
+			openBase, url.PathEscape(mid), url.PathEscape(fileKey), url.QueryEscape(resType))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := s.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 300 {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("feishu user resource HTTP %d", resp.StatusCode)
+		}
+		ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+		if strings.Contains(ct, "application/json") {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("feishu user resource api error: %s", strings.TrimSpace(string(raw)))
+		}
+		return resp.Body, nil
+	})
 }
 
 type UserChatMeta struct {

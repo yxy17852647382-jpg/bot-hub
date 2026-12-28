@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -16,23 +15,10 @@ import (
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
-const maxAttachmentBytes = 20 << 20 // 20 MB safety cap
-
 type Attachment = im.Attachment
 
-var safeFileRe = regexp.MustCompile(`[^a-zA-Z0-9._\-\p{Han}]+`)
-
 func sanitizeFilename(name string) string {
-	name = filepath.Base(strings.TrimSpace(name))
-	name = safeFileRe.ReplaceAllString(name, "_")
-	name = strings.Trim(name, "._")
-	if name == "" {
-		return "attachment"
-	}
-	if len(name) > 80 {
-		name = name[:80]
-	}
-	return name
+	return im.SanitizeFilename(name)
 }
 
 // ExtractMediaRefs extracts all image_keys and file_keys from a Feishu message (image, file, or rich-text post).
@@ -91,54 +77,69 @@ func ExtractMediaRefs(msgType, contentRaw string) []Attachment {
 	return refs
 }
 
-// DownloadAttachments downloads all images/files referenced in a Feishu message into destDir/<messageID>/.
-func (c *BotClient) DownloadAttachments(ctx context.Context, messageID, msgType, contentRaw, destRoot string) []Attachment {
-	if c == nil || c.api == nil || messageID == "" {
+type resourceStreamFetcher func(ctx context.Context, messageID, fileKey, resType string) (io.ReadCloser, error)
+
+// downloadAttachmentsWith is the shared Feishu media download pipeline reused by both
+// Bot (tenant_access_token) and Personal Custody (user_access_token) identities.
+func downloadAttachmentsWith(ctx context.Context, messageID, msgType, contentRaw, destRoot string, fetch resourceStreamFetcher) []Attachment {
+	if strings.TrimSpace(messageID) == "" || strings.TrimSpace(destRoot) == "" || fetch == nil {
 		return nil
 	}
 	refs := ExtractMediaRefs(msgType, contentRaw)
 	if len(refs) == 0 {
 		return nil
 	}
-	dir := filepath.Join(destRoot, sanitizeFilename(messageID))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil
-	}
+	dir := filepath.Join(destRoot, im.SanitizeFilename(messageID))
 	var out []Attachment
 	for _, ref := range refs {
+		existingPath := filepath.Join(dir, im.SanitizeFilename(ref.Name))
+		if st, statErr := os.Stat(existingPath); statErr == nil && !st.IsDir() && st.Size() > 0 && st.Size() <= im.MaxAttachmentBytes {
+			ref.LocalPath = existingPath
+			out = append(out, ref)
+			continue
+		}
 		resType := "image"
 		if ref.Type == "file" {
 			resType = "file"
 		}
-		req := larkim.NewGetMessageResourceReqBuilder().
-			MessageId(messageID).
-			FileKey(ref.Key).
-			Type(resType).
-			Build()
-		resp, err := c.api.Im.MessageResource.Get(ctx, req)
-		if err != nil || !resp.Success() || resp.File == nil {
+		rc, err := fetch(ctx, messageID, ref.Key, resType)
+		if err != nil || rc == nil {
 			continue
 		}
-		target := filepath.Join(dir, sanitizeFilename(ref.Name))
-		tmpTarget := target + ".tmp"
-		f, err := os.OpenFile(tmpTarget, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			continue
-		}
-		n, copyErr := io.Copy(f, io.LimitReader(resp.File, maxAttachmentBytes+1))
-		_ = f.Close()
-		if copyErr != nil || n > maxAttachmentBytes {
-			_ = os.Remove(tmpTarget)
-			continue
-		}
-		if err := os.Rename(tmpTarget, target); err != nil {
-			_ = os.Remove(tmpTarget)
+		target, saveErr := im.SaveAttachmentStream(dir, ref.Name, rc)
+		_ = rc.Close()
+		if saveErr != nil {
 			continue
 		}
 		ref.LocalPath = target
 		out = append(out, ref)
 	}
 	return out
+}
+
+// DownloadAttachments downloads all images/files referenced in a Feishu message into destRoot/<messageID>/.
+func (c *BotClient) DownloadAttachments(ctx context.Context, messageID, msgType, contentRaw, destRoot string) []Attachment {
+	if c == nil || c.api == nil {
+		return nil
+	}
+	return downloadAttachmentsWith(ctx, messageID, msgType, contentRaw, destRoot, func(ctx context.Context, mid, fileKey, resType string) (io.ReadCloser, error) {
+		req := larkim.NewGetMessageResourceReqBuilder().
+			MessageId(mid).
+			FileKey(fileKey).
+			Type(resType).
+			Build()
+		resp, err := c.api.Im.MessageResource.Get(ctx, req)
+		if err != nil || !resp.Success() || resp.File == nil {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("feishu bot resource get failed (%d): %s", resp.Code, resp.Msg)
+		}
+		if rc, ok := resp.File.(io.ReadCloser); ok {
+			return rc, nil
+		}
+		return io.NopCloser(resp.File), nil
+	})
 }
 
 // GetMessageDetail fetches a single Feishu message by message_id (used to retrieve quoted parent message text).

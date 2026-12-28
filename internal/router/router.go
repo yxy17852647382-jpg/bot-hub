@@ -462,7 +462,7 @@ func (r *Router) HandleMessage(ctx context.Context, msg feishu.IncomingMessage) 
 	if r.isRecalled(msg.MessageID) {
 		return
 	}
-	hasMedia := msg.MessageType == "image" || msg.MessageType == "file" ||
+	hasMedia := msg.MessageType == "image" || msg.MessageType == "picture" || msg.MessageType == "file" ||
 		((msg.MessageType == "post" || msg.MessageType == "richText") && len(feishu.ExtractMediaRefs(msg.MessageType, msg.ContentRaw)) > 0) ||
 		strings.Contains(msg.ContentRaw, "downloadCode")
 	if strings.TrimSpace(msg.Text) == "" && !hasMedia {
@@ -992,12 +992,15 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		workChatContext = "【近期私聊对话背景】\n" + priorChatMemory
 	}
 
+	attachments = im.MergeAttachments(attachments)
+
 	clsInput := executor.ClassifyInput{
 		ChatID:        msg.ChatID,
 		ChatName:      chatName,
 		Text:          cleanText,
 		SenderName:    senderName,
 		RecentContext: classifierContext,
+		Attachments:   attachments,
 		IsMentioned:   isMentioned,
 		IsP2P:         isP2P,
 		IsOwner:       isOwner,
@@ -1238,7 +1241,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		// Allow in-turn escalation from casual -> read/write on direct/mentioned/active-work conversations
 		canEscRead := bot.EnableRead && (isP2P || isMentioned || existing != nil)
 		canEscWrite := bot.EnableWrite && (isP2P || isMentioned || existing != nil)
-		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem, allowMeme, canEscRead, canEscWrite)
+		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, msg.ChatID, senderName, inText, mem, attachments, allowMeme, canEscRead, canEscWrite)
 		if err == nil && (casualRes.Escalate == "read" || casualRes.Escalate == "write") {
 			escReason := "闲聊识别为工作需求，自动升级"
 			if strings.TrimSpace(casualRes.Reason) != "" {
