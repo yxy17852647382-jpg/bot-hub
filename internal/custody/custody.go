@@ -46,6 +46,9 @@ type Manager struct {
 	authMu       sync.RWMutex
 	authSessions map[string]*feishu.UserDeviceAuthSession
 
+	chatMetaMu   sync.RWMutex
+	chatExternal map[string]bool
+
 	dwsLogin *dingtalk.DWSLoginManager
 }
 
@@ -57,6 +60,7 @@ func NewManager(cfg *config.Config, st *store.Store, rt *router.Router, cls *exe
 		classifier:   cls,
 		oauth:        feishu.NewUserOAuthStore(st.StateDir),
 		authSessions: make(map[string]*feishu.UserDeviceAuthSession),
+		chatExternal: make(map[string]bool),
 		dwsLogin:     dingtalk.NewDWSLoginManager(),
 	}
 	rt.SetPersonalApprover(m)
@@ -726,6 +730,11 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			continue
 		}
 
+		isExternal, metaName := m.inspectFeishuChatMeta(ctx, tok, brand, item.ChatID)
+		if metaName != "" && (item.ChatName == "" || item.ChatName == item.ChatID) {
+			item.ChatName = metaName
+		}
+
 		draft, err := m.store.CreatePersonalDraft(store.PersonalDraft{
 			ChatID:               item.ChatID,
 			ChatType:             item.ChatType,
@@ -742,6 +751,8 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			DraftText:            draftText,
 			Status:               "pending",
 			Mode:                 mode,
+			ChatAppLink:          feishu.ChatAppLink(brand, item.ChatID),
+			IsExternal:           isExternal,
 		})
 		if err != nil {
 			continue
@@ -763,7 +774,14 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 
 		msgStatus := "pending_approval"
 		noteText := "个人托管 · " + summary
-		if mode == "auto_reply" {
+		if isExternal {
+			noteText = "个人托管 · 外部会话（飞书接口限制代发，请复制草稿手动回复） · " + summary
+			if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
+				detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", item.Text, draftText)
+				card := feishu.BuildApprovalCard(draft.DraftID, "personal_reply_external", item.SenderName, item.ChatName, summary, detail, "pending")
+				_, _ = client.SendCard(ctx, "open_id", execBot.OwnerOpenID, card)
+			}
+		} else if mode == "auto_reply" {
 			if sendErr := m.SendApprovedDraft(ctx, draft.DraftID, ""); sendErr != nil {
 				msgStatus = "failed"
 				noteText = "个人托管 · " + summary + " · 自动代发失败：" + sendErr.Error()
@@ -1010,6 +1028,27 @@ func (m *Manager) SendPersonalMessage(ctx context.Context, chatID, targetOpenID,
 	return m.oauth.SendMessageAsUser(ctx, tok, brand, chatID, targetOpenID, text)
 }
 
+func (m *Manager) inspectFeishuChatMeta(ctx context.Context, tok, brand, chatID string) (isExternal bool, chatName string) {
+	cid := strings.TrimSpace(chatID)
+	if cid == "" || strings.HasPrefix(cid, "dt:") || strings.HasPrefix(cid, "open:") {
+		return false, ""
+	}
+	m.chatMetaMu.RLock()
+	cached, ok := m.chatExternal[cid]
+	m.chatMetaMu.RUnlock()
+	if ok {
+		return cached, ""
+	}
+	meta, err := m.oauth.GetChatMetaAsUser(ctx, tok, brand, cid)
+	if err != nil {
+		return false, ""
+	}
+	m.chatMetaMu.Lock()
+	m.chatExternal[cid] = meta.External
+	m.chatMetaMu.Unlock()
+	return meta.External, meta.Name
+}
+
 func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText string) error {
 	d, claimed, err := m.store.ClaimPersonalDraft(draftID, "sending")
 	if err != nil {
@@ -1021,6 +1060,10 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 	if !claimed {
 		return fmt.Errorf("草稿 %s 已处理（当前状态：%s），请勿重复发送", draftID, d.Status)
 	}
+	if d.IsExternal && !strings.HasPrefix(d.ChatID, "dt:") {
+		_ = m.store.MarkPersonalDraftExternal(draftID)
+		return fmt.Errorf("外部会话 · 飞书接口限制代发，请复制草稿到飞书手动回复")
+	}
 	text := strings.TrimSpace(overrideText)
 	if text == "" {
 		text = strings.TrimSpace(d.DraftText)
@@ -1030,10 +1073,36 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 		return fmt.Errorf("草稿内容为空")
 	}
 	if _, err := m.SendPersonalMessage(ctx, d.ChatID, d.SenderOpenID, text); err != nil {
+		if !strings.HasPrefix(d.ChatID, "dt:") && feishu.IsExternalChatPermError(err) {
+			m.chatMetaMu.Lock()
+			m.chatExternal[d.ChatID] = true
+			m.chatMetaMu.Unlock()
+			_ = m.store.MarkPersonalDraftExternal(draftID)
+			return fmt.Errorf("外部会话 · 飞书接口限制代发，请复制草稿到飞书手动回复")
+		}
 		errMsg := fmt.Sprintf("代发失败: %v", err)
 		_ = m.store.UpdatePersonalDraftStatus(draftID, "failed", "", "", errMsg)
 		m.store.UpdateMessageStatusByApprovalID(draftID, "failed")
 		return fmt.Errorf("%s", errMsg)
+	}
+	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
+	return m.store.UpdatePersonalDraftStatus(draftID, "sent", text, "", "")
+}
+
+func (m *Manager) MarkDraftManualSent(ctx context.Context, draftID, overrideText string) error {
+	d, err := m.store.GetPersonalDraft(draftID)
+	if err != nil {
+		return err
+	}
+	if d == nil {
+		return fmt.Errorf("未找到草稿 %s", draftID)
+	}
+	if d.Status != "pending" && d.Status != "approval_needed" && d.Status != "failed" {
+		return fmt.Errorf("草稿 %s 已处理（当前状态：%s）", draftID, d.Status)
+	}
+	text := strings.TrimSpace(overrideText)
+	if text == "" {
+		text = strings.TrimSpace(d.DraftText)
 	}
 	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
 	return m.store.UpdatePersonalDraftStatus(draftID, "sent", text, "", "")

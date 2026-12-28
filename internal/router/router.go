@@ -19,6 +19,7 @@ import (
 
 type PersonalDraftApprover interface {
 	SendApprovedDraft(ctx context.Context, draftID, overrideText string) error
+	MarkDraftManualSent(ctx context.Context, draftID, overrideText string) error
 	ConvertDraftToTodo(ctx context.Context, draftID string) (string, error)
 	IgnoreDraft(ctx context.Context, draftID string) error
 }
@@ -1227,6 +1228,11 @@ func (r *Router) HandleCardAction(ctx context.Context, act feishu.CardAction) (s
 				return "发送失败：" + err.Error(), nil
 			}
 			status = "approved"
+		case "manual_sent":
+			if err := r.personalApprover.MarkDraftManualSent(ctx, actionID, ""); err != nil {
+				return "标记失败：" + err.Error(), nil
+			}
+			status = "manual_sent"
 		case "todo":
 			if _, err := r.personalApprover.ConvertDraftToTodo(ctx, actionID); err != nil {
 				return "转待办失败：" + err.Error(), nil
@@ -1239,7 +1245,11 @@ func (r *Router) HandleCardAction(ctx context.Context, act feishu.CardAction) (s
 			status = "rejected"
 		}
 		detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", d.TriggerText, d.DraftText)
-		card := feishu.BuildApprovalCard(d.DraftID, "personal_reply", d.SenderName, d.ChatName, d.TopicTitle, detail, status)
+		cardType := "personal_reply"
+		if d.IsExternal && !strings.HasPrefix(d.ChatID, "dt:") {
+			cardType = "personal_reply_external"
+		}
+		card := feishu.BuildApprovalCard(d.DraftID, cardType, d.SenderName, d.ChatName, d.TopicTitle, detail, status)
 		return "已完成处理：" + status, card
 	}
 	appr, ok, err := r.DecideApproval(ctx, actionID, decision, act.OperatorOpenID)
