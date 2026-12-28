@@ -119,7 +119,7 @@ func (r *Router) executeWorkTurn(
 	// and read/write boundaries never leak raw tool outputs across modes.
 	engSessKey := fmt.Sprintf("%s:%s:owner=%t", eng, access, isOwner)
 	nativeSID, deltaPrefix := resolveEngineSessionAndDelta(rc, engSessKey)
-	prompt := buildWorkPrompt(bot.Name, access, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
+	prompt := buildWorkPrompt(bot.Name, access, approvalID, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
 	if consumeContext != nil {
 		consumeContext()
 	}
@@ -167,7 +167,7 @@ func (r *Router) executeWorkTurn(
 		freshRC := map[string]any{"turns": extractTurns(rc)}
 		_, freshDelta := resolveEngineSessionAndDelta(freshRC, engSessKey)
 		runReq.NativeSession = ""
-		runReq.Prompt = buildWorkPrompt(bot.Name, access, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
+		runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
 		res = r.exec.Run(turnCtx, runReq)
 	}
@@ -584,13 +584,15 @@ func resolveEngineSessionAndDelta(rc map[string]any, eng string) (nativeSID stri
 	return nativeSID, strings.Join(parts, "\n\n")
 }
 
-func buildWorkPrompt(botName, access, cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
+func buildWorkPrompt(botName, access, approvalID, cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
 	var sb strings.Builder
 	if name := strings.TrimSpace(botName); name != "" {
 		sb.WriteString(fmt.Sprintf("【当前机器人身份】你现在正以助手「%s」的身份在聊天中回复，请始终以「%s」自称，不要自称底层模型或 CLI 工具名称（如 Antigravity / Codex / Claude）。\n\n", name, name))
 	}
 	if access != "write" {
 		sb.WriteString("【当前为只读排查模式】仅允许读取代码、分析逻辑与执行只读排查命令；严禁新建、修改或删除工作区文件，严禁执行 git commit/push 或任何写入变更。\n\n")
+	} else if strings.TrimSpace(approvalID) != "" {
+		sb.WriteString(fmt.Sprintf("【写入审批已通过】本写入请求已由主人通过审批单 %s 正式批准，请直接在工作区按要求执行并回复结果，无需再要求二次确认授权。\n\n", strings.TrimSpace(approvalID)))
 	}
 	if deltaPrefix != "" {
 		sb.WriteString(deltaPrefix)
