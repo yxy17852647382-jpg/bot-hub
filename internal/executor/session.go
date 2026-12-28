@@ -34,7 +34,7 @@ type SessionSpec struct {
 	WorkDir       string
 	WorkRoot      string
 	NativeSession string
-	Ephemeral     bool // true for stateless router/casual sessions that should not clutter local history
+	Ephemeral     bool // true for in-memory sessions that should not pollute local CLI/desktop history
 	Stateless     bool // true for single-turn zero-history invocations (router, personal draft, one-off cron)
 	AutoReplenish bool // when Stateless on single-session CLIs (AGY/Claude), asynchronously warm next standby on claim
 	Env           []string

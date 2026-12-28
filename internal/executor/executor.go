@@ -185,7 +185,10 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		return res
 	}
 
-	ephemeral := (req.Access == "casual" || (req.Stateless && req.Access != "write")) && strings.TrimSpace(req.NativeSession) == ""
+	// 统一默认使用内存临时会话（不落盘到本机 Codex/Claude 等客户端历史），
+	// 同一工作事项在常驻进程存活期内仍复用内存会话保持原生多轮上下文；
+	// 仅当调用方显式指定 NativeSession 时才走磁盘 resume。
+	ephemeral := strings.TrimSpace(req.NativeSession) == ""
 	idleTTL := defaultWorkIdleTTL
 	if req.Access == "casual" || req.Stateless {
 		idleTTL = defaultCasualIdleTTL
@@ -218,6 +221,37 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		Fast:   req.Fast,
 	}
 	return e.sessions.Run(ctx, runCtx, spec, in)
+}
+
+// HasLiveWorkSession reports whether an active, reusable in-memory session is currently alive
+// for the exact RunRequest boundary (engine/bot/scope/access/owner/dir/model/effort/fast).
+func (e *DirectExecutor) HasLiveWorkSession(req RunRequest) bool {
+	if e == nil || e.sessions == nil || strings.TrimSpace(req.SessionKey) == "" {
+		return false
+	}
+	eng := strings.ToLower(strings.TrimSpace(req.Engine))
+	if eng == "" {
+		eng = config.EngineCodex
+	}
+	workDir := e.resolveRunDir(req)
+	workRoot := strings.TrimSpace(req.WorkRoot)
+	if workRoot == "" {
+		if bot, ok := e.cfg.BotByID(req.BotID); ok {
+			workRoot = strings.TrimSpace(bot.WorkspaceRoot)
+		}
+	}
+	return e.sessions.HasLiveSession(SessionSpec{
+		BotID:    req.BotID,
+		ScopeKey: strings.TrimSpace(req.SessionKey),
+		Engine:   eng,
+		Model:    req.Model,
+		Effort:   req.Effort,
+		Fast:     req.Fast,
+		Access:   req.Access,
+		IsOwner:  req.IsOwner,
+		WorkDir:  workDir,
+		WorkRoot: workRoot,
+	})
 }
 
 // IsStaleSessionError reports whether an execution error indicates a missing/expired native CLI session

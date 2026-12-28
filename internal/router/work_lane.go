@@ -115,14 +115,9 @@ func (r *Router) executeWorkTurn(
 		delete(rc, "engine_sessions")
 	}
 
-	// Isolate native CLI sessions by (engine + access + isOwner) so non-owners never resume owner-only history
+	// Isolate sessions by (engine + access + isOwner) so non-owners never inherit owner-only history
 	// and read/write boundaries never leak raw tool outputs across modes.
 	engSessKey := fmt.Sprintf("%s:%s:owner=%t", eng, access, isOwner)
-	nativeSID, deltaPrefix := resolveEngineSessionAndDelta(rc, engSessKey)
-	prompt := buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
-	if consumeContext != nil {
-		consumeContext()
-	}
 	var imgPaths []string
 	for _, a := range attachments {
 		if a.Type == "image" && a.LocalPath != "" {
@@ -141,33 +136,39 @@ func (r *Router) executeWorkTurn(
 		return turnTimeout
 	}
 
+	// 统一走内存常驻临时会话（不落盘到本机 Codex/Claude 等客户端历史）：
+	// 常驻进程存活时直接复用内存多轮上下文；重启或空闲回收后自动通过前置对话摘要平滑续接。
 	workScopeKey := "chat:" + msg.ChatID + ":work:" + item.WorkID
 	runReq := executor.RunRequest{
-		BotID:         bot.BotID,
-		ChatID:        msg.ChatID,
-		ChatType:      msg.ChatType,
-		Engine:        eng,
-		Model:         mdl,
-		Effort:        eff,
-		Fast:          fast,
-		Access:        access,
-		IsOwner:       isOwner,
-		WorkDir:       workDir,
-		WorkRoot:      bot.WorkspaceRoot,
-		Prompt:        prompt,
-		Images:        imgPaths,
-		NativeSession: nativeSID,
-		SessionKey:    workScopeKey,
-		Timeout:       remainingTimeout(),
+		BotID:      bot.BotID,
+		ChatID:     msg.ChatID,
+		ChatType:   msg.ChatType,
+		Engine:     eng,
+		Model:      mdl,
+		Effort:     eff,
+		Fast:       fast,
+		Access:     access,
+		IsOwner:    isOwner,
+		WorkDir:    workDir,
+		WorkRoot:   bot.WorkspaceRoot,
+		Images:     imgPaths,
+		SessionKey: workScopeKey,
+		Timeout:    remainingTimeout(),
 	}
+	hasLiveSession := r.exec.HasLiveWorkSession(runReq)
+	deltaPrefix := resolveDeltaPrefix(rc, engSessKey, hasLiveSession)
+	runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
+	if consumeContext != nil {
+		consumeContext()
+	}
+
 	res := r.exec.Run(turnCtx, runReq)
 	staleRetried := false
-	// If native session expired or disappeared on disk, retry once with a fresh session sharing remaining deadline.
-	if !res.OK && nativeSID != "" && turnCtx.Err() == nil && executor.IsStaleSessionError(res.ErrorText) {
+	// If an active in-memory session unexpectedly expired mid-flight, retry once on a fresh session with full delta.
+	if !res.OK && hasLiveSession && turnCtx.Err() == nil && executor.IsStaleSessionError(res.ErrorText) {
 		staleRetried = true
 		r.exec.CloseScopePrefix(bot.BotID, workScopeKey)
-		freshRC := map[string]any{"turns": extractTurns(rc)}
-		_, freshDelta := resolveEngineSessionAndDelta(freshRC, engSessKey)
+		freshDelta := resolveDeltaPrefix(rc, engSessKey, false)
 		runReq.NativeSession = ""
 		runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
@@ -217,18 +218,15 @@ func (r *Router) executeWorkTurn(
 		rc["full_reply"] = replyText
 		rc["last_workspace"] = workDir
 		delete(rc, "handoff_return_note")
-		if res.NativeSession != "" {
-			engSessions, _ := rc["engine_sessions"].(map[string]any)
-			if engSessions == nil {
-				engSessions = map[string]any{}
-			}
-			engSessions[engSessKey] = map[string]any{
-				"session_id":       res.SessionID,
-				"native_thread_id": res.NativeSession,
-				"last_turn_seq":    float64(nextSeq),
-			}
-			rc["engine_sessions"] = engSessions
+		engSessions, _ := rc["engine_sessions"].(map[string]any)
+		if engSessions == nil {
+			engSessions = map[string]any{}
 		}
+		engSessions[engSessKey] = map[string]any{
+			"session_id":    res.SessionID,
+			"last_turn_seq": float64(nextSeq),
+		}
+		rc["engine_sessions"] = engSessions
 	} else if staleRetried {
 		// Clear confirmed stale native session so next turn won't retry the broken ID again
 		if engSessions, ok := rc["engine_sessions"].(map[string]any); ok {
@@ -548,16 +546,17 @@ func truncateRunes(s string, maxLen int) string {
 	return string(r[:maxLen]) + "…"
 }
 
-func resolveEngineSessionAndDelta(rc map[string]any, eng string) (nativeSID string, deltaPrefix string) {
+func resolveDeltaPrefix(rc map[string]any, eng string, hasLiveSession bool) string {
 	turns := extractTurns(rc)
 	lastSyncedSeq := 0
-	if es, ok := rc["engine_sessions"].(map[string]any); ok {
-		if entry, ok := es[eng].(map[string]any); ok {
-			nativeSID, _ = entry["native_thread_id"].(string)
-			if n, ok := entry["last_turn_seq"].(float64); ok {
-				lastSyncedSeq = int(n)
-			} else if n, ok := entry["last_turn_count"].(float64); ok {
-				lastSyncedSeq = int(n)
+	if hasLiveSession {
+		if es, ok := rc["engine_sessions"].(map[string]any); ok {
+			if entry, ok := es[eng].(map[string]any); ok {
+				if n, ok := entry["last_turn_seq"].(float64); ok {
+					lastSyncedSeq = int(n)
+				} else if n, ok := entry["last_turn_count"].(float64); ok {
+					lastSyncedSeq = int(n)
+				}
 			}
 		}
 	}
@@ -587,7 +586,7 @@ func resolveEngineSessionAndDelta(rc map[string]any, eng string) (nativeSID stri
 	if handoff, ok := rc["handoff_return_note"].(string); ok && strings.TrimSpace(handoff) != "" {
 		parts = append(parts, truncateRunes(handoff, 4000))
 	}
-	return nativeSID, strings.Join(parts, "\n\n")
+	return strings.Join(parts, "\n\n")
 }
 
 func buildWorkPrompt(botName, access, approvalID string, isOwner bool, cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
