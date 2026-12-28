@@ -53,7 +53,7 @@ func (d *codexDriver) StartSession(ctx context.Context, spec SessionSpec) (Agent
 	if _, err := s.callRPC(initCtx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "bot-hub",
-			"version": "0.2.10",
+			"version": "0.2.11",
 		},
 	}); err != nil {
 		_ = s.Close()
