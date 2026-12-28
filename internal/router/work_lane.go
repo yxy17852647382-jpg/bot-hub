@@ -208,6 +208,7 @@ func (r *Router) executeWorkTurn(
 			"trigger_text": cleanText,
 			"reply_text":   replyText,
 			"engine":       eng,
+			"access":       access,
 			"ts":           float64(time.Now().Unix()),
 		})
 		if len(turns) > 60 {
@@ -546,6 +547,46 @@ func truncateRunes(s string, maxLen int) string {
 	return string(r[:maxLen]) + "…"
 }
 
+// appendCasualTurnToWorkItem records an interleaved casual exchange into the active WorkItem's
+// turn log without mutating the WorkItem's status, access, summary, or engine, so subsequent
+// read/write turns receive seamless incremental context.
+func (r *Router) appendCasualTurnToWorkItem(workID, senderName, cleanText, replyText, engine string) {
+	if strings.TrimSpace(workID) == "" || strings.TrimSpace(replyText) == "" {
+		return
+	}
+	lock := r.workLock(workID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	item, err := r.store.GetWorkItem(workID)
+	if err != nil || item == nil || item.TakenOver || item.Status == "closed" {
+		return
+	}
+	rc := item.RawContext
+	if rc == nil {
+		rc = map[string]any{}
+	}
+	nextSeq := extractNextTurnSeq(rc)
+	turns := extractTurns(rc)
+	turns = append(turns, map[string]any{
+		"seq":          float64(nextSeq),
+		"sender_name":  senderName,
+		"trigger_text": cleanText,
+		"reply_text":   replyText,
+		"engine":       engine,
+		"access":       "casual",
+		"ts":           float64(time.Now().Unix()),
+	})
+	if len(turns) > 60 {
+		turns = turns[len(turns)-60:]
+	}
+	rc["turns"] = turns
+	rc["turn_seq"] = float64(nextSeq)
+	_, _ = r.store.UpdateWorkItem(workID, store.WorkItemPatch{
+		RawContext: rc,
+	})
+}
+
 func resolveDeltaPrefix(rc map[string]any, eng string, hasLiveSession bool) string {
 	turns := extractTurns(rc)
 	lastSyncedSeq := 0
@@ -570,18 +611,50 @@ func resolveDeltaPrefix(rc map[string]any, eng string, hasLiveSession bool) stri
 			pending = append(pending, t)
 		}
 	}
-	if len(pending) > 6 {
-		pending = pending[len(pending)-6:]
+	if len(pending) > 8 {
+		pending = pending[len(pending)-8:]
 	}
 	var parts []string
 	if len(pending) > 0 {
-		var lines []string
-		for _, t := range pending {
+		const maxDeltaTotalRunes = 12000
+		// Keep newest turns with high fidelity (up to 4000 runes for reply) so read->write
+		// and cross-model handoffs preserve file paths, root causes, and implementation plans.
+		var kept []string
+		used := 0
+		for i := len(pending) - 1; i >= 0; i-- {
+			t := pending[i]
 			q, _ := t["trigger_text"].(string)
 			a, _ := t["reply_text"].(string)
-			lines = append(lines, fmt.Sprintf("- 提问：%s\n  回复：%s", truncateRunes(q, 500), truncateRunes(a, 1200)))
+			sender, _ := t["sender_name"].(string)
+			if strings.TrimSpace(sender) == "" {
+				sender = "用户"
+			}
+			turnAccess, _ := t["access"].(string)
+			modeLabel := map[string]string{
+				"read":   "只读排查",
+				"write":  "写入修改",
+				"casual": "闲聊",
+			}[turnAccess]
+			header := sender
+			if modeLabel != "" {
+				header = sender + " · " + modeLabel
+			}
+			qCap, aCap := 500, 1500
+			if len(pending)-1-i < 2 {
+				qCap, aCap = 1000, 4000
+			}
+			entry := fmt.Sprintf("- [%s] 提问：%s\n  回复：%s", header, truncateRunes(q, qCap), truncateRunes(a, aCap))
+			entryRunes := len([]rune(entry)) + 1
+			if used > 0 && used+entryRunes > maxDeltaTotalRunes {
+				break
+			}
+			kept = append(kept, entry)
+			used += entryRunes
 		}
-		parts = append(parts, "【前置对话同步】\n"+strings.Join(lines, "\n"))
+		for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+			kept[i], kept[j] = kept[j], kept[i]
+		}
+		parts = append(parts, "【前置对话同步】\n"+strings.Join(kept, "\n"))
 	}
 	if handoff, ok := rc["handoff_return_note"].(string); ok && strings.TrimSpace(handoff) != "" {
 		parts = append(parts, truncateRunes(handoff, 4000))
@@ -604,6 +677,9 @@ func buildWorkPrompt(botName, access, approvalID string, isOwner bool, cleanText
 	}
 	if deltaPrefix != "" {
 		sb.WriteString(deltaPrefix)
+		if access == "write" {
+			sb.WriteString("\n（以上前置对话可能包含前序只读排查阶段已定位的文件、根因与方案，请直接承接并快速核验后执行修改，避免重复大范围摸排。）")
+		}
 		sb.WriteString("\n\n")
 	}
 	if strings.TrimSpace(chatContext) != "" {
