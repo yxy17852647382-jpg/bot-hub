@@ -622,6 +622,62 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 	}, nil
 }
 
+type UserChatMeta struct {
+	ChatID   string
+	ChatMode string
+	Name     string
+	External bool
+}
+
+func (s *UserOAuthStore) GetChatMetaAsUser(ctx context.Context, token, brand, chatID string) (UserChatMeta, error) {
+	cid := strings.TrimSpace(chatID)
+	if cid == "" || strings.HasPrefix(cid, "open:") || strings.HasPrefix(cid, "dt:") {
+		return UserChatMeta{ChatID: cid}, nil
+	}
+	_, openBase := oauthDomains(brand)
+	u := openBase + "/open-apis/im/v1/chats/" + url.PathEscape(cid)
+	res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
+	if err != nil {
+		return UserChatMeta{ChatID: cid}, err
+	}
+	data, _ := res["data"].(map[string]any)
+	mode, _ := data["chat_mode"].(string)
+	name, _ := data["name"].(string)
+	ext, _ := data["external"].(bool)
+	return UserChatMeta{
+		ChatID:   cid,
+		ChatMode: mode,
+		Name:     strings.TrimSpace(name),
+		External: ext,
+	}, nil
+}
+
+// ChatAppLink returns the official Feishu/Lark AppLink that opens a joined chat in the client.
+func ChatAppLink(brand, chatID string) string {
+	cid := strings.TrimSpace(chatID)
+	if cid == "" || !strings.HasPrefix(cid, "oc_") {
+		return ""
+	}
+	host := "applink.feishu.cn"
+	if strings.EqualFold(strings.TrimSpace(brand), "lark") {
+		host = "applink.larksuite.com"
+	}
+	return "https://" + host + "/client/chat/open?openChatId=" + url.QueryEscape(cid)
+}
+
+// IsExternalChatPermError reports whether a Feishu OpenAPI error is caused by the platform's
+// cross-tenant external chat restriction for user_access_token (230027 / 230038).
+func IsExternalChatPermError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "no permission to operate external chats") ||
+		strings.Contains(s, "cross tenant p2p chat operate forbid") ||
+		strings.Contains(s, "code=230038") ||
+		(strings.Contains(s, "code=230027") && strings.Contains(s, "external"))
+}
+
 func (s *UserOAuthStore) SendMessageAsUser(ctx context.Context, token, brand, chatID, targetOpenID, text string) (string, error) {
 	_, openBase := oauthDomains(brand)
 	receiveType := "chat_id"

@@ -311,6 +311,7 @@ func (s *Store) initSchema() error {
 			session_engine TEXT NOT NULL DEFAULT '',
 			superseded_by TEXT NOT NULL DEFAULT '',
 			error_text TEXT NOT NULL DEFAULT '',
+			is_external INTEGER NOT NULL DEFAULT 0,
 			created_at REAL NOT NULL,
 			updated_at REAL NOT NULL,
 			decided_at REAL
@@ -335,6 +336,7 @@ func (s *Store) initSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN missed_grace_minutes INTEGER NOT NULL DEFAULT 720`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN fast_override INTEGER NOT NULL DEFAULT -1`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_job_runs ADD COLUMN delivered_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = s.db.Exec(`ALTER TABLE personal_drafts ADD COLUMN is_external INTEGER NOT NULL DEFAULT 0`)
 	return nil
 }
 

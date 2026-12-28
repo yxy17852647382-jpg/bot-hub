@@ -518,6 +518,7 @@ type PersonalDraft struct {
 	TodoID               string   `json:"todo_id"`
 	WorkID               string   `json:"work_id"`
 	ErrorText            string   `json:"error_text"`
+	IsExternal           bool     `json:"is_external"`
 	CreatedAt            float64  `json:"created_at"`
 	UpdatedAt            float64  `json:"updated_at"`
 	DecidedAt            *float64 `json:"decided_at"`
@@ -786,13 +787,13 @@ func (s *Store) CreatePersonalDraft(d PersonalDraft) (PersonalDraft, error) {
 		draft_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
 		trigger_message_id, reply_target_message_id, trigger_text, context_preview,
 		bot_id, bot_name, route_kind, analysis_summary, draft_text, sent_text,
-		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text,
+		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text, is_external,
 		created_at, updated_at, decided_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.DraftID, d.ChatID, d.ChatType, d.ChatName, d.SenderOpenID, d.SenderName, d.TopicTitle,
 		d.TriggerMessageID, d.ReplyTargetMessageID, d.TriggerText, d.ContextPreview,
 		d.BotID, d.BotName, d.RouteKind, d.AnalysisSummary, d.DraftText, d.SentText,
-		d.Status, d.Mode, d.ChatAppLink, d.CardMessageID, d.TodoID, d.WorkID, d.ErrorText,
+		d.Status, d.Mode, d.ChatAppLink, d.CardMessageID, d.TodoID, d.WorkID, d.ErrorText, b2i(d.IsExternal),
 		d.CreatedAt, d.UpdatedAt, d.DecidedAt,
 	)
 	if err == nil {
@@ -825,7 +826,7 @@ func (s *Store) ListPersonalDraftsFiltered(botID, status string, limit int) ([]P
 	rows, err := s.db.Query(`SELECT draft_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
 		trigger_message_id, reply_target_message_id, trigger_text, context_preview,
 		bot_id, bot_name, route_kind, analysis_summary, draft_text, sent_text,
-		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text,
+		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text, is_external,
 		created_at, updated_at, decided_at
 		FROM personal_drafts WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
 	if err != nil {
@@ -835,16 +836,18 @@ func (s *Store) ListPersonalDraftsFiltered(botID, status string, limit int) ([]P
 	out := make([]PersonalDraft, 0)
 	for rows.Next() {
 		var d PersonalDraft
+		var isExt int
 		var dec sql.NullFloat64
 		if err := rows.Scan(
 			&d.DraftID, &d.ChatID, &d.ChatType, &d.ChatName, &d.SenderOpenID, &d.SenderName, &d.TopicTitle,
 			&d.TriggerMessageID, &d.ReplyTargetMessageID, &d.TriggerText, &d.ContextPreview,
 			&d.BotID, &d.BotName, &d.RouteKind, &d.AnalysisSummary, &d.DraftText, &d.SentText,
-			&d.Status, &d.Mode, &d.ChatAppLink, &d.CardMessageID, &d.TodoID, &d.WorkID, &d.ErrorText,
+			&d.Status, &d.Mode, &d.ChatAppLink, &d.CardMessageID, &d.TodoID, &d.WorkID, &d.ErrorText, &isExt,
 			&d.CreatedAt, &d.UpdatedAt, &dec,
 		); err != nil {
 			return nil, err
 		}
+		d.IsExternal = isExt != 0
 		if dec.Valid {
 			v := dec.Float64
 			d.DecidedAt = &v
@@ -861,16 +864,17 @@ func (s *Store) GetPersonalDraft(draftID string) (*PersonalDraft, error) {
 	row := s.db.QueryRow(`SELECT draft_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
 		trigger_message_id, reply_target_message_id, trigger_text, context_preview,
 		bot_id, bot_name, route_kind, analysis_summary, draft_text, sent_text,
-		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text,
+		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text, is_external,
 		created_at, updated_at, decided_at
 		FROM personal_drafts WHERE draft_id = ?`, draftID)
 	var d PersonalDraft
+	var isExt int
 	var dec sql.NullFloat64
 	if err := row.Scan(
 		&d.DraftID, &d.ChatID, &d.ChatType, &d.ChatName, &d.SenderOpenID, &d.SenderName, &d.TopicTitle,
 		&d.TriggerMessageID, &d.ReplyTargetMessageID, &d.TriggerText, &d.ContextPreview,
 		&d.BotID, &d.BotName, &d.RouteKind, &d.AnalysisSummary, &d.DraftText, &d.SentText,
-		&d.Status, &d.Mode, &d.ChatAppLink, &d.CardMessageID, &d.TodoID, &d.WorkID, &d.ErrorText,
+		&d.Status, &d.Mode, &d.ChatAppLink, &d.CardMessageID, &d.TodoID, &d.WorkID, &d.ErrorText, &isExt,
 		&d.CreatedAt, &d.UpdatedAt, &dec,
 	); err != nil {
 		if err == sql.ErrNoRows {
@@ -878,6 +882,7 @@ func (s *Store) GetPersonalDraft(draftID string) (*PersonalDraft, error) {
 		}
 		return nil, err
 	}
+	d.IsExternal = isExt != 0
 	if dec.Valid {
 		v := dec.Float64
 		d.DecidedAt = &v
@@ -908,6 +913,16 @@ func (s *Store) UpdatePersonalDraftStatus(draftID, status, sentText, todoID, err
 		status, sentText, sentText, todoID, todoID, errText, now, now, draftID)
 	if err == nil {
 		s.Publish("personal_draft_updated", map[string]any{"draft_id": draftID, "status": status})
+	}
+	return err
+}
+
+func (s *Store) MarkPersonalDraftExternal(draftID string) error {
+	now := nowFloat()
+	_, err := s.db.Exec(`UPDATE personal_drafts SET is_external = 1, status = 'pending', error_text = '', updated_at = ?, decided_at = NULL WHERE draft_id = ?`,
+		now, draftID)
+	if err == nil {
+		s.Publish("personal_draft_updated", map[string]any{"draft_id": draftID, "status": "pending", "is_external": true})
 	}
 	return err
 }

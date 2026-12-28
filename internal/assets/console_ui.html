@@ -1708,6 +1708,7 @@
                 <div class="pc-channel-left">
                   <label class="switch"><input id="pc-dm-on" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                   <span>个人私聊</span>
+                  <span class="info-tip tip-left" id="pc-dm-external-tip" data-tip="由于飞书官方限制，个人账号接口不支持向跨企业/租户的外部联系人私聊代发消息；收到外部私聊仍会保留草稿，可一键复制后在飞书手动发送">i</span>
                 </div>
                 <div class="pc-channel-right">
                   <span style="font-size:12px;color:var(--ink-3)">默认策略</span>
@@ -3565,12 +3566,26 @@ function renderCodeApprovalCard(a) {
     </div>`;
 }
 
+function isExternalLimitedDraft(d) {
+  if (!d) return false;
+  if (String(d.chat_id || "").startsWith("dt:")) return false;
+  if (d.is_external) return true;
+  return /230027|230038|no permission to operate external chats|cross tenant p2p/i.test(String(d.error_text || ""));
+}
+
 function renderPersonalDraftApprovalCard(d) {
   const isPending = d.status === "pending" || d.status === "approval_needed";
+  const isExtLimited = isExternalLimitedDraft(d);
   const kindBadge = `<span class="badge badge-blue">个人回复审批</span>`;
   const srcTag = d.chat_type === "p2p"
     ? `<span class="badge badge-gray">个人私聊</span>`
     : `<span class="badge badge-gray">群聊 @我</span>`;
+  const extBadge = isExtLimited
+    ? `<span class="badge badge-amber">外部会话 · 飞书接口限制代发</span>`
+    : "";
+  const statusBadge = (isExtLimited && isPending)
+    ? '<span class="badge badge-amber">待复制手动发送</span>'
+    : personalDraftStatusBadge(d.status);
   const srcText = d.chat_type === "p2p"
     ? `${d.sender_name || d.chat_name || "私聊对象"}`
     : `${d.chat_name || d.chat_id}（${d.sender_name || "同事"}）`;
@@ -3588,17 +3603,45 @@ function renderPersonalDraftApprovalCard(d) {
       <div class="pc-draft-quote" style="margin-top:6px;font-family:var(--font-mono);font-size:11.5px">${esc(d.context_preview)}</div>
     </details>` : "";
 
-  const bodyHtml = isPending
-    ? `<textarea id="pc-draft-ta-${esc(d.draft_id)}" class="pc-draft-textarea" placeholder="可在此微调回复内容后以你本人身份发送…">${esc(d.draft_text || "")}</textarea>`
-    : `<div class="pc-draft-quote" style="background:var(--surface-subtle);color:var(--ink)">${esc(d.sent_text || d.draft_text || "(无回复正文)")}</div>`;
+  const extNoticeHtml = isExtLimited
+    ? `<div style="padding:8px 11px;border-radius:8px;background:var(--amber-soft);border:1px solid #fde68a;color:var(--amber-ink);font-size:12px;line-height:1.5">
+         外部会话 · 飞书接口限制代发：由于飞书官方限制，个人账号接口不支持向跨企业/租户的外部会话代发消息，请复制下方草稿去飞书手动回复。
+       </div>`
+    : "";
 
-  const actionHtml = isPending
-    ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-         <button class="btn btn-emerald" onclick="sendPersonalDraft('${esc(d.draft_id)}')">以我身份发送</button>
+  const taPlaceholder = isExtLimited
+    ? "可在此微调回复内容后点击「复制草稿」粘贴到飞书手动发送…"
+    : "可在此微调回复内容后以你本人身份发送…";
+  const bodyHtml = isPending
+    ? `<textarea id="pc-draft-ta-${esc(d.draft_id)}" class="pc-draft-textarea" placeholder="${taPlaceholder}">${esc(d.draft_text || "")}</textarea>`
+    : `<div id="pc-draft-text-${esc(d.draft_id)}" class="pc-draft-quote" style="background:var(--surface-subtle);color:var(--ink)">${esc(d.sent_text || d.draft_text || "(无回复正文)")}</div>`;
+
+  let actionHtml = "";
+  if (isPending && isExtLimited) {
+    actionHtml = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+         <button class="btn btn-primary" onclick="copyPersonalDraft('${esc(d.draft_id)}', this)">复制草稿</button>
+         <button class="btn" onclick="markPersonalDraftManualSent('${esc(d.draft_id)}')">已手动回复</button>
          <button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入待跟进</button>
          <button class="btn btn-danger" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
-       </div>`
-    : `<span style="font-size:12px;color:var(--ink-3)">${d.todo_id ? ("已入待办 " + esc(d.todo_id)) : (d.superseded_by ? ("已由 " + esc(d.superseded_by) + " 替代") : fmtTime(d.decided_at || d.updated_at))}</span>`;
+       </div>`;
+  } else if (isPending) {
+    actionHtml = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+         <button class="btn btn-emerald" onclick="sendPersonalDraft('${esc(d.draft_id)}')">以我身份发送</button>
+         <button class="btn" onclick="copyPersonalDraft('${esc(d.draft_id)}', this)">复制草稿</button>
+         <button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入待跟进</button>
+         <button class="btn btn-danger" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
+       </div>`;
+  } else if (isExtLimited && d.status === "failed") {
+    actionHtml = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+         <button class="btn btn-primary" onclick="copyPersonalDraft('${esc(d.draft_id)}', this)">复制草稿</button>
+         <button class="btn" onclick="markPersonalDraftManualSent('${esc(d.draft_id)}')">已手动回复</button>
+         <span style="font-size:12px;color:var(--ink-3)">${fmtTime(d.decided_at || d.updated_at)}</span>
+       </div>`;
+  } else {
+    actionHtml = `<span style="font-size:12px;color:var(--ink-3)">${d.todo_id ? ("已入待办 " + esc(d.todo_id)) : (d.superseded_by ? ("已由 " + esc(d.superseded_by) + " 替代") : fmtTime(d.decided_at || d.updated_at))}</span>`;
+  }
+
+  const showRawError = d.error_text && !(isExtLimited && /230027|230038|no permission to operate external chats|cross tenant p2p/i.test(String(d.error_text)));
 
   return `
     <div class="pc-draft-card ${d.status === 'approval_needed' ? 'is-approval' : ''} ${!isPending ? 'is-done' : ''}">
@@ -3606,18 +3649,20 @@ function renderPersonalDraftApprovalCard(d) {
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
           ${kindBadge}
           ${srcTag}
+          ${extBadge}
           ${renderBotBadge(d.bot_name, d.bot_id)}
-          ${personalDraftStatusBadge(d.status)}
+          ${statusBadge}
           <code>${esc(d.draft_id)}</code>
           <span style="font-weight:600;font-size:13.5px;color:var(--ink)">${esc(d.topic_title || srcText)}</span>
         </div>
         <span style="font-size:11.5px;color:var(--ink-3);font-family:var(--font-mono)">${esc(srcText)} · ${fmtTime(d.created_at)}</span>
       </div>
       <div class="pc-draft-quote">${esc(d.trigger_text || "(无正文)")}</div>
+      ${extNoticeHtml}
       ${anaHtml}
       ${ctxHtml}
       ${bodyHtml}
-      ${d.error_text ? `<div style="font-size:12px;color:var(--rose-ink)">异常：${esc(d.error_text)}</div>` : ""}
+      ${showRawError ? `<div style="font-size:12px;color:var(--rose-ink)">异常：${esc(d.error_text)}</div>` : ""}
       <div class="pc-draft-actions">
         ${actionHtml}
         ${linkHtml}
@@ -6910,6 +6955,8 @@ async function loadPersonalView() {
   }
   const dmOn = document.getElementById("pc-dm-on");
   if (dmOn) dmOn.checked = cfg.dm_enabled !== false;
+  const dmExtTip = document.getElementById("pc-dm-external-tip");
+  if (dmExtTip) dmExtTip.style.display = isDT ? "none" : "inline-flex";
   const gOn = document.getElementById("pc-group-on");
   if (gOn) gOn.checked = cfg.group_at_enabled !== false;
   const igAll = document.getElementById("pc-ignore-at-all");
@@ -7523,6 +7570,55 @@ async function pollPersonalNow() {
     toast("检查失败：" + e.message);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "立即检查"; }
+  }
+}
+
+async function copyPersonalDraft(draftId, btn) {
+  const ta = document.getElementById("pc-draft-ta-" + draftId);
+  const el = document.getElementById("pc-draft-text-" + draftId);
+  const txt = (ta ? ta.value : (el ? el.textContent : "")).trim();
+  if (!txt) { toast("草稿内容为空"); return; }
+  let copied = false;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(txt);
+      copied = true;
+    } catch (_) {}
+  }
+  if (!copied) {
+    const tmp = document.createElement("textarea");
+    tmp.value = txt;
+    tmp.style.position = "fixed";
+    tmp.style.opacity = "0";
+    document.body.appendChild(tmp);
+    tmp.select();
+    try { copied = document.execCommand("copy"); } catch (_) {}
+    document.body.removeChild(tmp);
+  }
+  if (!copied) { toast("复制失败，请手动选中文本复制"); return; }
+  toast("已复制草稿，可直接粘贴到飞书发送");
+  if (btn) {
+    const prev = btn.textContent;
+    btn.textContent = "已复制 ✓";
+    setTimeout(() => { btn.textContent = prev; }, 1600);
+  }
+}
+
+async function markPersonalDraftManualSent(draftId) {
+  const ta = document.getElementById("pc-draft-ta-" + draftId);
+  const txt = ta ? ta.value.trim() : "";
+  try {
+    const res = await api("/api/personal/drafts/manual-sent", {
+      method: "POST",
+      body: JSON.stringify({ draft_id: draftId, draft_text: txt }),
+    });
+    if (!res.ok) { toast(res.error || "操作失败"); return; }
+    toast("已标记为手动回复");
+    if (currentTab === "approvals") await loadApprovals();
+    if (currentTab === "personal") await loadPersonalView();
+    loadStatus().catch(() => {});
+  } catch (e) {
+    toast("操作失败：" + e.message);
   }
 }
 

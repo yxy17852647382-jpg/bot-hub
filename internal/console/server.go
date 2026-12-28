@@ -507,6 +507,8 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/api/personal/drafts/send" && r.Method == http.MethodPost:
 		s.handleDraftAction(w, r, "send")
+	case path == "/api/personal/drafts/manual-sent" && r.Method == http.MethodPost:
+		s.handleDraftAction(w, r, "manual_sent")
 	case path == "/api/personal/drafts/todo" && r.Method == http.MethodPost:
 		s.handleDraftAction(w, r, "todo")
 	case path == "/api/personal/drafts/ignore" && r.Method == http.MethodPost:
@@ -1245,6 +1247,11 @@ func (s *Server) handleDraftAction(w http.ResponseWriter, r *http.Request, actio
 	switch action {
 	case "send":
 		if err := s.custody.SendApprovedDraft(r.Context(), body.DraftID, body.DraftText); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	case "manual_sent":
+		if err := s.custody.MarkDraftManualSent(r.Context(), body.DraftID, body.DraftText); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
