@@ -1379,7 +1379,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 				}
 			}()
 		}
-	} else if appr.ActionType == "work_write" && newStatus == "approved" {
+	} else if appr.ActionType == "work_write" && (newStatus == "approved" || newStatus == "rejected") {
 		bot, ok := r.cfg.BotByID(appr.BotID)
 		if !ok {
 			return updated, true, fmt.Errorf("审批单关联的机器人 %q 已不存在", appr.BotID)
@@ -1414,9 +1414,43 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 			SenderOpenID: appr.RequesterOpenID,
 			Text:         cleanText,
 		}
-		go r.executeWorkTurn(r.baseCtx, bot, client, msg, cleanText, quotedText, chatContext, nil, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID)
+		mention := formatRequesterMention(bot.Platform, chatType, appr.RequesterOpenID, appr.RequesterName)
+		if newStatus == "rejected" {
+			go func() {
+				notice := fmt.Sprintf("%s审批单 `%s` 未获批准，本次写入请求已取消。", mention, appr.ActionID)
+				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
+			}()
+		} else {
+			ownerLabel := strings.TrimSpace(bot.OwnerName)
+			if ownerLabel == "" {
+				ownerLabel = "主人"
+			}
+			go func() {
+				notice := fmt.Sprintf("%s%s已批准审批单 `%s`，正在工作区开始执行，完成后会直接回复结果。", mention, ownerLabel, appr.ActionID)
+				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
+				r.executeWorkTurn(r.baseCtx, bot, client, msg, cleanText, quotedText, chatContext, nil, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID)
+			}()
+		}
 	}
 	return updated, true, nil
+}
+
+func formatRequesterMention(platform, chatType, openID, name string) string {
+	if chatType == "p2p" {
+		return ""
+	}
+	oid := strings.TrimSpace(openID)
+	display := strings.TrimSpace(name)
+	if im.NormalizePlatform(platform) == im.PlatformFeishu && oid != "" {
+		if display == "" {
+			display = "请求人"
+		}
+		return fmt.Sprintf(`<at user_id="%s">%s</at> `, oid, display)
+	}
+	if display != "" && !isRawPlatformID(display) {
+		return "@" + display + " "
+	}
+	return ""
 }
 
 func decodePayloadAttachments(raw any) []feishu.Attachment {
