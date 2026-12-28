@@ -29,7 +29,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/takeover"
 )
 
-var Version = "v0.2.18"
+var Version = "v0.2.19"
 
 func main() {
 	if len(os.Args) < 2 {
