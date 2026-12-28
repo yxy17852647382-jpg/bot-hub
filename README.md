@@ -31,7 +31,7 @@
 
 ### 1. 编译安装
 
-需要 Go 1.22+，以及至少一个本机 Agent CLI（`codex`、`claude` 或 `agy`）：
+需要 Go 1.26.5 或更高版本（以 [go.mod](./go.mod) 为准），以及至少一个本机 Agent CLI（`codex`、`claude` 或 `agy`）：
 
 ```bash
 git clone https://github.com/yxy17852647382-jpg/bot-hub.git
@@ -125,6 +125,10 @@ bot-hub doctor --json            # 检查本机引擎、IM 配置与后台服务
 bot-hub service status|restart|stop|uninstall
 bot-hub serve                    # 前台调试模式运行
 ```
+
+## 参与开发
+
+提交改动前，请阅读[代码提交规范](./CONTRIBUTING.md)，了解分支命名、提交信息、Go 代码检查和 PR 流程。
 
 ## License
 
