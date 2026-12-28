@@ -504,6 +504,8 @@ func runDoctor(args []string) {
 	fmt.Printf("  Feishu:  ready=%v\n", rep.FeishuReady)
 	fmt.Printf("  Engines: codex=%q claude=%q antigravity=%q\n",
 		rep.Engines[config.EngineCodex], rep.Engines[config.EngineClaude], rep.Engines[config.EngineAntigravity])
+	fmt.Printf("  Auth:    authenticated=%d/%d (%v)\n",
+		rep.AuthenticatedEngines, rep.AvailableCount, rep.EngineAuth)
 	fmt.Printf("  Service: %s (loaded=%v)\n", rep.ServiceLabel, rep.ServiceLoaded)
 	fmt.Printf("  Console: %s\n", rep.ConsoleURL)
 	for _, s := range rep.NextSteps {

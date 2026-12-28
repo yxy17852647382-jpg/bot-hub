@@ -9,26 +9,32 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/dingtalk"
+	"github.com/agent-bridge/bot-hub/internal/executor"
 )
 
 type DepStatus struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Category    string `json:"category"` // "engine" | "custody" | "takeover"
-	Required    bool   `json:"required"`
-	Installed   bool   `json:"installed"`
-	Path        string `json:"path"`
-	Version     string `json:"version"`
-	CanOneClick bool   `json:"can_one_click"`
-	InstallHint string `json:"install_hint"`
-	DownloadURL string `json:"download_url,omitempty"`
-	Detail      string `json:"detail,omitempty"`
-	StatusLabel string `json:"status_label,omitempty"`
-	StatusTone  string `json:"status_tone,omitempty"` // "green" | "amber" | "gray"
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Category      string `json:"category"` // "engine" | "custody" | "takeover"
+	Required      bool   `json:"required"`
+	Installed     bool   `json:"installed"`
+	Path          string `json:"path"`
+	Version       string `json:"version"`
+	CanOneClick   bool   `json:"can_one_click"`
+	InstallHint   string `json:"install_hint"`
+	DownloadURL   string `json:"download_url,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	StatusLabel   string `json:"status_label,omitempty"`
+	StatusTone    string `json:"status_tone,omitempty"` // "green" | "amber" | "gray"
+	AuthChecked   bool   `json:"auth_checked,omitempty"`
+	Authenticated bool   `json:"authenticated,omitempty"`
+	AuthSummary   string `json:"auth_summary,omitempty"`
+	LoginCommand  string `json:"login_command,omitempty"`
 }
 
 func probeBinVersion(bin string, args ...string) string {
@@ -42,13 +48,13 @@ func probeBinVersion(bin string, args ...string) string {
 		return ""
 	}
 	first := strings.TrimSpace(strings.Split(strings.TrimSpace(string(out)), "\n")[0])
-	if len(first) > 80 {
-		first = first[:80]
+	if rs := []rune(first); len(rs) > 80 {
+		first = string(rs[:80])
 	}
 	return first
 }
 
-func (s *Server) collectDepStatuses() []DepStatus {
+func (s *Server) collectDepStatuses(ctx context.Context, forceRefresh bool) []DepStatus {
 	hasNpm := config.DetectBinary("npm") != ""
 
 	codexPath := s.cfg.Binaries.Codex
@@ -70,14 +76,13 @@ func (s *Server) collectDepStatuses() []DepStatus {
 	dwsPath := dingtalk.DetectDWSBinary(s.cfg)
 	hasCurl := config.DetectBinary("curl") != ""
 
-	return []DepStatus{
+	items := []DepStatus{
 		{
 			ID:          "codex",
 			Name:        "Codex CLI",
 			Category:    "engine",
 			Installed:   codexPath != "",
 			Path:        codexPath,
-			Version:     probeBinVersion(codexPath, "--version"),
 			CanOneClick: hasNpm,
 			InstallHint: "npm install -g @openai/codex",
 		},
@@ -87,7 +92,6 @@ func (s *Server) collectDepStatuses() []DepStatus {
 			Category:    "engine",
 			Installed:   claudePath != "",
 			Path:        claudePath,
-			Version:     probeBinVersion(claudePath, "--version"),
 			CanOneClick: hasNpm,
 			InstallHint: "npm install -g @anthropic-ai/claude-code",
 		},
@@ -97,7 +101,6 @@ func (s *Server) collectDepStatuses() []DepStatus {
 			Category:    "engine",
 			Installed:   agyPath != "",
 			Path:        agyPath,
-			Version:     probeBinVersion(agyPath, "--version"),
 			CanOneClick: false,
 			InstallHint: "请安装 Antigravity 桌面客户端并启用 agy CLI",
 			DownloadURL: "https://antigravity.google/",
@@ -108,7 +111,6 @@ func (s *Server) collectDepStatuses() []DepStatus {
 			Category:    "custody",
 			Installed:   dwsPath != "",
 			Path:        dwsPath,
-			Version:     probeBinVersion(dwsPath, "--version"),
 			CanOneClick: hasCurl,
 			InstallHint: "curl -fsSL https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/main/scripts/install.sh | sh",
 			DownloadURL: "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli",
@@ -119,28 +121,65 @@ func (s *Server) collectDepStatuses() []DepStatus {
 			Category:    "takeover",
 			Installed:   orcaPath != "",
 			Path:        orcaPath,
-			Version:     probeBinVersion(orcaPath, "--version"),
 			CanOneClick: false,
 			InstallHint: "可选：未安装时也可直接「复制上下文」到任意 IDE / 终端继续",
 			DownloadURL: "https://orca.stably.ai/",
 		},
 	}
+
+	// Probe CLI versions & engine login states concurrently so /api/deps/status stays snappy
+	var wg sync.WaitGroup
+	for i := range items {
+		if !items[i].Installed {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			it := &items[idx]
+			it.Version = probeBinVersion(it.Path, "--version")
+			if it.Category == "engine" {
+				auth := executor.ProbeEngineAuth(ctx, s.cfg, it.ID, it.Path, forceRefresh)
+				it.AuthChecked = true
+				it.Authenticated = auth.Authenticated
+				it.AuthSummary = auth.Summary
+				it.LoginCommand = auth.LoginCommand
+				if auth.Authenticated {
+					it.StatusTone = "green"
+				} else {
+					it.StatusTone = "amber"
+					it.StatusLabel = "未登录"
+					it.Detail = auth.LoginHint
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	return items
 }
 
-func (s *Server) handleDepsStatus(w http.ResponseWriter, _ *http.Request) {
-	items := s.collectDepStatuses()
+func (s *Server) handleDepsStatus(w http.ResponseWriter, r *http.Request) {
+	forceRefresh := r.URL.Query().Get("refresh") == "1"
+	items := s.collectDepStatuses(r.Context(), forceRefresh)
 	hasEngine := false
+	hasAuthedEngine := false
 	for _, it := range items {
 		if it.Category == "engine" && it.Installed {
 			hasEngine = true
-			break
+			if it.Authenticated {
+				hasAuthedEngine = true
+			}
 		}
 	}
+	if forceRefresh && hasAuthedEngine {
+		executor.DiscoverModels(s.cfg, true)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"has_engine": hasEngine,
-		"has_npm":    config.DetectBinary("npm") != "",
-		"items":      items,
+		"ok":                true,
+		"has_engine":        hasEngine,
+		"has_authed_engine": hasAuthedEngine,
+		"has_npm":           config.DetectBinary("npm") != "",
+		"items":             items,
 	})
 }
 
@@ -242,7 +281,7 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 			"ok":     true,
 			"id":     id,
 			"output": outputStr,
-			"items":  s.collectDepStatuses(),
+			"items":  s.collectDepStatuses(r.Context(), true),
 		})
 		return
 	}
@@ -303,7 +342,7 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 		"ok":     true,
 		"id":     body.ID,
 		"output": outputStr,
-		"items":  s.collectDepStatuses(),
+		"items":  s.collectDepStatuses(r.Context(), true),
 	})
 }
 
