@@ -1,6 +1,6 @@
 BINARY := bot-hub
 BUILD_DIR := bin
-VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "v0.2.15")
+VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "v0.2.16")
 LDFLAGS := -s -w -X main.Version=$(VERSION)
 
 .PHONY: build install test clean lint
