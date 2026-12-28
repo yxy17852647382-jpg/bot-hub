@@ -60,9 +60,6 @@ type Router struct {
 	a2aMu     sync.Mutex
 	a2aStreak map[string]peerBotStreak
 
-	memeMu     sync.Mutex
-	lastMemeAt map[string]time.Time
-
 	casualHintMu     sync.Mutex
 	lastCasualHintAt map[string]time.Time
 
@@ -77,16 +74,13 @@ type peerBotStreak struct {
 }
 
 var (
-	a2aReceiptRe   = regexp.MustCompile(`(?i)^(收到|好的|明白|了解|已记录|已收到|ok|roger|noted|thanks|谢谢)[。！!.\s]*$`)
-	dtTextApprRe   = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject)\s*([a-zA-Z0-9_-]*)$`)
-	dtApprIDRe     = regexp.MustCompile(`\b([AD]-[A-Za-z0-9]{4,12})\b`)
-	newTopicCmdRe  = regexp.MustCompile(`(?i)^(/new|新话题|开启新话题|新建话题)[。！!.\s]*$`)
-	memeExplicitRe = regexp.MustCompile(`(?i)((发个|发张|来个|来张|整张|整点|给个|配个|配点|丢个|甩个).{0,6}(表情包|图)|斗图)`)
-	memeNegativeRe = regexp.MustCompile(`(?i)(别发|不要发|少发|停发|收手|太糊|太大|太小|模糊)`)
+	a2aReceiptRe  = regexp.MustCompile(`(?i)^(收到|好的|明白|了解|已记录|已收到|ok|roger|noted|thanks|谢谢)[。！!.\s]*$`)
+	dtTextApprRe  = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject)\s*([a-zA-Z0-9_-]*)$`)
+	dtApprIDRe    = regexp.MustCompile(`\b([AD]-[A-Za-z0-9]{4,12})\b`)
+	newTopicCmdRe = regexp.MustCompile(`(?i)^(/new|新话题|开启新话题|新建话题)[。！!.\s]*$`)
 )
 
 const (
-	casualMemeCooldown         = 60 * time.Second
 	casualDisabledHintCooldown = 30 * time.Minute
 	groupCasualDisabledHint    = "本群目前只处理工作与排查问题，有需求直接 @我"
 )
@@ -118,7 +112,6 @@ func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls
 		recalled:         make(map[string]time.Time),
 		ctxBuf:           newGroupContextBuffer(defaultContextBucketCap),
 		a2aStreak:        make(map[string]peerBotStreak),
-		lastMemeAt:       make(map[string]time.Time),
 		lastCasualHintAt: make(map[string]time.Time),
 	}
 	win := time.Duration(cfg.Policy.DebounceSeconds * float64(time.Second))
@@ -166,17 +159,28 @@ func (r *Router) AcquireLane(ctx context.Context, access string) (func(), error)
 
 func (r *Router) isControlMessage(msg feishu.IncomingMessage) bool {
 	bot, ok := r.cfg.BotByID(msg.BotID)
+	botID := msg.BotID
 	clean := strings.TrimSpace(msg.Text)
 	if ok {
+		botID = bot.BotID
 		clean = strings.TrimSpace(stripBotMention(msg.Text, bot.Name))
 	}
-	if newTopicCmdRe.MatchString(clean) || executor.IsStopCommand(clean) {
+	if newTopicCmdRe.MatchString(clean) || executor.IsSlashStopCommand(clean) ||
+		(r.hasChatRunning(botID, msg.ChatID) && executor.IsNaturalStopInterrupt(clean)) {
 		return true
 	}
 	if msg.Platform == im.PlatformDingTalk && msg.ChatType == "p2p" && dtTextApprRe.MatchString(strings.TrimSpace(msg.Text)) {
 		return true
 	}
 	return false
+}
+
+func (r *Router) hasChatRunning(botID, chatID string) bool {
+	chatKey := config.SanitizeBotID(botID) + "|" + chatID
+	r.runMu.Lock()
+	n := len(r.runningChat[chatKey])
+	r.runMu.Unlock()
+	return n > 0
 }
 
 func (r *Router) chatLock(botID, chatID, threadKey string) *sync.Mutex {
@@ -561,27 +565,6 @@ func (r *Router) recordSkippedMessage(bot config.BotConfig, msg feishu.IncomingM
 	})
 }
 
-func (r *Router) canSendMemeNow(botID, chatID string, explicit bool) bool {
-	if explicit {
-		return true
-	}
-	key := botID + "|" + chatID
-	r.memeMu.Lock()
-	defer r.memeMu.Unlock()
-	last, ok := r.lastMemeAt[key]
-	if !ok {
-		return true
-	}
-	return time.Since(last) >= casualMemeCooldown
-}
-
-func (r *Router) recordMemeSent(botID, chatID string) {
-	key := botID + "|" + chatID
-	r.memeMu.Lock()
-	r.lastMemeAt[key] = time.Now()
-	r.memeMu.Unlock()
-}
-
 // allowCasualDisabledHint enforces a per-(bot, chat, sender) cooldown for the
 // "work-only group" hint so repeated casual mentions by the same user do not spam the chat.
 func (r *Router) allowCasualDisabledHint(botID, chatID, senderKey string) bool {
@@ -791,8 +774,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 	}
 
-	// Handle explicit /stop command BEFORE acquiring session lock so it cancels in-flight work immediately
-	if (isP2P || isMentioned) && executor.IsStopCommand(cleanText) {
+	// Handle explicit /stop (or short stop interrupt while a task is actively running in this chat)
+	// BEFORE acquiring session lock so in-flight work can be cancelled immediately without deadlocking on chatMu.
+	if (isP2P || isMentioned) && (executor.IsSlashStopCommand(cleanText) || (r.hasChatRunning(bot.BotID, msg.ChatID) && executor.IsNaturalStopInterrupt(cleanText))) {
 		cancelled := r.cancelChatRunning(bot.BotID, msg.ChatID)
 		reply := "已收到停止指令，当前没有正在执行中的任务。"
 		if cancelled > 0 {
@@ -953,8 +937,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		defer ack.Release()
 	}
 
-	// If the matched WorkItem is currently taken over in Orca, pause automatic handling
-	if existing != nil && existing.TakenOver && !executor.IsTodoCommand(cleanText) {
+	// If the matched WorkItem is currently taken over in Orca, pause automatic handling (except explicit /todo slash command)
+	_, isSlashTodo := executor.ParseSlashTodoCommand(cleanText)
+	if existing != nil && existing.TakenOver && !isSlashTodo {
 		existingRoute := "read"
 		if existing.Access == "write" {
 			existingRoute = "write"
@@ -1024,10 +1009,6 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 
 	// Dispatch helper shared by direct read/write routes and in-turn casual escalation
 	dispatchWork := func(targetAccess, targetTitle, noteReason string) {
-		if targetAccess == "write" && executor.IsReadOnlyDeny(cleanText) && bot.EnableRead {
-			targetAccess = "read"
-			noteReason = "用户明确要求只读，已降级为读取排查"
-		}
 		if existing != nil {
 			workTitle := existing.Title
 			if strings.TrimSpace(workTitle) == "" {
@@ -1057,7 +1038,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				return
 			}
 			if !bot.EnableRead {
-				if bot.EnableWrite && isOwner && !executor.IsReadOnlyDeny(cleanText) {
+				if bot.EnableWrite && isOwner {
 					r.executeWorkTurn(ctx, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, "write", workTitle, existing, existingNote, "")
 				}
 				return
@@ -1236,8 +1217,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if bot.MemesEnabled != nil {
 			botMemesOn = *bot.MemesEnabled
 		}
-		explicitMeme := memeExplicitRe.MatchString(cleanText) && !memeNegativeRe.MatchString(cleanText)
-		allowMeme := botMemesOn && client != nil && r.canSendMemeNow(bot.BotID, msg.ChatID, explicitMeme)
+		allowMeme := botMemesOn && client != nil
 		// Allow in-turn escalation from casual -> read/write on direct/mentioned/active-work conversations
 		canEscRead := bot.EnableRead && (isP2P || isMentioned || existing != nil)
 		canEscWrite := bot.EnableWrite && (isP2P || isMentioned || existing != nil)
@@ -1264,7 +1244,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			status = "failed"
 			execExtra = fmt.Sprintf("消息回发失败：%v", sendErr)
 		}
-		// 进入 casual 分支即表示当前私聊或群聊已开启闲聊；按总开关 + 冷却 + 语境判断选择性附发表情包
+		// 进入 casual 分支即表示当前私聊或群聊已开启闲聊；按总开关与语境判断选择性附发表情包
 		if status == "done" && allowMeme && memeQuery != "" {
 			memeCfg := config.Config{
 				Memes: r.cfg.Memes,
@@ -1284,7 +1264,6 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			memeDir := filepath.Join(r.cfg.Service.BotHubRoot, "memes")
 			if meme := feishu.PickMemeSmart(ctx, &memeCfg, memeDir, filepath.Join(r.cfg.RuntimeDir(), "meme-cache"), memeQuery); meme != nil {
 				if _, upErr := client.UploadAndSendImage(ctx, meme.Path, msg.MessageID, msg.ChatID, false); upErr == nil {
-					r.recordMemeSent(bot.BotID, msg.ChatID)
 					tag := fmt.Sprintf("已附发表情包（%s）", memeQuery)
 					if execExtra != "" {
 						execExtra += " · " + tag

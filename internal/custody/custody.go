@@ -524,6 +524,64 @@ func truncateRunesCustody(s string, max int) string {
 	return string(r[:max]) + "…"
 }
 
+func isFeishuGroupAtAllOnly(item feishu.UserSearchMessage, ownerOpenID, ownerDisplayName string) bool {
+	hasAtAll := false
+	hasDirectOwner := false
+	cleanOwnerName := strings.TrimSpace(ownerDisplayName)
+	for _, mt := range item.Mentions {
+		key := strings.TrimSpace(mt.Key)
+		oid := strings.TrimSpace(mt.OpenID)
+		name := strings.TrimSpace(mt.Name)
+		if key == "@_all" || strings.EqualFold(oid, "all") || name == "所有人" || strings.EqualFold(name, "all") {
+			hasAtAll = true
+			continue
+		}
+		if ownerOpenID != "" && oid != "" && oid == ownerOpenID {
+			hasDirectOwner = true
+		} else if cleanOwnerName != "" && cleanOwnerName != "我" && name != "" && strings.EqualFold(name, cleanOwnerName) {
+			hasDirectOwner = true
+		}
+	}
+	if hasDirectOwner {
+		return false
+	}
+	if hasAtAll {
+		return true
+	}
+	if strings.Contains(item.ContentRaw, `"@_all"`) || strings.Contains(item.ContentRaw, `"user_id":"all"`) ||
+		strings.Contains(item.Text, "@所有人") || strings.Contains(item.Text, "@_all") {
+		if cleanOwnerName != "" && cleanOwnerName != "我" && strings.Contains(strings.ToLower(item.Text), "@"+strings.ToLower(cleanOwnerName)) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func isDingTalkGroupAtAllOnly(text, ownerName string) bool {
+	hasAtAll := strings.Contains(text, "@所有人")
+	if !hasAtAll {
+		low := strings.ToLower(text)
+		if idx := strings.Index(low, "@all"); idx >= 0 {
+			after := idx + len("@all")
+			if after >= len(low) {
+				hasAtAll = true
+			} else {
+				ch := low[after]
+				hasAtAll = !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.')
+			}
+		}
+	}
+	if !hasAtAll {
+		return false
+	}
+	cleanOwner := strings.TrimSpace(ownerName)
+	if cleanOwner != "" && cleanOwner != "我" && strings.Contains(strings.ToLower(text), "@"+strings.ToLower(cleanOwner)) {
+		return false
+	}
+	return true
+}
+
 func formatChatContextPreview(lines []string, maxRunes int) string {
 	if len(lines) == 0 {
 		return ""
@@ -686,7 +744,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		if ownerOpenID != "" && item.SenderOpenID == ownerOpenID {
 			continue
 		}
-		if pc.IgnoreAtAll && item.ChatType != "p2p" && (strings.Contains(item.Text, "@所有人") || strings.Contains(item.Text, "@all")) {
+		if pc.IgnoreAtAll && item.ChatType != "p2p" && isFeishuGroupAtAllOnly(item, ownerOpenID, ownerDisplayName) {
 			continue
 		}
 		if m.store.IsPersonalMessageSeen(item.MessageID) {
@@ -1145,6 +1203,11 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		})
 	}
 
+	ownerName := strings.TrimSpace(st.UserName)
+	if ownerName == "" {
+		ownerName = "我"
+	}
+
 	type dtBatch struct {
 		rawCID   string
 		chatType string
@@ -1160,6 +1223,9 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			continue
 		}
 		if it.CreateMs > 0 && it.CreateMs < triggerCursorMs {
+			continue
+		}
+		if pc.IgnoreAtAll && it.ChatType != "p2p" && isDingTalkGroupAtAllOnly(it.Text, ownerName) {
 			continue
 		}
 		seenKey := "dt:" + it.MessageID
@@ -1180,10 +1246,6 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		b.items = append(b.items, it)
 	}
 
-	ownerName := strings.TrimSpace(st.UserName)
-	if ownerName == "" {
-		ownerName = "我"
-	}
 	var deferCursor float64
 	now := time.Now()
 	created := 0
