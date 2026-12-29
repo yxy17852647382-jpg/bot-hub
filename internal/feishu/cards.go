@@ -39,8 +39,8 @@ func BuildApprovalCard(
 			statusText = "已发送"
 		}
 		headerColor = "green"
-	case "ignored":
-		statusText = "已忽略"
+	case "silent":
+		statusText = "静默"
 		headerColor = "grey"
 	case "rejected":
 		statusText = "已拒绝"
@@ -84,7 +84,7 @@ func BuildApprovalCard(
 			if len(copyURL) > 0 {
 				add("复制草稿", "default", "copy")
 			}
-			add("忽略", "default", "ignore")
+			add("静默", "default", "ignore")
 			add("收入跟进", "default", "todo")
 		} else {
 			add("拒绝", "danger", "reject")

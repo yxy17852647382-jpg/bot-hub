@@ -127,12 +127,15 @@ func (c *BotClient) SetRecallHandler(onRecall func(botID, chatID, messageID stri
 	c.onMessageRecall = onRecall
 }
 
-// StartWS starts the Feishu WebSocket long-connection receiver (messages + interactive card callbacks).
-func (c *BotClient) StartWS(ctx context.Context) error {
-	if c.AppID == "" || c.AppSecret == "" {
-		return fmt.Errorf("feishu app_id/app_secret not configured for bot %s", c.BotID)
-	}
-	disp := dispatcher.NewEventDispatcher("", "").
+func (c *BotClient) eventDispatcher() *dispatcher.EventDispatcher {
+	disp := dispatcher.NewEventDispatcher("", "")
+	// 平台通知只确认接收，不触发消息路由、群配置或审查记录。
+	disp.OnP2MessageReactionCreatedV1(func(context.Context, *larkim.P2MessageReactionCreatedV1) error { return nil })
+	disp.OnP2MessageReactionDeletedV1(func(context.Context, *larkim.P2MessageReactionDeletedV1) error { return nil })
+	disp.OnP2ChatMemberBotAddedV1(func(context.Context, *larkim.P2ChatMemberBotAddedV1) error { return nil })
+	disp.OnP2ChatAccessEventBotP2pChatEnteredV1(func(context.Context, *larkim.P2ChatAccessEventBotP2pChatEnteredV1) error { return nil })
+
+	return disp.
 		OnP2MessageReceiveV1(func(evCtx context.Context, ev *larkim.P2MessageReceiveV1) error {
 			if ev == nil || ev.Event == nil || ev.Event.Message == nil {
 				return nil
@@ -198,9 +201,15 @@ func (c *BotClient) StartWS(ctx context.Context) error {
 			}
 			return resp, nil
 		})
+}
 
+// StartWS starts the Feishu WebSocket long-connection receiver (messages + interactive card callbacks).
+func (c *BotClient) StartWS(ctx context.Context) error {
+	if c.AppID == "" || c.AppSecret == "" {
+		return fmt.Errorf("feishu app_id/app_secret not configured for bot %s", c.BotID)
+	}
 	wsOpts := []larkws.ClientOption{
-		larkws.WithEventHandler(disp),
+		larkws.WithEventHandler(c.eventDispatcher()),
 		larkws.WithLogLevel(larkcore.LogLevelWarn),
 		larkws.WithOnReady(func() {
 			c.setConnState("connected", true, "")

@@ -654,17 +654,6 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ruleByChat := make(map[string]store.PersonalCustodyRule, len(rules))
-	ruleByOpenID := make(map[string]store.PersonalCustodyRule, len(rules))
-	for _, r := range rules {
-		if r.ChatID != "" {
-			ruleByChat[r.ChatID] = r
-		}
-		if r.ChatType == "p2p" && r.TargetOpenID != "" {
-			ruleByOpenID[r.TargetOpenID] = r
-		}
-	}
-
 	var allItems []feishu.UserSearchMessage
 	var lastErr error
 
@@ -719,6 +708,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	// Filter & group unseen incoming messages by chat_id so multi-message bursts are
 	// combined into a single context-aware draft instead of fragmented per-line drafts.
 	type feishuBatch struct {
+		policy   personalPolicy
 		chatID   string
 		chatType string
 		items    []feishu.UserSearchMessage
@@ -731,44 +721,36 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		if item.MessageID == "" || seenInPoll[item.MessageID] {
 			continue
 		}
-		hasMedia := len(feishu.ExtractMediaRefs(item.MessageType, item.ContentRaw)) > 0
-		if strings.TrimSpace(item.Text) == "" && !hasMedia {
-			continue
-		}
-		if strings.TrimSpace(item.Text) == "" {
-			if item.MessageType == "file" {
-				item.Text = "[文件]"
-			} else {
-				item.Text = "[图片]"
-			}
-		}
 		seenInPoll[item.MessageID] = true
-		st := strings.ToLower(strings.TrimSpace(item.SenderType))
-		if st == "bot" || st == "app" || st == "system" || strings.HasPrefix(item.SenderOpenID, "cli_") {
+		cid := strings.TrimSpace(item.ChatID)
+		if cid == "" {
 			continue
 		}
 		if ownerOpenID != "" && item.SenderOpenID == ownerOpenID {
-			m.ownerMessage(item.ChatID, item.ChatType, item.RootID, item.ParentID, item.CreateTimeMs)
+			m.ownerMessage(cid, item.ChatType, item.RootID, item.ParentID, item.CreateTimeMs)
 			continue
 		}
-		if pc.IgnoreAtAll && item.ChatType != "p2p" && isFeishuGroupAtAllOnly(item, ownerOpenID, ownerDisplayName) {
-			continue
+		hasMedia := len(feishu.ExtractMediaRefs(item.MessageType, item.ContentRaw)) > 0
+		if hasMedia && strings.TrimSpace(item.Text) == "" {
+			item.Text = "[图片]"
+			if item.MessageType == "file" {
+				item.Text = "[文件]"
+			}
 		}
-		if m.store.IsPersonalMessageSeen(item.MessageID) {
-			continue
+		msg := im.IncomingMessage{Platform: im.PlatformFeishu, ChatID: cid, ChatType: item.ChatType, ChatName: item.ChatName,
+			MessageID: item.MessageID, MessageType: item.MessageType, SenderType: item.SenderType, SenderName: item.SenderName,
+			SenderOpenID: item.SenderOpenID, Text: item.Text, CreateTimeMs: item.CreateTimeMs, Mentions: item.Mentions}
+		policy, handle, err := m.receivePersonal(pc, rules, msg, isFeishuGroupAtAllOnly(item, ownerOpenID, ownerDisplayName))
+		if err != nil {
+			return nil, err
 		}
-		if item.ChatType != "p2p" && m.shouldYieldToBot(im.PlatformFeishu, item.ChatID, item.MessageID, item.Text, item.Mentions) {
-			m.store.MarkPersonalMessageSeen(item.MessageID, item.ChatID, item.ChatType)
-			continue
-		}
-		cid := strings.TrimSpace(item.ChatID)
-		if cid == "" {
+		if !handle {
 			continue
 		}
 		key := cid + "|" + topic(item.ChatType, item.SenderOpenID, item.RootID, item.ParentID)
 		b, ok := batches[key]
 		if !ok {
-			b = &feishuBatch{chatID: cid, chatType: item.ChatType}
+			b = &feishuBatch{chatID: cid, chatType: item.ChatType, policy: policy}
 			batches[key] = b
 			batchOrder = append(batchOrder, key)
 		}
@@ -829,48 +811,10 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			}
 		}
 
-		botID := pc.DefaultBotID
-		mode := pc.DefaultDMMode
-		allowCasual := pc.DMAllowCasual
-		if b.chatType != "p2p" {
-			mode = pc.DefaultGroupMode
-			allowCasual = pc.GroupAllowCasual
-		}
-		if rule, ok := ruleByChat[cid]; ok {
-			if rule.Mode != "" {
-				mode = rule.Mode
-			}
-			if rule.BotID != "" {
-				botID = rule.BotID
-			}
-			allowCasual = rule.AllowCasual
-		} else if b.chatType == "p2p" {
-			if rule, ok := ruleByOpenID[senderOpenID]; ok {
-				if rule.Mode != "" {
-					mode = rule.Mode
-				}
-				if rule.BotID != "" {
-					botID = rule.BotID
-				}
-				allowCasual = rule.AllowCasual
-			}
-		}
-		markBatchSeen := func() {
-			for _, it := range b.items {
-				m.store.MarkPersonalMessageSeen(it.MessageID, cid, b.chatType)
-			}
-		}
-		if mode == "" || mode == "ignore" {
-			markBatchSeen()
-			continue
-		}
-
-		execBot, ok := m.resolvePlatformBot(im.PlatformFeishu, botID)
-		if !ok {
-			execBot = bot
-		}
-		if !execBot.IsEnabled() {
-			continue
+		execBot, mode, allowCasual := b.policy.bot, b.policy.mode, b.policy.allowCasual
+		ids := make([]string, 0, len(b.items))
+		for _, it := range b.items {
+			ids = append(ids, it.MessageID)
 		}
 
 		// Pull recent bidirectional conversation history for accurate context and owner-reply detection
@@ -884,15 +828,17 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		ownerRepliedAfter := false
 		if ownerOpenID != "" && latest.CreateTimeMs > 0 {
 			for _, h := range history {
-				if h.SenderOpenID == ownerOpenID && h.CreateTimeMs > latest.CreateTimeMs {
+				if h.SenderOpenID == ownerOpenID && h.CreateTimeMs > latest.CreateTimeMs && ownerReply(b.chatType, latest.MessageID, h.RootID, h.ParentID) {
 					ownerRepliedAfter = true
 					break
 				}
 			}
 		}
 		if ownerRepliedAfter {
-			markBatchSeen()
-			m.store.OwnerReplied(cid, topicKey, latest.CreateTimeMs+1)
+			if err := m.store.FinishPersonalReceipt(execBot.BotID, cid, b.chatType, ids, "owner_replied", "本人已回复，无需代发"); err != nil {
+				return nil, err
+			}
+			m.store.ClosePersonalBefore(cid, topicKey, latest.CreateTimeMs+1, true)
 			continue
 		}
 
@@ -987,14 +933,13 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			attachments = attachments[:6]
 		}
 
-		ids := make([]string, 0, len(b.items))
-		for _, it := range b.items {
-			ids = append(ids, it.MessageID)
-		}
 		d := store.PersonalDraft{ChatID: cid, ChatType: b.chatType, ChatName: chatName, SenderOpenID: senderOpenID, SenderName: senderName,
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, ChatAppLink: feishu.ChatAppLink(brand, cid), IsExternal: isExternal, TopicKey: topicKey, SourceMS: latest.CreateTimeMs}
-		if added, err := m.enqueue(d, ids, personalPlan{Owner: ownerOpenID, AllowCasual: allowCasual, Attachments: attachments}); err != nil {
+		if added, err := m.enqueue(d, ids, personalPlan{
+			Owner: ownerOpenID, AllowCasual: allowCasual, Attachments: attachments,
+			SenderIsBot: im.IsBotSender(latest.SenderType, senderOpenID),
+		}); err != nil {
 			markDefer(b.chatType, earliest.CreateTimeMs)
 			lastErr = err
 		} else if added {
@@ -1067,13 +1012,6 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
-	ruleByChat := make(map[string]store.PersonalCustodyRule, len(rules))
-	for _, r := range rules {
-		if r.ChatID != "" {
-			ruleByChat[r.ChatID] = r
-		}
-	}
-
 	// Keep bidirectional messages per chat for context & owner-reply detection
 	chatHistory := make(map[string][]dingtalk.DWSMessage)
 	for _, it := range items {
@@ -1093,6 +1031,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	}
 
 	type dtBatch struct {
+		policy   personalPolicy
 		rawCID   string
 		chatType string
 		items    []dingtalk.DWSMessage
@@ -1100,32 +1039,33 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	batchOrder := make([]string, 0)
 	batches := make(map[string]*dtBatch)
 	for _, it := range items {
-		if it.MessageID == "" || strings.TrimSpace(it.Text) == "" || it.ChatID == "" {
+		if it.MessageID == "" || it.ChatID == "" {
 			continue
 		}
 		if st.UserID != "" && it.SenderID == st.UserID {
 			m.ownerMessage("dt:"+it.ChatID, it.ChatType, it.RootID, it.ParentID, it.CreateMs)
 			continue
 		}
+		if it.ChatType == "group" && !it.AtMe {
+			continue
+		}
 		if it.CreateMs > 0 && it.CreateMs < triggerCursorMs {
 			continue
 		}
-		if pc.IgnoreAtAll && it.ChatType != "p2p" && isDingTalkGroupAtAllOnly(it.Text, ownerName) {
-			continue
+		msg := im.IncomingMessage{Platform: im.PlatformDingTalk, ChatID: it.ChatID, ChatType: it.ChatType, ChatName: it.ChatName,
+			MessageID: it.MessageID, MessageType: it.MessageType, SenderType: it.SenderType, SenderName: it.SenderName,
+			SenderOpenID: it.SenderID, Text: it.Text, CreateTimeMs: it.CreateMs}
+		policy, handle, err := m.receivePersonal(pc, rules, msg, isDingTalkGroupAtAllOnly(it.Text, ownerName))
+		if err != nil {
+			return nil, err
 		}
-		seenKey := "dt:" + it.MessageID
-		if m.store.IsPersonalMessageSeen(seenKey) {
-			continue
-		}
-		scopedChatID := "dt:" + it.ChatID
-		if it.ChatType != "p2p" && m.shouldYieldToBot(im.PlatformDingTalk, it.ChatID, it.MessageID, it.Text, nil) {
-			m.store.MarkPersonalMessageSeen(seenKey, scopedChatID, it.ChatType)
+		if !handle {
 			continue
 		}
 		key := it.ChatID + "|" + topic(it.ChatType, it.SenderID, it.RootID, it.ParentID)
 		b, ok := batches[key]
 		if !ok {
-			b = &dtBatch{rawCID: it.ChatID, chatType: it.ChatType}
+			b = &dtBatch{rawCID: it.ChatID, chatType: it.ChatType, policy: policy}
 			batches[key] = b
 			batchOrder = append(batchOrder, key)
 		}
@@ -1160,49 +1100,23 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			}
 		}
 
-		markBatchSeen := func() {
-			for _, it := range b.items {
-				m.store.MarkPersonalMessageSeen("dt:"+it.MessageID, scopedChatID, b.chatType)
-			}
-		}
-
-		botID := pc.DefaultBotID
-		mode := pc.DefaultDMMode
-		allowCasual := pc.DMAllowCasual
-		if b.chatType != "p2p" {
-			mode = pc.DefaultGroupMode
-			allowCasual = pc.GroupAllowCasual
-		}
-		if rule, ok := ruleByChat[scopedChatID]; ok {
-			if rule.Mode != "" {
-				mode = rule.Mode
-			}
-			if rule.BotID != "" {
-				botID = rule.BotID
-			}
-			allowCasual = rule.AllowCasual
-		}
-		if mode == "" || mode == "ignore" {
-			markBatchSeen()
-			continue
-		}
-		execBot, ok := m.resolvePlatformBot(im.PlatformDingTalk, botID)
-		if !ok || !execBot.IsEnabled() {
-			markBatchSeen()
-			continue
+		execBot, mode, allowCasual := b.policy.bot, b.policy.mode, b.policy.allowCasual
+		ids := make([]string, 0, len(b.items))
+		for _, it := range b.items {
+			ids = append(ids, "dt:"+it.MessageID)
 		}
 
 		topicKey := topic(b.chatType, latest.SenderID, latest.RootID, latest.ParentID)
 		var history []dingtalk.DWSMessage
 		for _, h := range chatHistory[rawCID] {
-			if b.chatType == "p2p" || inTopic(topicKey, h.SenderID, st.UserID, h.MessageID, h.RootID, h.ParentID) {
+			if h.ParentID == latest.MessageID || inTopic(topicKey, h.SenderID, st.UserID, h.MessageID, h.RootID, h.ParentID) {
 				history = append(history, h)
 			}
 		}
 		ownerRepliedAfter := false
 		if st.UserID != "" && latest.CreateMs > 0 {
 			for _, h := range history {
-				if h.SenderID == st.UserID && h.CreateMs > latest.CreateMs {
+				if h.SenderID == st.UserID && h.CreateMs > latest.CreateMs && ownerReply(b.chatType, latest.MessageID, h.RootID, h.ParentID) {
 					ownerRepliedAfter = true
 					break
 				}
@@ -1221,8 +1135,10 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		}
 
 		if ownerRepliedAfter {
-			markBatchSeen()
-			m.store.OwnerReplied(scopedChatID, topicKey, latest.CreateMs+1)
+			if err := m.store.FinishPersonalReceipt(execBot.BotID, scopedChatID, b.chatType, ids, "owner_replied", "本人已回复，无需代发"); err != nil {
+				return nil, err
+			}
+			m.store.ClosePersonalBefore(scopedChatID, topicKey, latest.CreateMs+1, true)
 			continue
 		}
 
@@ -1287,14 +1203,13 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			}
 		}
 
-		ids := make([]string, 0, len(b.items))
-		for _, it := range b.items {
-			ids = append(ids, "dt:"+it.MessageID)
-		}
 		d := store.PersonalDraft{ChatID: scopedChatID, ChatType: b.chatType, ChatName: chatName, SenderOpenID: latest.SenderID, SenderName: latest.SenderName,
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, TopicKey: topicKey, SourceMS: latest.CreateMs}
-		if added, err := m.enqueue(d, ids, personalPlan{Owner: st.UserID, AllowCasual: allowCasual, Attachments: attachments}); err != nil {
+		if added, err := m.enqueue(d, ids, personalPlan{
+			Owner: st.UserID, AllowCasual: allowCasual, Attachments: attachments,
+			SenderIsBot: im.IsBotSender(latest.SenderType, latest.SenderID),
+		}); err != nil {
 			return nil, err
 		} else if added {
 			created++
@@ -1462,7 +1377,7 @@ func (m *Manager) ConvertDraftToTodo(ctx context.Context, draftID string) (strin
 }
 
 func (m *Manager) IgnoreDraft(ctx context.Context, draftID string) error {
-	d, claimed, err := m.store.ClaimPersonalDraft(draftID, "ignored")
+	d, claimed, err := m.store.ClaimPersonalDraft(draftID, "silent")
 	if err != nil {
 		return err
 	}
@@ -1472,5 +1387,5 @@ func (m *Manager) IgnoreDraft(ctx context.Context, draftID string) error {
 	if !claimed {
 		return fmt.Errorf("草稿 %s 已处理（当前状态：%s）", draftID, d.Status)
 	}
-	return m.store.UpdatePersonalDraftStatus(draftID, "ignored", "", "", "")
+	return m.store.UpdatePersonalDraftStatus(draftID, "silent", "", "", "")
 }

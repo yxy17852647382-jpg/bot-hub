@@ -501,6 +501,14 @@
   .badge-purple { background: #f3eefe; color: #6d28d9; }
   .badge-rose { background: var(--rose-soft); color: var(--rose-ink); }
   .badge-gray { background: var(--surface-subtle); color: var(--ink-2); }
+  .review-badge::before {
+    content: ""; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--review-dot, var(--ink-3));
+  }
+  .review-badge.badge-green { --review-dot: var(--emerald); }
+  .review-badge.badge-blue { --review-dot: var(--sky); }
+  .review-badge.badge-amber { --review-dot: var(--amber); }
+  .review-badge.badge-rose { --review-dot: var(--rose); }
   .bot-pill {
     display: inline-flex; align-items: center; gap: 5px;
     font-size: 11px; font-weight: 600; line-height: 1.5;
@@ -780,18 +788,38 @@
   .mon-kpi-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--ink-3); font-weight: 500; }
   .mon-kpi-val { font-size: 22px; font-weight: 700; letter-spacing: -0.025em; color: var(--ink); line-height: 1.2; white-space: nowrap; }
   .mon-kpi-sub { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 18px; line-height: 18px; }
+  #view-monitor .container-narrow { container: monitor / inline-size; }
   .mon-split-main { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
-  @media (max-width: 1020px) { .mon-split-main { grid-template-columns: 1fr; } }
-  .mon-chart-wrap { display: flex; align-items: stretch; gap: 5px; height: 146px; padding: 10px 10px 4px; }
-  .mon-bar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; height: 100%; gap: 6px; }
+  @container monitor (max-width: 840px) { .mon-split-main { grid-template-columns: minmax(0, 1fr); } }
+  .mon-trend { display: flex; flex-direction: column; gap: 14px; container: trend / inline-size; }
+  .mon-trend-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+  #mon-stats-summary { color: var(--ink-3); font-size: 12px; }
+  .mon-chart-wrap { display: flex; align-items: stretch; gap: clamp(2px, 1cqi, 6px); flex: 1; min-height: 146px; padding: 8px 12px 4px; }
+  .mon-bar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .mon-bar-track { width: 100%; max-width: 24px; flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; border-bottom: 1px solid var(--border-soft); padding-bottom: 1px; }
-  .mon-bar-ok { width: 100%; background: var(--accent-teal); border-radius: 3px 3px 1px 1px; min-height: 0; transition: height 220ms var(--ease); opacity: 0.85; }
-  .mon-bar-err { width: 100%; background: var(--rose); border-radius: 3px 3px 0 0; min-height: 0; transition: height 220ms var(--ease); }
-  .mon-bar-col:hover .mon-bar-ok { opacity: 1; }
+  .mon-bar-track > span { min-height: 3px; border-radius: 2px; opacity: .85; }
+  .mon-bar-col:hover .mon-bar-track > span { opacity: 1; }
+  .mon-bar-track:empty::after { content: ""; height: 2px; background: var(--border-soft); }
+  .mon-legend { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 8px; }
+  .mon-status { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+  .mon-status::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--color); flex-shrink: 0; }
+  .mon-status b { color: var(--ink); font-weight: 600; }
+  #mon-route-breakdown { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); padding-top: 12px; border-top: 1px solid var(--border-soft); }
+  #mon-route-breakdown span { display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--ink-2); font-size: 12px; }
+  #mon-route-breakdown span + span { border-left: 1px solid var(--border); }
+  #mon-route-breakdown b { font-size: 14px; color: var(--ink); }
+  @container trend (max-width: 539px) {
+    .mon-legend { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    #mon-route-breakdown span { flex-direction: column; gap: 1px; }
+  }
+  @container trend (max-width: 390px) {
+    .mon-bar-col .sparse-label { visibility: hidden; }
+  }
+  @container trend (max-width: 270px) {
+    .mon-legend { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    #mon-route-breakdown span { font-size: 11px; }
+  }
   .mon-bar-lbl { height: 16px; line-height: 16px; font-size: 10.5px; color: var(--ink-3); font-family: var(--font-mono); white-space: nowrap; overflow: visible; text-align: center; flex-shrink: 0; }
-  .mon-slot-bar { height: 6px; border-radius: 999px; background: var(--surface-subtle); overflow: hidden; margin-top: 4px; }
-  .mon-slot-fill { height: 100%; border-radius: 999px; background: var(--accent-teal); transition: width 220ms var(--ease); }
-  .mon-slot-fill.warn { background: var(--amber); }
   .mon-log-box {
     background: #17181c;
     color: #d7dae2;
@@ -821,12 +849,35 @@
   .mon-alert-detail { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
   .mon-funnel-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
   .mon-chats-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
-  @media (max-width: 1120px) { .mon-chats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .mon-funnel-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-  @media (max-width: 600px) { .mon-funnel-grid, .mon-chats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @container monitor (max-width: 1100px) {
+    .mon-funnel-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .mon-chats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @container monitor (max-width: 690px) {
+    .mon-chats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @container monitor (max-width: 570px) {
+    .mon-funnel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @container monitor (max-width: 415px) {
+    .mon-chats-grid { grid-template-columns: minmax(0, 1fr); }
+    .mon-funnel-grid { gap: 6px; }
+    .mon-funnel-grid .mon-mini-stat { padding: 9px; }
+  }
   .mon-mini-stat { min-width: 0; padding: 11px 13px; border-radius: 10px; background: var(--canvas-bg); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 3px; }
   .mon-mini-lbl { font-size: 11.5px; color: var(--ink-3); }
   .mon-mini-val { font-size: 18px; font-weight: 700; color: var(--ink); font-family: var(--font-mono); line-height: 1.25; }
-  .mon-mini-sub { font-size: 11px; color: var(--ink-3); }
+  .mon-chat { text-align: left; cursor: pointer; color: inherit; font: inherit; }
+  .mon-chat:hover, .mon-chat:focus-visible { background: var(--accent-teal-soft); border-color: var(--accent-teal); }
+  .mon-chat-head, .mon-chat-info { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .mon-chat-head strong, .mon-chat-info small, #msg-chat-filter span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mon-chat-head strong { font-size: 12px; }
+  .mon-chat-info small { font-size: 11.5px; color: var(--ink-3); }
+  .mon-chat-info .mon-mini-val { white-space: nowrap; }
+  .mon-chat-statuses { display: flex; gap: 4px 10px; flex-wrap: wrap; margin-top: 3px; }
+  .mon-chat-statuses .mon-status { font-size: 11.5px; }
+  #msg-chat-filter:not([hidden]) { display: flex; align-items: center; gap: 8px; justify-content: space-between; text-align: left; background: var(--accent-teal-soft); border: 0; color: var(--emerald-ink); font: inherit; font-size: 12px; border-radius: 7px; padding: 7px 9px; cursor: pointer; }
+  #msg-chat-filter::after { content: "×"; font-size: 15px; }
   details.adv-fold {
     border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface);
     overflow: hidden;
@@ -1290,12 +1341,12 @@
     .drawer-header, .drawer-body, .drawer-footer { padding-left: 16px; padding-right: 16px; }
   }
 
-  .work-toolbar > div,.work-meta,.history-label,.work-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-  .work-toolbar > div > span { width:26px; font-size:11.5px; color:var(--ink-3); }
-  .work-toolbar .seg-group,.work-toolbar select { flex:1; min-width:0; }
-  .work-toolbar .seg-btn { flex:1; padding:5px 2px; justify-content:center; font-size:12px; }
-  .work-toolbar select { height:31px; font-size:12px; }
-  .work-toolbar .seg-btn span,.turn-count,.work-meta,.history-label { font-size:11.5px; color:var(--ink-3); font-weight:400; }
+  .list-toolbar > div,.work-meta,.history-label,.work-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .list-toolbar > div > span { width:26px; font-size:11.5px; color:var(--ink-3); }
+  .list-toolbar .seg-group,.list-toolbar select { flex:1; min-width:0; }
+  .list-toolbar .seg-btn { flex:1; padding:5px 0; min-width:0; justify-content:center; font-size:12px; }
+  .list-toolbar select { height:31px; font-size:12px; }
+  .work-meta,.history-label { font-size:11.5px; color:var(--ink-3); font-weight:400; }
   .messages-split > * { min-width:0; min-height:0; }
   .work-row { display:block; text-align:left; width:100%; border:0; border-bottom:1px solid var(--border-soft); background:none; font:inherit; }
   .msg-row.active { background:var(--accent-teal-soft); box-shadow:inset 3px 0 0 var(--accent-teal); }
@@ -1319,6 +1370,13 @@
   .more-rows { display:block; margin:10px auto; }
   #work-new { position:absolute; bottom:12px; align-self:center; }
   #work-new[hidden],.back-list { display:none; }
+  @media (min-width: 761px) and (max-width: 960px) {
+    #view-messages .messages-split { grid-template-columns: 340px minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+  }
+  @media (max-height: 570px) {
+    #view-messages .list-pane { overflow-y: auto; }
+    #msg-list { flex: none; overflow: visible; }
+  }
   @media(max-width:760px){
     #view-works .messages-split,#view-messages .messages-split { display:flex; flex-direction:column; }
     .messages-split .list-pane,.messages-split .detail-pane { flex:1; min-height:0; }
@@ -1503,19 +1561,14 @@
 
           <!-- TIER 3: TRAFFIC TREND + MODEL LATENCY RANKING -->
           <div class="mon-split-main">
-            <div class="card" style="display:flex;flex-direction:column;gap:12px;height:100%">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                <div style="display:flex;align-items:center;gap:8px">
-                  <div class="card-title" style="margin:0">消息与执行趋势</div>
-                  <span id="mon-stats-summary" style="font-size:12px;color:var(--ink-3)"></span>
-                </div>
-                <div style="display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--ink-3)">
-                  <span style="display:inline-flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:2px;background:var(--accent-teal);display:inline-block"></span>正常</span>
-                  <span style="display:inline-flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:2px;background:var(--rose);display:inline-block"></span>异常</span>
-                </div>
+            <div class="card mon-trend">
+              <div class="mon-trend-head">
+                <div class="card-title" style="margin:0">消息处理趋势</div>
+                <span id="mon-stats-summary"></span>
               </div>
+              <div class="mon-legend" id="mon-legend"></div>
               <div class="mon-chart-wrap" id="mon-timeline-chart"></div>
-              <div id="mon-route-breakdown" style="display:flex;flex-direction:column;gap:8px;padding-top:4px"></div>
+              <div id="mon-route-breakdown" role="group" aria-label="意图分布"></div>
             </div>
 
             <div class="card" style="display:flex;flex-direction:column;gap:10px;height:100%">
@@ -1530,7 +1583,7 @@
           <!-- TIER 4: TOP 5 ACTIVE CHATS (CARD STRIP) -->
           <div class="card" style="display:flex;flex-direction:column;gap:10px">
             <div style="display:flex;align-items:center;justify-content:space-between">
-              <div class="card-title" style="margin:0">最活跃群聊 / 来源 Top 5</div>
+              <div class="card-title" style="margin:0">最活跃会话 Top 5</div>
               <span id="mon-chats-win" style="font-size:11.5px;color:var(--ink-3)">近 24h</span>
             </div>
             <div id="mon-chats-table-wrap"></div>
@@ -1539,7 +1592,7 @@
           <!-- TIER 5: PERSONAL CUSTODY CONVERSION (PER-PLATFORM) -->
           <div class="card" style="display:flex;flex-direction:column;gap:12px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <div class="card-title" style="margin:0">个人托管转化概览</div>
+              <div class="card-title" style="margin:0">个人托管概览</div>
               <span id="mon-funnel-win" style="font-size:11.5px;color:var(--ink-3)">近 24h</span>
             </div>
             <div id="mon-personal-funnel" style="display:flex;flex-direction:column;gap:12px"></div>
@@ -1583,40 +1636,35 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">对话审查</h1>
-          <span class="info-tip tip-left" data-tip="按轮查看机器人收到的请求和回复，支持按机器人、来源和对话类型筛选。">i</span>
+          <span class="info-tip tip-left" data-tip="查看机器人和个人托管收到的消息、规则或模型的静默原因及实际回复。">i</span>
         </div>
         <button class="btn" onclick="loadMessages()">刷新</button>
       </div>
       <div class="bot-filter-bar" id="bot-tabs-messages"></div>
       <div class="messages-split">
         <div class="list-pane">
-          <div class="list-toolbar">
+          <div class="list-toolbar" id="msg-filters">
+            <button id="msg-chat-filter" type="button" title="清除会话和时间筛选" hidden onclick="setViewBotFilter('messages','')"><span></span></button>
             <input id="msg-search" type="text" placeholder="搜索发送人、群名、内容或事项编号..." oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';debouncedLoadMessages()" oninput="if(!this.dataset.ime)debouncedLoadMessages()">
-            <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:11.5px;color:var(--ink-3);width:26px;flex-shrink:0">状态</span>
-              <div class="seg-group" id="msg-status-filters" style="flex:1">
-                <button type="button" class="seg-btn active" style="flex:1;justify-content:center" data-st="" onclick="setMsgStatusFilter('')">全部 <span id="msg-cnt-all" style="color:var(--ink-3);font-weight:500"></span></button>
-                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-st="responded" onclick="setMsgStatusFilter('responded')">已响应 <span id="msg-cnt-responded" style="color:var(--ink-3);font-weight:500"></span></button>
-                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-st="failed" onclick="setMsgStatusFilter('failed')">异常 <span id="msg-cnt-failed" style="color:var(--ink-3);font-weight:500"></span></button>
-              </div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:11.5px;color:var(--ink-3);width:26px;flex-shrink:0">来源</span>
-              <div class="seg-group" id="msg-chattype-filters" style="flex:1">
-                <button type="button" class="seg-btn active" style="flex:1;justify-content:center" data-ct="" onclick="setMsgChatTypeFilter('')">全部</button>
-                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-ct="group" onclick="setMsgChatTypeFilter('group')">群聊</button>
-                <button type="button" class="seg-btn" style="flex:1;justify-content:center" data-ct="p2p" onclick="setMsgChatTypeFilter('p2p')">私聊</button>
-              </div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:11.5px;color:var(--ink-3);width:26px;flex-shrink:0">类型</span>
-              <select id="msg-route-select" class="select-compact" style="flex:1;width:100%;height:31px;font-size:12px" onchange="setRouteFilter(this.value)">
-                <option value="">全部类型</option>
-                <option value="read">读取排查</option>
-                <option value="write">写入修改</option>
-                <option value="casual">日常闲聊</option>
-              </select>
-            </div>
+            <div><span>来源</span><div class="seg-group" data-param="source" role="group" aria-label="来源">
+              <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
+              <button type="button" class="seg-btn" value="bot" aria-pressed="false">机器人</button>
+              <button type="button" class="seg-btn" value="personal" aria-pressed="false">个人托管</button>
+            </div></div>
+            <div><span>会话</span><div class="seg-group" data-param="chat_type" role="group" aria-label="会话">
+              <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
+              <button type="button" class="seg-btn" value="group" aria-pressed="false">群聊</button>
+              <button type="button" class="seg-btn" value="p2p" aria-pressed="false">私聊</button>
+            </div></div>
+            <div><span>类型</span><div class="seg-group" data-param="route" role="group" aria-label="类型">
+              <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
+              <button type="button" class="seg-btn" value="casual" aria-pressed="false">日常闲聊</button>
+              <button type="button" class="seg-btn" value="read" aria-pressed="false">读取排查</button>
+              <button type="button" class="seg-btn" value="write" aria-pressed="false">写入修改</button>
+            </div></div>
+            <div><span>状态</span><select id="msg-status-select" class="select-compact" aria-label="状态" onchange="loadMessages()">
+              <option value="">全部状态</option>
+            </select></div>
           </div>
           <div id="msg-list" class="list-scroll"><div class="empty">暂无对话记录</div></div>
         </div>
@@ -1725,21 +1773,20 @@
       <div class="bot-filter-bar" id="bot-tabs-works"></div>
       <div class="messages-split">
         <div class="list-pane">
-          <div class="list-toolbar work-toolbar">
-            <input id="work-search" type="search" placeholder="搜索事项编号、标题、摘要或来源…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
-            <div><span>状态</span><div class="seg-group" id="work-status-filters">
-              <button class="seg-btn active" data-st="" onclick="setWorkStatusFilter('')">全部 <span id="work-cnt-all"></span></button>
-              <button class="seg-btn" data-st="active" onclick="setWorkStatusFilter('active')">进行中 <span id="work-cnt-active"></span></button>
-              <button class="seg-btn" data-st="done" onclick="setWorkStatusFilter('done')">已完成 <span id="work-cnt-done"></span></button>
-              <button class="seg-btn" data-st="failed" onclick="setWorkStatusFilter('failed')">异常 <span id="work-cnt-failed"></span></button>
+          <div class="list-toolbar" id="work-filters">
+            <input id="work-search" type="search" placeholder="搜索事项编号、标题、摘要或会话…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
+            <div><span>会话</span><div class="seg-group" data-param="chat_type" role="group" aria-label="会话">
+              <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
+              <button type="button" class="seg-btn" value="group" aria-pressed="false">群聊</button>
+              <button type="button" class="seg-btn" value="p2p" aria-pressed="false">私聊</button>
             </div></div>
-            <div><span>来源</span><div class="seg-group" id="work-source">
-              <button class="seg-btn active" data-ct="" onclick="setWorkChatType('')">全部</button>
-              <button class="seg-btn" data-ct="group" onclick="setWorkChatType('group')">群聊</button>
-              <button class="seg-btn" data-ct="p2p" onclick="setWorkChatType('p2p')">私聊</button>
+            <div><span>类型</span><div class="seg-group" data-param="access" role="group" aria-label="类型">
+              <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
+              <button type="button" class="seg-btn" value="read" aria-pressed="false">读取排查</button>
+              <button type="button" class="seg-btn" value="write" aria-pressed="false">写入修改</button>
             </div></div>
-            <div><span>类型</span><select class="select-compact" id="work-access" onchange="workAccessFilter=this.value;loadWorks()">
-              <option value="">全部类型</option><option value="read">读取排查</option><option value="write">写入修改</option>
+            <div><span>状态</span><select id="work-status-select" class="select-compact" aria-label="状态" onchange="loadWorks()">
+              <option value="">全部状态</option>
             </select></div>
           </div>
           <div id="works-box" class="list-scroll"></div>
@@ -2525,7 +2572,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.23</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.24</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -3029,7 +3076,7 @@
         <div>
           <div class="field-label">特殊处理模式</div>
           <select id="pc-picker-mode" onchange="onPersonalPickerModeChange()">
-            <option value="ignore">忽略（屏蔽不处理）</option>
+            <option value="ignore">不处理</option>
             <option value="draft">智能草稿</option>
             <option value="todo">仅记待办</option>
             <option value="draft_todo">草稿 + 记待办</option>
@@ -3066,17 +3113,14 @@
 <script>
 const CSRF = "__FOB_CSRF_TOKEN__";
 let currentTab = "messages";
-let routeFilter = "";
-let msgStatusFilter = "";
-let msgChatTypeFilter = "";
-let workStatusFilter = "";
-let workChatType = "", workAccessFilter = "", selectedWorkId = "", workFocus = "";
+let selectedWorkId = "", workFocus = "";
 let workRequest = 0, historyRequest = 0, messageRequest = 0, workSearchTimer;
 let messageCursor = "", workCursor = "", olderCursor = "", workFilterKey = "", messageFilterKey = "";
 let workHistory = [], historyEvents = [], fromReview = false;
 let worksCache = [];
 let selectedRecordId = "";
 let messagesCache = [];
+let reviewChat = null;
 let configCache = null;
 let modelCatalogCache = null;
 let todoFilter = "active";
@@ -3278,7 +3322,12 @@ function renderAllBotFilterBars() {
 function setViewBotFilter(viewKey, botId) {
   botTabFilter[viewKey] = botId || "";
   renderBotFilterBar(viewKey);
-  if (viewKey === "messages") { selectedRecordId = null; loadMessages(); }
+  if (viewKey === "messages") {
+    reviewChat = null;
+    document.getElementById("msg-chat-filter").hidden = true;
+    selectedRecordId = null;
+    loadMessages();
+  }
   if (viewKey === "approvals") loadApprovals();
   if (viewKey === "todos") loadTodos();
   if (viewKey === "works") loadWorks();
@@ -3354,6 +3403,7 @@ function displaySenderName(m) {
 }
 
 function displayChatName(m) {
+  if (m?.source==="personal" && m.chat_type==="p2p") return "个人私聊";
   if (m && m.chat_type === "p2p") {
     return resolveBotDisplayName(m.bot_name, m.bot_id) || "私聊";
   }
@@ -3368,24 +3418,27 @@ const ROUTE_META = {
   casual:   { label: "日常闲聊", cls: "badge-green" },
 };
 
+const REVIEW_STATUSES = ["running", "pending", "handled", "silent", "terminated", "failed"];
 const STATUS_META = {
+  pending:          { label: "待确认",    cls: "badge-amber", color: "var(--amber)" },
+  handled:          { label: "已处理",    cls: "badge-green", color: "var(--emerald)" },
+  silent:           { label: "静默",      cls: "badge-gray", color: "var(--ink-3)" },
+  terminated:       { label: "已终止",    cls: "badge-gray", color: "var(--ink-2)" },
   done:             { label: "已完成",    cls: "badge-green" },
-  running:          { label: "处理中",    cls: "badge-blue" },
+  running:          { label: "处理中",    cls: "badge-blue", color: "var(--sky)" },
   pending_approval: { label: "待审批",    cls: "badge-amber" },
   taken_over:       { label: "已转 Orca", cls: "badge-green" },
-  failed:           { label: "异常",      cls: "badge-rose" },
+  failed:           { label: "异常",      cls: "badge-rose", color: "var(--rose)" },
   cancelled:        { label: "已停止",    cls: "badge-gray" },
   closed:           { label: "已结束",    cls: "badge-gray" },
 };
 
-function routeBadge(route, status = "") {
-  const meta = ROUTE_META[route] || { label: route || "其他", cls: "badge-gray" };
-  let html = `<span class="badge ${meta.cls}">${esc(meta.label)}</span>`;
-  if (status && STATUS_META[status]) {
-    const sm = STATUS_META[status];
-    html += ` <span class="badge ${sm.cls}">${esc(sm.label)}</span>`;
-  }
-  return html;
+function reviewBadge(meta, title) {
+  return meta ? `<span class="badge review-badge ${meta.cls}" title="${title}">${esc(meta.label)}</span>` : "";
+}
+
+function reviewTags(botId, route, status) {
+  return `${renderBotBadge("", botId)} ${reviewBadge(ROUTE_META[route], "意图类型")} ${reviewBadge(STATUS_META[status], "处理状态")}`;
 }
 
 function switchTab(tab, push = true) {
@@ -3517,36 +3570,41 @@ async function toggleGlobal(enabled) {
   loadStatus();
 }
 
-function setRouteFilter(r) {
-  routeFilter = r || "";
-  const sel = document.getElementById("msg-route-select");
-  if (sel && sel.value !== routeFilter) sel.value = routeFilter;
-  loadMessages();
+function setupListFilters(id, statuses, reload) {
+  const toolbar = document.getElementById(id + "-filters");
+  const options = toolbar.querySelector("select");
+  for (const status of statuses) options.append(new Option(STATUS_META[status].label, status));
+  toolbar.addEventListener("click", event => {
+    const button = event.target.closest("button.seg-btn");
+    if (!button || button.classList.contains("active")) return;
+    selectFilterButton(button);
+    reload();
+  });
+  return toolbar;
 }
 
-function setMsgStatusFilter(st) {
-  msgStatusFilter = st || "";
-  document.querySelectorAll("#msg-status-filters button").forEach(b => b.classList.toggle("active", b.dataset.st === msgStatusFilter));
-  loadMessages();
+function selectFilterButton(selected) {
+  for (const button of selected.parentElement.querySelectorAll("button")) {
+    button.classList.toggle("active", button === selected);
+    button.setAttribute("aria-pressed", String(button === selected));
+  }
 }
 
-function setMsgChatTypeFilter(ct) {
-  msgChatTypeFilter = ct || "";
-  document.querySelectorAll("#msg-chattype-filters button").forEach(b => b.classList.toggle("active", b.dataset.ct === msgChatTypeFilter));
-  loadMessages();
+function listFilterParams(toolbar) {
+  const params = new URLSearchParams();
+  for (const group of toolbar.querySelectorAll("[data-param]")) {
+    const value = group.querySelector("button.active").value;
+    if (value) params.set(group.dataset.param, value);
+  }
+  const status = toolbar.querySelector("select").value;
+  if (status) params.set("status", status);
+  return params;
 }
 
-function setWorkStatusFilter(st) {
-  workStatusFilter = st || "";
-  document.querySelectorAll("#work-status-filters button").forEach(b => b.classList.toggle("active", b.dataset.st === workStatusFilter));
-  loadWorks();
-}
-
-function setWorkChatType(ct) {
-  workChatType = ct;
-  document.querySelectorAll("#work-source button").forEach(b => b.classList.toggle("active", b.dataset.ct === ct));
-  loadWorks();
-}
+const msgFilters = setupListFilters("msg", REVIEW_STATUSES, loadMessages);
+const workFilters = setupListFilters("work", [
+  "running", "done", "failed", "cancelled", "taken_over", "closed"
+], loadWorks);
 
 function searchWorks() {
   clearTimeout(workSearchTimer);
@@ -3615,18 +3673,23 @@ async function loadMessages(more = false) {
   const req = ++messageRequest;
   await ensureBotsLoaded();
   const q = document.getElementById("msg-search").value.trim();
-  const params = new URLSearchParams({ limit: "80" });
-  if (routeFilter) params.set("route", routeFilter);
-  if (msgStatusFilter) params.set("status", msgStatusFilter);
-  if (msgChatTypeFilter) params.set("chat_type", msgChatTypeFilter);
+  const params = listFilterParams(msgFilters);
   if (q) params.set("q", q);
-  if (botTabFilter.messages) params.set("bot_id", botTabFilter.messages);
+  if (reviewChat) {
+    params.set("bot_id", reviewChat.bot_id);
+    params.set("chat_id", reviewChat.chat_id);
+    params.set("window", reviewChat.window);
+  } else if (botTabFilter.messages) {
+    params.set("bot_id", botTabFilter.messages);
+  }
   const key = params.toString();
   if (key !== messageFilterKey) {
     selectedRecordId = null;
     messagesCache = [];
     document.getElementById("view-messages").classList.remove("reading");
     document.getElementById("msg-detail").innerHTML = "";
+    document.getElementById("msg-list").scrollTop = 0;
+    msgFilters.parentElement.scrollTop = 0;
     messageFilterKey = key;
   }
   if (more && messageCursor) params.set("cursor",messageCursor);
@@ -3645,11 +3708,6 @@ async function loadMessages(more = false) {
   messageCursor = res.next_cursor;
   messagesCache = more ? messagesCache.concat(res.items) : res.items;
   if (!messagesCache.some(m => m.record_id === selectedRecordId)) selectedRecordId = messagesCache[0]?.record_id;
-  const cnts = res.counts || {};
-  const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = (typeof n === "number" && n > 0) ? String(n) : ""; };
-  setCnt("msg-cnt-all", cnts.all);
-  setCnt("msg-cnt-responded", cnts.responded);
-  setCnt("msg-cnt-failed", cnts.failed);
   const box = document.getElementById("msg-list");
   if (!messagesCache.length) { document.getElementById('msg-detail').innerHTML='';document.getElementById('view-messages').classList.remove('reading'); box.innerHTML = '<div class="empty">暂无匹配记录</div>'; return; }
   box.innerHTML = messagesCache.map(m => `
@@ -3659,12 +3717,7 @@ async function loadMessages(more = false) {
         <span class="msg-time">${fmtTime(m.created_at)}</span>
       </div>
       <div class="msg-excerpt">${esc(cleanMessagePreview(m.trigger_text))}</div>
-      <div class="msg-tags">
-        ${renderBotBadge(m.bot_name, m.bot_id)}
-        ${routeBadge(m.route, m.status)}
-        ${m.approval_id ? `<span class="badge badge-gray">${esc(m.approval_id)}</span>` : ""}
-        ${m.duration_ms ? `<span style="font-size:11px;color:var(--ink-3);font-family:var(--font-mono)">${(m.duration_ms/1000).toFixed(1)}s</span>` : ""}
-      </div>
+      <div class="msg-tags">${reviewTags(m.bot_id, m.route, m.status)}</div>
     </div>
   `).join("");
   if (messageCursor) box.insertAdjacentHTML("beforeend",'<button class="btn more-rows" onclick="loadMessages(true)">加载更多</button>');
@@ -3689,19 +3742,9 @@ function renderDetail(m) {
   const actionBtn = (m.work_id && hasOrca)
     ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(m.work_id)}', this)">在 Orca 中接管 ↗</button>`
     : "";
-  const hasTextReply = Boolean(String(m.reply_text || "").trim());
-  let replyInnerHtml = "";
-  if (!hasTextReply) {
-    const fullNote = String(m.note || "").trim();
-    replyInnerHtml = `<span style="color:var(--ink-3)">未回复${fullNote ? "：" + esc(fullNote) : ""}</span>`;
-  } else {
-    replyInnerHtml = `<div>${esc(m.reply_text)}</div>`;
-  }
-
-  if (m.status==="running") replyInnerHtml="正在处理…";
-  if (m.status==="failed" && !m.replied_at) replyInnerHtml='<div class="turn-event failed">未送达</div>'+replyInnerHtml;
-  if (m.approval_state==="rejected"||m.approval_state==="expired") replyInnerHtml=m.approval_state==="rejected"?"审批未通过，未执行写入":"审批已过期，未执行写入";
-  const metaParts = [fmtTime(m.created_at), m.model_label, m.approval_id].filter(Boolean);
+  // 草稿、审批提示与失败回执不能冒充已发送的回复。
+  const reply = m.replied_at && m.reply_text ? m.reply_text : "";
+  const metaParts = [fmtTime(m.created_at), m.model_label, m.approval_id, m.duration_ms ? (m.duration_ms / 1000).toFixed(1) + "s" : ""].filter(Boolean);
   box.innerHTML = `
     <button class="btn back-list" onclick="document.getElementById('view-messages').classList.remove('reading')">‹ 返回记录</button>
     <div class="card">
@@ -3713,13 +3756,12 @@ function renderDetail(m) {
           </div>
           <div style="font-size:12px;color:var(--ink-3);margin-top:3px;font-family:var(--font-mono)">${esc(metaParts.join(" · "))}</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${renderBotBadge(m.bot_name, m.bot_id)} ${routeBadge(m.route, m.status)} ${historyBtn} ${actionBtn}</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${reviewTags(m.bot_id, m.route, m.status)} ${historyBtn} ${actionBtn}</div>
       </div>
       <div class="section-kicker">收到消息</div>
       <div class="text-box">${turnBody(m)}</div>
-      <div class="section-kicker">回复内容与动作</div>
-      <div class="text-box">${replyInnerHtml}</div>
-      <div class="section-kicker">分流与执行说明</div>
+      ${reply ? `<div class="section-kicker">已发送回复</div><div class="text-box">${esc(reply)}</div>` : ""}
+      <div class="section-kicker">${m.status==="silent" ? "静默原因" : "分流与执行说明"}</div>
       <div class="text-box">${esc(m.note || "-")}</div>
     </div>
   `;
@@ -3738,12 +3780,6 @@ function stripMarkdownPreview(text, maxLen = 160) {
   s = s.replace(/\s+/g, " ").trim();
   if (s.length > maxLen) s = s.slice(0, maxLen).trimEnd() + "…";
   return s;
-}
-
-function workStatusBadge(st) {
-  const sm = STATUS_META[st];
-  if (sm) return `<span class="badge ${sm.cls}">${esc(sm.label)}</span>`;
-  return `<span class="badge badge-gray">${esc(st || "未知")}</span>`;
 }
 
 function scopeLabel(scope) {
@@ -3873,7 +3909,7 @@ function renderPersonalDraftApprovalCard(d) {
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       ${isExtLimited ? "" : `<button class="btn btn-blue" onclick="sendPersonalDraft('${esc(d.draft_id)}')">同意</button>`}
       <button class="btn" onclick="copyPersonalDraft('${esc(d.draft_id)}',this)">复制草稿</button>
-      <button class="btn" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
+      <button class="btn" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">静默</button>
       ${d.todo_id ? '<span class="badge badge-gray">已收入跟进</span>' : `<button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入跟进</button>`}
     </div>` : `<span style="font-size:12px;color:var(--ink-3)">${d.todo_id ? "已收入跟进 "+esc(d.todo_id) : fmtTime(d.decided_at||d.updated_at)}</span>`;
 
@@ -3933,7 +3969,7 @@ async function loadApprovals() {
     });
   }
   for (const d of (draftRes.drafts || [])) {
-    if (["queued","routing","working","writing","awaiting_write"].includes(d.status) || (!d.route_kind && !d.draft_text && d.status!=="failed")) continue;
+    if (["queued","routing","working","writing","awaiting_write"].includes(d.status) || (!d.draft_text && (d.status==="silent" || (!d.route_kind && d.status!=="failed")))) continue;
     unified.push({
       kind: "draft",
       pending: d.status === "pending" || d.status === "approval_needed",
@@ -4569,9 +4605,8 @@ async function copyWorkHandoff(workId) {
 function openWorkHistory(id, recordId) {
   document.getElementById("work-search").value = "";
   botTabFilter.works = "";
-  workStatusFilter = workAccessFilter = workChatType = "";
-  document.getElementById("work-access").value = "";
-  document.querySelectorAll("#work-status-filters button,#work-source button").forEach(b => b.classList.toggle("active", !(b.dataset.st || b.dataset.ct)));
+  workFilters.querySelector("select").value = "";
+  workFilters.querySelectorAll('button[value=""]').forEach(selectFilterButton);
   fromReview = true;
   selectedWorkId = id;
   workFocus = recordId;
@@ -4596,8 +4631,10 @@ async function loadWorks(more = false) {
   try {
     await ensureBotsLoaded();
     if (req !== workRequest) return;
-    const params = new URLSearchParams({bot_id:botTabFilter.works, access:workAccessFilter, chat_type:workChatType,
-      status:workStatusFilter, q:document.getElementById("work-search").value.trim()});
+    const params = listFilterParams(workFilters);
+    if (botTabFilter.works) params.set("bot_id", botTabFilter.works);
+    const q = document.getElementById("work-search").value.trim();
+    if (q) params.set("q", q);
     const key = params.toString();
     if (key !== workFilterKey) {
       worksCache = [];
@@ -4621,7 +4658,6 @@ async function loadWorks(more = false) {
     }
     worksCache = [...new Map(items.map(w=>[w.work_id,w])).values()];
     workCursor = res.next_cursor;
-    for (const id of ["all","active","done","failed"]) document.getElementById("work-cnt-"+id).textContent = res.counts[id] || "";
     if (!worksCache.length) {
       clearWorkDetail();
       selectedWorkId = workFocus = "";
@@ -4635,9 +4671,9 @@ async function loadWorks(more = false) {
     }
     box.innerHTML = worksCache.map(w => `
       <button type="button" class="msg-row work-row ${w.work_id===selectedWorkId?'active':''}" data-id="${esc(w.work_id)}" onclick="selectWork(this.dataset.id)">
-        <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><span class="msg-time">${fmtTime(w.updated_at)}</span></span>
+        <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><span class="msg-time">${w.turns} 轮 · ${fmtTime(w.updated_at)}</span></span>
         <span class="msg-excerpt" style="display:block">${esc(w.source_chat_name)} · ${esc(stripMarkdownPreview(w.summary,100))}</span>
-        <span class="msg-tags">${renderBotBadge('',w.bot_id)}${routeBadge(w.access,w.status)}<span class="turn-count">${w.turns} 轮</span></span>
+        <span class="msg-tags">${reviewTags(w.bot_id, w.access, w.status)}</span>
       </button>`).join("") + (workCursor ? '<button class="btn more-rows" onclick="loadWorks(true)">加载更多</button>' : "");
     if (!more) await loadWorkDetail();
   } catch(e) {
@@ -4674,7 +4710,7 @@ function workHeading(w) {
     : configCache?.orca_available ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>` : "";
   head.innerHTML=`<button class="btn back-list" onclick="document.getElementById('view-works').classList.remove('reading')">‹ 返回事项</button>
     <h3>${esc(w.title || id)}</h3>
-    <div class="work-meta">${routeBadge(w.access,w.status)} ${renderBotBadge('',w.bot_id)}
+    <div class="work-meta">${reviewTags(w.bot_id, w.access, w.status)}
       <span>${esc(w.source_chat_name)}</span><code>${id}</code><span>${w.turns} 轮</span>
       ${fromReview?'<button class="btn" onclick="switchTab(\'messages\')">返回审查</button>':''}
       <details ${expanded?'open':''} ontoggle="if(this.open) loadWorkModels('${id}')">
@@ -4710,11 +4746,11 @@ function turnHTML(t) {
   const label=t.status==="failed" && !t.replied_at?"发送失败，未送达":t.status==="failed"?"执行异常":"";
   const reply=t.status==="pending_approval"||t.approval_state==="rejected"||t.approval_state==="expired"?"":t.reply_text;
   return `<section class="turn" data-record="${esc(t.record_id)}">
-    <div class="history-label"><b>${esc(displaySenderName(t))}</b><time>${fmtTime(t.created_at)}</time>${routeBadge(t.route)}</div>
+    <div class="history-label"><b>${esc(displaySenderName(t))}</b><time>${fmtTime(t.created_at)}</time>${reviewBadge(ROUTE_META[t.route], "意图类型")}</div>
     <div class="turn-bubble">${turnBody(t)}</div>
     ${approval?`<div class="turn-event">${t.decided_at?fmtTime(t.decided_at):""}　${approval} · ${esc(t.approval_id)}</div>`:""}
     ${label?`<div class="turn-event failed">${label}</div>`:""}
-    ${reply?`<div class="turn-reply"><div class="history-label">${esc(bot)} ${t.replied_at?fmtTime(t.replied_at):""} ${workStatusBadge(t.status)}</div>
+    ${reply?`<div class="turn-reply"><div class="history-label">${esc(bot)} ${t.replied_at?fmtTime(t.replied_at):""} ${reviewBadge(STATUS_META[t.status], "处理状态")}</div>
        <div class="turn-bubble">${esc(reply)}</div></div>`:approval?"":`<div class="turn-event">${result}</div>`}
     ${t.model_label?`<details class="turn-info"><summary>执行信息</summary>${esc(t.model_label)} · ${(t.duration_ms/1000).toFixed(1)} 秒</details>`:""}
   </section>`;
@@ -7902,8 +7938,9 @@ function personalDraftStatusBadge(st) {
   if (st === "processing") return '<span class="badge badge-blue">处理中…</span>';
   if (st === "sent") return '<span class="badge badge-green">已发送</span>';
   if (st === "todo") return '<span class="badge badge-purple">已入待跟进</span>';
+  if (st === "cancelled") return '<span class="badge badge-gray">已终止</span>';
   if (st === "superseded") return '<span class="badge badge-gray">已失效</span>';
-  if (st === "ignored") return '<span class="badge badge-gray">已忽略</span>';
+  if (st === "silent" || st === "ignored") return '<span class="badge badge-gray">静默</span>';
   if (st === "failed") return '<span class="badge badge-rose">处理失败</span>';
   return `<span class="badge badge-gray">${esc(st || "-")}</span>`;
 }
@@ -8137,7 +8174,7 @@ function personalModeLabel(m) {
   if (m === "todo") return "仅记待办";
   if (m === "draft_todo") return "草稿 + 记待办";
   if (m === "auto_reply") return "自动回复";
-  if (m === "ignore") return "忽略";
+  if (m === "ignore") return "不处理";
   return "跟随全局";
 }
 
@@ -8189,7 +8226,7 @@ function renderPersonalRulesTable(chatType, rules, bots, botPresence) {
         </td>
         <td>
           <select class="select-compact pc-rule-mode" style="width:168px" onchange="savePersonalRuleRow('${esc(r.chat_id)}', '${esc(chatType)}')">
-            <option value="ignore" ${rMode==='ignore'?'selected':''}>忽略</option>
+            <option value="ignore" ${rMode==='ignore'?'selected':''}>不处理</option>
             <option value="draft" ${rMode==='draft'?'selected':''}>智能草稿</option>
             <option value="todo" ${rMode==='todo'?'selected':''}>仅记待办</option>
             <option value="draft_todo" ${rMode==='draft_todo'?'selected':''}>草稿 + 记待办</option>
@@ -8770,7 +8807,7 @@ async function ignorePersonalDraft(draftId) {
       body: JSON.stringify({ draft_id: draftId }),
     });
     if (!res.ok) { toast(res.error || "操作失败"); return; }
-    toast("已忽略该条草稿");
+    toast("该条草稿已静默处理");
     if (currentTab === "approvals") await loadApprovals();
     if (currentTab === "personal") await loadPersonalView();
     loadStatus().catch(() => {});
@@ -8900,8 +8937,15 @@ function fmtRelativePast(ts) {
   return Math.floor(diff / 86400) + " 天前";
 }
 
-function routeDisplayLabel(r) {
-  return (ROUTE_META[r] && ROUTE_META[r].label) || r || "其他";
+function messageSuccessRate(sent, failed) {
+  return sent + failed > 0 ? Math.round(sent * 100 / (sent + failed)) + "%" : "—";
+}
+
+function monitorStatusLabels(counts, hideEmpty = false) {
+  return REVIEW_STATUSES.filter(key => !hideEmpty || counts[key]).map(key => {
+    const { label, color } = STATUS_META[key];
+    return `<span class="mon-status" style="--color:${color}">${label} <b>${counts[key]}</b></span>`;
+  }).join("");
 }
 
 function setMonitorWindow(win) {
@@ -8954,16 +8998,25 @@ function renderConnBadge(b) {
   return `<span class="badge badge-rose" title="${esc(errTip)}">已断开</span>`;
 }
 
-function jumpMonitorToBotMessages(botId) {
-  botTabFilter.messages = botId || "";
+function openMonitorChat(chat, windowKey) {
+  clearTimeout(searchTimer);
+  document.getElementById("msg-search").value = "";
+  for (const group of msgFilters.querySelectorAll("[data-param]")) {
+    selectFilterButton(group.querySelector('button[value=""]'));
+  }
+  msgFilters.querySelector("select").value = "";
+  reviewChat = { bot_id: chat.bot_id, chat_id: chat.chat_id, window: windowKey };
+  botTabFilter.messages = chat.bot_id;
+  const filter = document.getElementById("msg-chat-filter");
+  const label = `${chat.chat_name} · ${windowKey === "7d" ? "近 7 天" : "近 24 小时"}`;
+  filter.querySelector("span").textContent = label;
+  filter.setAttribute("aria-label", "清除筛选 " + label);
+  filter.hidden = false;
   selectedRecordId = null;
+  document.getElementById("view-messages").classList.remove("reading");
   switchTab("messages");
 }
 
-function jumpMonitorToBotConfig(botId) {
-  if (botId) selectedBotId = botId;
-  switchTab("models");
-}
 function copyMonitorLogs() {
   if (!monitorLastLogsText) { toast("暂无可复制的日志"); return; }
   copyTextWithToast(monitorLastLogsText, "已复制最新日志");
@@ -8978,7 +9031,7 @@ async function loadMonitorView(withLogs = false) {
       api("/api/monitor/overview?window=" + encodeURIComponent(monitorWindow)),
       (withLogs && foldOpen) ? loadMonitorLogs() : Promise.resolve(),
     ]);
-    renderMonitorOverview(ov);
+    if (ov.stats.window === monitorWindow) renderMonitorOverview(ov);
   } catch (e) {
     toast("刷新运行监控失败：" + e.message);
   } finally {
@@ -9029,8 +9082,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.23")
-    : `已暂停 · ${svc.version || "v0.2.23"}`;
+    ? (svc.version || "v0.2.24")
+    : `已暂停 · ${svc.version || "v0.2.24"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");
@@ -9081,7 +9134,7 @@ function renderMonitorOverview(ov) {
           <th>长连接</th>
           <th>当前负载</th>
           <th>定时任务</th>
-          <th title="成功率按已送达和失败轮次计算，不含审批中、取消和接管">消息与成功率（${monitorWindow === "7d" ? "7天" : "24h"}）</th>
+          <th title="消息量包含个人托管和静默，成功率只按已送达与失败的消息计算">消息与成功率（${monitorWindow === "7d" ? "7天" : "24h"}）</th>
           <th>耗时（均值 / 峰值）</th>
           <th>最近活跃</th>
         </tr></thead>
@@ -9106,9 +9159,9 @@ function renderMonitorOverview(ov) {
 
           const mCnt = Number(b.msg_count || 0), eCnt = Number(b.error_count || 0);
           const sent = Number(b.success_count || 0);
-          const rate = sent + eCnt > 0 ? Math.round(sent * 100 / (sent + eCnt)) + "%" : "—";
+          const rate = messageSuccessRate(sent, eCnt);
           const msgHtml = mCnt > 0
-            ? `<span style="font-family:var(--font-mono)">${mCnt} 条</span> · <span style="color:${eCnt > 0 ? "var(--rose-ink)" : "var(--emerald-ink)"};font-weight:500">${rate}</span>${eCnt > 0 ? ` <span class="badge badge-rose">${eCnt} 失败</span>` : ""}`
+            ? `<span style="font-family:var(--font-mono)">${mCnt} 条</span>${b.silent_count ? ` · 静默 ${b.silent_count}` : ""} · <span style="color:${eCnt > 0 ? "var(--rose-ink)" : "var(--emerald-ink)"};font-weight:500">${rate}</span>${eCnt > 0 ? ` <span class="badge badge-rose">${eCnt} 失败</span>` : ""}`
             : `<span style="color:var(--ink-3);font-family:var(--font-mono)">0 条</span>`;
 
           const avgD = fmtCronDuration(b.avg_duration_ms);
@@ -9139,50 +9192,30 @@ function renderMonitorOverview(ov) {
     }
   }
 
-  // Tier 3 Left: Timeline chart & route breakdown
-  const totM = Number(stats.total_messages || 0), errM = Number(stats.error_messages || 0);
-  const sentM = Number(stats.success_messages || 0);
-  const okRate = sentM + errM > 0 ? Math.round(sentM * 100 / (sentM + errM)) + "%" : "—";
+  // 处置状态与审查一致，实际送达量单独计算。
+  const rate = messageSuccessRate(stats.success_messages, stats.statuses.failed);
   document.getElementById("mon-stats-summary").textContent =
-    `共 ${totM} 条 · 已送达 ${sentM} 条 · 成功率 ${okRate} · 平均耗时 ${fmtCronDuration(stats.avg_duration_ms)}`;
-
-  const tl = Array.isArray(stats.timeline) ? stats.timeline : [];
-  const maxVal = Math.max(1, ...tl.map(x => Number(x.total || 0)));
-  const chartEl = document.getElementById("mon-timeline-chart");
-  if (chartEl) {
-    chartEl.innerHTML = tl.map((b, idx) => {
-      const t = Number(b.total || 0), er = Number(b.errors || 0), ok = Number(b.success || 0);
-      const okPct = Math.round((ok / maxVal) * 100);
-      const erPct = Math.round((er / maxVal) * 100);
-      const showLbl = tl.length <= 10 || idx % 4 === 0 || idx === tl.length - 1;
-      return `<div class="mon-bar-col" title="${esc(b.label)}：共 ${t} 条（已送达 ${ok} / 异常 ${er} / 其他 ${t-ok-er}）">
-        <div class="mon-bar-track">
-          ${er > 0 ? `<div class="mon-bar-err" style="height:${Math.max(4, erPct)}%"></div>` : ""}
-          ${ok > 0 ? `<div class="mon-bar-ok" style="height:${Math.max(4, okPct)}%"></div>` : (er === 0 ? `<div style="height:2px;background:var(--border-soft);border-radius:2px"></div>` : "")}
-        </div>
-        <div class="mon-bar-lbl">${showLbl ? esc(b.label) : ""}</div>
-      </div>`;
-    }).join("");
-  }
-
-  const routes = Array.isArray(stats.by_route) ? stats.by_route : [];
-  const rbEl = document.getElementById("mon-route-breakdown");
-  if (rbEl) {
-    if (!routes.length) {
-      rbEl.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:6px 0">所选时间窗口内暂无消息流转记录</div>`;
-    } else {
-      rbEl.innerHTML = routes.map(r => {
-        const pct = totM > 0 ? Math.max(3, Math.round((Number(r.total || 0) / totM) * 100)) : 0;
-        return `<div style="display:flex;flex-direction:column;gap:3px">
-          <div style="display:flex;justify-content:space-between;font-size:12px">
-            <span style="color:var(--ink);font-weight:500">${esc(routeDisplayLabel(r.route))}</span>
-            <span style="color:var(--ink-3);font-family:var(--font-mono)">${r.total} 条${r.errors > 0 ? ` · <span style="color:var(--rose-ink)">${r.errors} 异常</span>` : ""} · 均耗时 ${fmtCronDuration(r.avg_duration_ms)}</span>
-          </div>
-          <div class="mon-slot-bar" style="height:5px;margin-top:0"><div class="mon-slot-fill" style="width:${pct}%"></div></div>
-        </div>`;
-      }).join("");
-    }
-  }
+    `共 ${stats.total_messages} 条 · 已送达 ${stats.success_messages} 条 · 成功率 ${rate}`;
+  document.getElementById("mon-legend").innerHTML = monitorStatusLabels(stats.statuses);
+  const tl = stats.timeline;
+  const maxVal = Math.max(1, ...tl.map(b => b.total));
+  document.getElementById("mon-timeline-chart").innerHTML = tl.map((b, idx) => {
+    const keys = REVIEW_STATUSES.filter(k => b.statuses[k]);
+    const tip = keys.map(k => `${STATUS_META[k].label} ${b.statuses[k]}`).join(" / ");
+    const bars = keys.map(k =>
+      `<span style="background:${STATUS_META[k].color};height:${100 * b.statuses[k] / maxVal}%"></span>`).join("");
+    const last = idx === tl.length - 1;
+    const step = tl.length === 7 ? 1 : 4;
+    const show = last || idx % step === 0;
+    const sparse = !last && idx % (step * 2) !== 0;
+    const title = `${esc(b.label)} · 共 ${b.total} 条${tip ? `（${tip}）` : ""}`;
+    return `<div class="mon-bar-col" role="img" aria-label="${title}" title="${title}">
+      <div class="mon-bar-track">${bars}</div>
+      <div class="mon-bar-lbl${sparse ? " sparse-label" : ""}">${show ? esc(b.label) : ""}</div>
+    </div>`;
+  }).join("");
+  document.getElementById("mon-route-breakdown").innerHTML = ["casual", "read", "write", ""].map(key =>
+    `<span>${ROUTE_META[key]?.label || "未分类"} <b>${stats.by_route[key]}</b></span>`).join("");
 
   // Tier 6: Alerts (compact inline when 0, capped list with scroll when non-empty)
   const aCnt = document.getElementById("mon-alerts-cnt");
@@ -9252,25 +9285,21 @@ function renderMonitorOverview(ov) {
     }
   }
 
-  // Tier 4: Top 5 most active chats (compact card grid matching personal funnel style)
-  const cwEl = document.getElementById("mon-chats-win");
-  if (cwEl) cwEl.textContent = winLabel;
+  document.getElementById("mon-chats-win").textContent = winLabel;
   const cWrap = document.getElementById("mon-chats-table-wrap");
-  if (cWrap) {
-    const chats = Array.isArray(stats.top_chats) ? stats.top_chats : [];
-    if (!chats.length) {
-      cWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:12px 0;text-align:center">${winLabel}内暂无群聊消息记录</div>`;
-    } else {
-      cWrap.innerHTML = `<div class="mon-chats-grid">${chats.map(c => `
-        <div class="mon-mini-stat">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0">
-            <span class="mon-mini-lbl" data-full-tip="${esc(c.chat_name)}" style="color:var(--ink);font-weight:600;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.chat_name)}</span>
-            ${platformBadgeHTML(c.platform)}
-          </div>
-          <span class="mon-mini-val">${c.total} <span style="font-size:11.5px;font-weight:500;color:var(--ink-3)">条</span></span>
-          <span class="mon-mini-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(resolveBotDisplayName(c.bot_name, c.bot_id))} · 回复 ${c.active} · 均耗时 ${fmtCronDuration(c.avg_duration_ms)}</span>
-        </div>`).join("")}</div>`;
-    }
+  const chats = stats.top_chats;
+  if (!chats.length) {
+    cWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-3);padding:12px 0;text-align:center">${winLabel}内暂无会话记录</div>`;
+  } else {
+    cWrap.innerHTML = `<div class="mon-chats-grid">${chats.map(c => `
+      <button type="button" class="mon-mini-stat mon-chat" title="查看会话审查">
+        <span class="mon-chat-head"><strong>${esc(c.chat_name)}</strong>${platformBadgeHTML(c.platform)}</span>
+        <span class="mon-chat-info"><span class="mon-mini-val">${c.total} 条</span><small>${esc(resolveBotDisplayName(c.bot_name, c.bot_id))}</small></span>
+        <span class="mon-chat-statuses">${monitorStatusLabels(c.statuses, true)}</span>
+      </button>`).join("")}</div>`;
+    cWrap.querySelectorAll(".mon-chat").forEach((button, i) => {
+      button.onclick = () => openMonitorChat(chats[i], stats.window);
+    });
   }
 
   // 按平台展示托管指标，未授权且无数据时只显示状态。
@@ -9278,19 +9307,7 @@ function renderMonitorOverview(ov) {
   if (fwEl) fwEl.textContent = winLabel;
   const pfEl = document.getElementById("mon-personal-funnel");
   if (pfEl) {
-    const platList = Array.isArray(pc.platforms) && pc.platforms.length
-      ? pc.platforms
-      : [{
-          platform: "feishu",
-          enabled: !!pc.enabled,
-          logged_in: !!pc.logged_in,
-          installed: true,
-          user_name: pc.user_name,
-          last_poll_at: pc.last_poll_at,
-          last_error: pc.last_error,
-          funnel: pc.funnel || {},
-        }];
-    pfEl.innerHTML = platList.map((p, idx) => {
+    pfEl.innerHTML = pc.platforms.map((p, idx) => {
       const pOn = !!p.enabled, pIn = !!p.logged_in;
       const f = p.funnel || {};
       const stText = p.last_error ? "轮询异常" : (pOn ? "托管中" : (pIn ? "已暂停" : "未授权"));
@@ -9332,14 +9349,19 @@ function renderMonitorOverview(ov) {
           <span style="font-size:12px;color:${metaColor}">${esc(metaText)}</span>
         </div>
         <div class="mon-funnel-grid">
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">窗口捕获</span><span class="mon-mini-val">${Number(f.total || 0)}</span><span class="mon-mini-sub">${winLabel}</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">自动发出</span><span class="mon-mini-val" style="color:var(--emerald-ink)">${Number(f.auto_sent || 0)}</span><span class="mon-mini-sub">全自动回复</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">人工发出</span><span class="mon-mini-val" style="color:var(--sky-ink)">${Number(f.manual_sent || 0)}</span><span class="mon-mini-sub">审批后代发</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">处理中</span><span class="mon-mini-val">${Number(f.processing || 0)}</span><span class="mon-mini-sub">排队或执行</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">待审核</span><span class="mon-mini-val" style="color:${Number(f.pending || 0) > 0 ? "var(--amber-ink)" : "var(--ink)"}">${Number(f.pending || 0)}</span><span class="mon-mini-sub">操作或回复</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">转待跟进</span><span class="mon-mini-val">${Number(f.todo || 0)}</span><span class="mon-mini-sub">收入跟进</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">已忽略</span><span class="mon-mini-val" style="color:var(--ink-2)">${Number(f.ignored || 0)}</span><span class="mon-mini-sub">正常跳过</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">处理失败</span><span class="mon-mini-val" style="color:${Number(f.failed || 0) > 0 ? "var(--rose-ink)" : "var(--ink-2)"}">${Number(f.failed || 0)}</span><span class="mon-mini-sub">调查或代发异常</span></div>
+          ${[
+            [`窗口捕获（${monitorWindow}）`, f.total],
+            ["自动发出", f.auto_sent, "emerald-ink"],
+            ["人工代发", f.manual_sent, "sky-ink"],
+            ["本人已回复", f.owner_replied],
+            ["处理中", f.processing],
+            ["待确认", f.pending, "amber-ink"],
+            ["静默", f.silent, "ink-2"],
+            ["异常", f.failed, "rose-ink"],
+          ].map(([label, value, color]) => `<div class="mon-mini-stat">
+            <span class="mon-mini-lbl">${label}</span>
+            <span class="mon-mini-val" style="color:var(--${value && color ? color : "ink"})">${value}</span>
+          </div>`).join("")}
         </div>
       </div>`;
     }).join("");

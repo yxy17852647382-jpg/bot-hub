@@ -16,7 +16,12 @@ func conversationFilter(r *http.Request) store.ConversationFilter {
 	if limit < 1 {
 		limit = 80
 	}
-	return store.ConversationFilter{BotID: q.Get("bot_id"), Query: strings.TrimSpace(q.Get("q")), Status: q.Get("status"), ChatType: q.Get("chat_type"), Route: q.Get("route"), Limit: min(limit, 500), Before: q.Get("cursor")}
+	return store.ConversationFilter{
+		BotID: q.Get("bot_id"), Source: q.Get("source"), ChatType: q.Get("chat_type"),
+		ChatID: q.Get("chat_id"), Window: q.Get("window"),
+		Query: strings.TrimSpace(q.Get("q")), Status: q.Get("status"), Route: q.Get("route"),
+		Limit: min(limit, 500), Before: q.Get("cursor"),
+	}
 }
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +40,9 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "事项不可用", 404)
 			return
 		}
-	} else if (f.Route != "" && f.Route != "casual" && f.Route != "read" && f.Route != "write") || (f.Status != "" && f.Status != "responded" && f.Status != "failed") {
+	} else if (f.Source != "" && f.Source != "bot" && f.Source != "personal") ||
+		(f.Route != "" && f.Route != "casual" && f.Route != "read" && f.Route != "write") ||
+		(f.Window != "" && f.Window != "24h" && f.Window != "7d") || !store.ValidReviewStatus(f.Status) {
 		http.Error(w, "无效的对话筛选条件", 400)
 		return
 	}
@@ -46,6 +53,9 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range page.Items {
 		m := &page.Items[i]
+		if m.Source == "personal" {
+			continue
+		}
 		if m.IsOwner && (m.SenderName == "" || isRawIDString(m.SenderName)) {
 			m.SenderName = s.friendlyOwnerName(m.BotID)
 		}
@@ -64,12 +74,20 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": page.Items, "counts": page.Counts, "next_cursor": page.Next, "events": events})
 }
 
+func validWorkStatus(status string) bool {
+	switch status {
+	case "", "running", "done", "failed", "cancelled", "taken_over", "closed":
+		return true
+	}
+	return false
+}
+
 func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 	f := conversationFilter(r)
 	f.Route = r.URL.Query().Get("access")
 	f.WorkID = r.URL.Query().Get("work_id")
-	if f.Route != "" && f.Route != "read" && f.Route != "write" {
-		http.Error(w, "无效的事项类型", 400)
+	if (f.Route != "" && f.Route != "read" && f.Route != "write") || !validWorkStatus(f.Status) {
+		http.Error(w, "无效的事项筛选条件", 400)
 		return
 	}
 	page, err := s.store.WorkSummaries(f)

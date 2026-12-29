@@ -497,6 +497,7 @@ type dingBotPayload struct {
 	ChatbotCorpID             string `json:"chatbotCorpId"`
 	MsgID                     string `json:"msgId"`
 	MsgType                   string `json:"msgtype"`
+	SenderType                any    `json:"senderType"`
 	SenderID                  string `json:"senderId"`
 	SenderStaffID             string `json:"senderStaffId"`
 	SenderNick                string `json:"senderNick"`
@@ -601,6 +602,13 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 		}
 	}
 
+	senderType := "user"
+	switch strings.ToLower(strAny(p.SenderType)) {
+	case "app", "robot", "bot":
+		senderType = "app"
+	case "system":
+		senderType = "system"
+	}
 	msg := im.IncomingMessage{
 		Platform:       im.PlatformDingTalk,
 		BotID:          c.BotID,
@@ -614,7 +622,7 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 		QuotedText:     quoted,
 		SenderOpenID:   senderID,
 		SenderName:     strings.TrimSpace(p.SenderNick),
-		SenderType:     "user",
+		SenderType:     senderType,
 		Mentions:       mentions,
 		SessionWebhook: p.SessionWebhook,
 		CreateTimeMs:   p.CreateAt,
@@ -1129,7 +1137,7 @@ func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[s
 		if ownerID != "" && status != "" && status != "pending" {
 			stLabel := map[string]string{
 				"approved": "已同意",
-				"ignored":  "已忽略",
+				"silent":   "静默",
 				"rejected": "已拒绝",
 				"todo":     "已收入跟进",
 			}[status]
@@ -1157,7 +1165,7 @@ func formatApprovalMarkdown(actionID, actionType, requester, chatName, summary, 
 	}
 	if status == "" || status == "pending" {
 		if actionType == "personal_reply" {
-			sb.WriteString("\n> 引用本条回复 **同意**、**忽略** 或 **收入跟进**，复制草稿请在审批中心操作。")
+			sb.WriteString("\n> 引用本条回复 **同意**、**静默** 或 **收入跟进**，复制草稿请在审批中心操作。")
 		} else {
 			sb.WriteString("\n> 引用本条回复 **同意** 或 **拒绝**。")
 		}

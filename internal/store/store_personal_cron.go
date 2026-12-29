@@ -515,7 +515,7 @@ type PersonalDraft struct {
 	AnalysisSummary      string   `json:"analysis_summary"`
 	DraftText            string   `json:"draft_text"`
 	SentText             string   `json:"sent_text"`
-	Status               string   `json:"status"` // "pending" | "sent" | "ignored" | "todo" | "failed"
+	Status               string   `json:"status"` // "pending" | "sent" | "silent" | "todo" | "failed"
 	Mode                 string   `json:"mode"`
 	ChatAppLink          string   `json:"chat_app_link"`
 	CardMessageID        string   `json:"card_message_id"`
@@ -768,16 +768,6 @@ func (s *Store) IsPersonalMessageSeen(messageID string) bool {
 	return s.db.QueryRow(`SELECT 1 FROM personal_seen_messages WHERE message_id = ?`, messageID).Scan(&one) == nil
 }
 
-func (s *Store) MarkPersonalMessageSeen(messageID, chatID, chatType string) bool {
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO personal_seen_messages (message_id, chat_id, chat_type, created_at) VALUES (?,?,?,?)`,
-		messageID, chatID, chatType, nowFloat())
-	if err != nil {
-		return false
-	}
-	n, _ := res.RowsAffected()
-	return n > 0
-}
-
 func (s *Store) ListPersonalDrafts(status string, limit int) ([]PersonalDraft, error) {
 	return s.ListPersonalDraftsFiltered("", status, limit)
 }
@@ -866,7 +856,7 @@ func (s *Store) GetPersonalDraft(draftID string) (*PersonalDraft, error) {
 	return &d, nil
 }
 
-// ClaimPersonalDraft atomically transitions a pending draft into targetStatus (e.g. "sending"/"processing"/"ignored")
+// ClaimPersonalDraft atomically transitions a pending draft into targetStatus (e.g. "sending"/"processing"/"silent")
 // so concurrent clicks or card callbacks never double-send or duplicate todos.
 func (s *Store) ClaimPersonalDraft(draftID, targetStatus string) (*PersonalDraft, bool, error) {
 	now := nowFloat()

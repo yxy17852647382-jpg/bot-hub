@@ -137,7 +137,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.23"
+	return "v0.2.24"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -684,7 +684,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request, authed boo
 		},
 		"pending_approvals":        s.store.CountPendingApprovals(""),
 		"open_todos":               s.store.CountOpenTodos(""),
-		"total_messages":           s.store.CountMessages(""),
+		"total_messages":           s.store.CountMessages(),
 		"enabled_crons":            s.store.CountEnabledCrons(""),
 		"pending_personal_drafts":  s.store.CountPendingPersonalDrafts(),
 		"personal_custody_enabled": false,

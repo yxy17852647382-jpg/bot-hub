@@ -80,10 +80,15 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 		window = "24h"
 	}
 
-	stats := s.store.QueryMonitorStats(window)
-	byBotMap := make(map[string]store.BotMetricRow, len(stats.ByBot))
-	for _, m := range stats.ByBot {
-		byBotMap[config.SanitizeBotID(m.BotID)] = m
+	bots := s.cfg.BotsSnapshot()
+	botPlatforms := make(map[string]string, len(bots))
+	for _, b := range bots {
+		botPlatforms[config.SanitizeBotID(b.BotID)] = im.NormalizePlatform(b.Platform)
+	}
+	stats, err := s.store.QueryMonitorStats(window, botPlatforms)
+	if err != nil {
+		http.Error(w, "读取消息监控失败", http.StatusInternalServerError)
+		return
 	}
 
 	// Scheduled jobs live summary (also count per-bot enabled/running crons)
@@ -124,19 +129,17 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 
 	// Per-bot live status & metrics
 	botNames := map[string]string{}
-	botPlatforms := map[string]string{}
 	byPlatform := map[string]map[string]int{}
-	botsOut := make([]map[string]any, 0, len(s.cfg.Bots))
+	botsOut := make([]map[string]any, 0, len(bots))
 	connectedCount := 0
 	hasFeishuBot := false
-	for _, b := range s.cfg.Bots {
+	for _, b := range bots {
 		if strings.TrimSpace(b.AppID) == "" {
 			continue
 		}
 		bid := config.SanitizeBotID(b.BotID)
-		plat := im.NormalizePlatform(b.Platform)
+		plat := botPlatforms[bid]
 		botNames[bid] = b.Name
-		botPlatforms[bid] = plat
 		if plat == im.PlatformFeishu && strings.TrimSpace(b.AppSecret) != "" {
 			hasFeishuBot = true
 		}
@@ -159,7 +162,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 				pm["connected"]++
 			}
 		}
-		bm := byBotMap[bid]
+		bm := stats.ByBot[bid]
 		cb := stats.CronByBot[bid]
 		botsOut = append(botsOut, map[string]any{
 			"bot_id":            b.BotID,
@@ -183,7 +186,8 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 			"pending_approvals": s.store.CountPendingApprovals(b.BotID),
 			"msg_count":         bm.Total,
 			"success_count":     bm.Success,
-			"error_count":       bm.Errors,
+			"silent_count":      bm.Statuses["silent"],
+			"error_count":       bm.Statuses["failed"],
 			"avg_duration_ms":   bm.AvgDurationMs,
 			"max_duration_ms":   bm.MaxDurationMs,
 			"last_message_at":   bm.LastMessageAt,
@@ -207,15 +211,14 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		topChats = append(topChats, map[string]any{
-			"chat_id":         c.ChatID,
-			"chat_name":       s.friendlyChatName(c.BotID, c.ChatID, c.ChatName, c.ChatType),
-			"chat_type":       c.ChatType,
-			"bot_id":          c.BotID,
-			"bot_name":        bname,
-			"platform":        plat,
-			"total":           c.Total,
-			"active":          c.Active,
-			"avg_duration_ms": c.AvgDurationMs,
+			"chat_id":   c.ChatID,
+			"chat_name": s.friendlyChatName(c.BotID, c.ChatID, c.ChatName, c.ChatType),
+			"chat_type": c.ChatType,
+			"bot_id":    c.BotID,
+			"bot_name":  bname,
+			"platform":  plat,
+			"total":     c.Total,
+			"statuses":  c.Statuses,
 		})
 	}
 
@@ -308,7 +311,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.23"
+		ver = "v0.2.24"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)
@@ -371,10 +374,9 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 		},
 		"stats": map[string]any{
 			"window":           stats.Window,
-			"total_messages":   stats.TotalMessages,
-			"success_messages": stats.SuccessMessages,
-			"error_messages":   stats.ErrorMessages,
-			"avg_duration_ms":  stats.AvgDurationMs,
+			"total_messages":   stats.Total,
+			"statuses":         stats.Statuses,
+			"success_messages": stats.Success,
 			"by_route":         stats.ByRoute,
 			"by_model":         stats.ByModel,
 			"top_chats":        topChats,

@@ -80,7 +80,7 @@ func (r *Router) executeWorkTurn(
 	}
 	if item.TakenOver || item.Status == "closed" {
 		if approvalID != "" {
-			r.store.UpdateMessageStatusByApprovalID(approvalID, "cancelled")
+			r.store.CancelPendingWrite(approvalID)
 		}
 		return
 	}
@@ -97,7 +97,7 @@ func (r *Router) executeWorkTurn(
 		RecordID: recordID, CreatedAt: messageTime(msg), BotID: bot.BotID,
 		ChatID: msg.ChatID, ChatType: msg.ChatType, ChatName: chatName,
 		SenderOpenID: msg.SenderOpenID, SenderName: senderName, IsOwner: isOwner,
-		TriggerMessageID: msg.MessageID, TriggerText: cleanText, ThreadKey: thread,
+		TriggerMessageID: msg.MessageID, TriggerText: r.reviewText(cleanText), ThreadKey: thread,
 		Route: access, WorkID: item.WorkID, ApprovalID: approvalID,
 		Status: "running", Backend: "local",
 	}
@@ -274,10 +274,17 @@ func (r *Router) executeWorkTurn(
 
 	workModelLabel := formatModelLabel(eng, mdl, eff, fast)
 	execExtra := ""
-	if !res.OK && strings.TrimSpace(res.ErrorText) != "" {
-		execExtra = "异常：" + strings.TrimSpace(res.ErrorText)
+	if status == "cancelled" {
+		execExtra = "本轮已停止"
+	} else if turnCtx.Err() == context.DeadlineExceeded {
+		execExtra = "本轮超时，执行结果待核实"
+	} else if !res.OK {
+		execExtra = strings.TrimSpace(res.ErrorText)
 	} else if sendErr != nil {
-		execExtra = "消息回发失败：" + sendErr.Error()
+		execExtra = "执行已完成，但回复发送失败"
+		if access == "write" {
+			execExtra = "写入已完成，但回复发送失败，请勿重复执行"
+		}
 	}
 	if finding != "" {
 		routeNote += " · " + finding

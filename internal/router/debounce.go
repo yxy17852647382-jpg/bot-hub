@@ -124,11 +124,7 @@ func changesRecipient(pending []feishu.IncomingMessage, next feishu.IncomingMess
 }
 
 func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
-	thread := msg.RootID
-	if thread == "" {
-		thread = msg.ParentID
-	}
-	key := msg.BotID + "|" + msg.ChatID + "|" + msg.SenderOpenID + "|" + thread
+	key := msg.BotID + "|" + msg.ChatID + "|" + msg.SenderOpenID + "|" + messageThread(msg)
 
 	d.mu.Lock()
 	if d.closed {

@@ -30,7 +30,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
-var Version = "v0.2.23"
+var Version = "v0.2.24"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -775,15 +775,6 @@ func serveMain(args []string) error {
 		}()
 	}
 
-	for _, bot := range cfg.BotsSnapshot() {
-		startBotWS(bot)
-	}
-
-	cm.Start(ctx)
-	if err := sc.Start(); err != nil {
-		log.Printf("WARN: scheduler start failed: %v", err)
-	}
-
 	srv, err := console.NewServer(cfg, st, rt, cm, sc, startBotWS)
 	if err != nil {
 		return err
@@ -793,11 +784,24 @@ func serveMain(args []string) error {
 	srv.SetOnBotDeleted(stopBotWS)
 	srv.SetOnRestartSignal(stop)
 
-	// Bind HTTP listener FIRST so port conflicts fail fast before spawning cloudflared.
+	// 先确认端口可用，避免重复启动时把正在执行的任务误判为中断。
 	ln, err := srv.Listen()
 	if err != nil {
 		return err
 	}
+	if err := st.CloseInterruptedReceipts(); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("恢复消息审查记录失败：%w", err)
+	}
+	for _, bot := range cfg.BotsSnapshot() {
+		startBotWS(bot)
+	}
+
+	cm.Start(ctx)
+	if err := sc.Start(); err != nil {
+		log.Printf("WARN: scheduler start failed: %v", err)
+	}
+
 	tm.Start(ctx)
 
 	log.Printf("bot-hub %s serving console at http://%s (state=%s)", Version, ln.Addr().String(), dbPath)

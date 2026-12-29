@@ -89,6 +89,28 @@ func (s *Store) Publish(eventType string, data any) {
 
 func (s *Store) initSchema() error {
 	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS intent_events (
+			record_id TEXT PRIMARY KEY,
+			source TEXT NOT NULL DEFAULT 'bot',
+			created_at REAL NOT NULL DEFAULT 0,
+			bot_id TEXT NOT NULL DEFAULT '',
+			chat_id TEXT NOT NULL DEFAULT '',
+			chat_name TEXT NOT NULL DEFAULT '',
+			chat_type TEXT NOT NULL DEFAULT '',
+			sender_name TEXT NOT NULL DEFAULT '',
+			is_owner INTEGER NOT NULL DEFAULT 0,
+			trigger_message_id TEXT NOT NULL DEFAULT '',
+			trigger_text TEXT NOT NULL DEFAULT '',
+			route TEXT NOT NULL DEFAULT '' CHECK(route IN ('','casual','read','write')),
+			status TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			reply_text TEXT NOT NULL DEFAULT '',
+			replied_at REAL NOT NULL DEFAULT 0,
+			media_json TEXT NOT NULL DEFAULT '[]',
+			UNIQUE(bot_id,trigger_message_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_intent_message ON intent_events(trigger_message_id,chat_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_intent_created ON intent_events(created_at DESC,record_id DESC);`,
 		`CREATE TABLE IF NOT EXISTS conversation_turns (
 			record_id TEXT PRIMARY KEY,
 			created_at REAL NOT NULL,
@@ -333,6 +355,7 @@ func (s *Store) initSchema() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_approvals_bot_status_created ON approvals(bot_id, status, created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_scheduled_job_runs_job_started ON scheduled_job_runs(job_id, started_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_personal_trigger ON personal_drafts(trigger_message_id,chat_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_personal_drafts_status_created ON personal_drafts(status, created_at DESC);`,
 	}
 	for _, q := range stmts {
@@ -370,6 +393,7 @@ type TurnMedia struct {
 }
 
 type MessageRecord struct {
+	Source           string      `json:"source"`
 	Media            []TurnMedia `json:"media,omitempty"`
 	ThreadKey        string      `json:"thread_key"`
 	SentMessageID    string      `json:"sent_message_id"`
@@ -417,7 +441,12 @@ func (s *Store) SaveMessage(m MessageRecord) error {
 		isOwn = 1
 	}
 	media, _ := json.Marshal(m.Media)
-	_, err := s.db.Exec(`INSERT INTO conversation_turns (
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO conversation_turns (
 		record_id, created_at, chat_id, chat_name, chat_type,
 		sender_open_id, sender_name, is_owner, trigger_message_id, trigger_text,
 		route, status, reply_text, reaction, note, model_label,
@@ -433,47 +462,38 @@ func (s *Store) SaveMessage(m MessageRecord) error {
 		m.SenderOpenID, m.SenderName, isOwn, m.TriggerMessageID, m.TriggerText,
 		m.Route, m.Status, m.ReplyText, m.Reaction, m.Note, m.ModelLabel,
 		m.WorkID, m.Backend, m.SessionID, m.ApprovalID, m.DurationMs, m.BotID, m.ThreadKey, m.SentMessageID, m.RepliedAt, string(media))
-	if err == nil {
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM intent_events WHERE trigger_message_id=? AND (bot_id=? OR (source='personal' AND chat_id=?))`, m.TriggerMessageID, m.BotID, m.ChatID); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err == nil {
 		s.Publish("message_saved", m.RecordID)
 	}
 	return err
 }
 
-func (s *Store) CountMessages(botID string) int {
+func (s *Store) CountMessages() int {
 	var cnt int
-	if botID != "" {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM conversation_turns WHERE bot_id = ?`, botID).Scan(&cnt)
-	} else {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM conversation_turns`).Scan(&cnt)
-	}
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM (` + allReview + `)`).Scan(&cnt)
 	return cnt
 }
 
 // 审批拒绝或失效后更新原申请，不创建第二轮对话。
-func (s *Store) UpdateMessageStatusByApprovalID(approvalID, status string) {
-	if strings.TrimSpace(approvalID) == "" || strings.TrimSpace(status) == "" {
+func (s *Store) CancelPendingWrite(approvalID string) {
+	if strings.TrimSpace(approvalID) == "" {
 		return
 	}
-	res, err := s.db.Exec(`UPDATE conversation_turns SET status = ? WHERE approval_id = ? AND status = 'pending_approval'`, status, approvalID)
+	res, err := s.db.Exec(`UPDATE conversation_turns SET status='cancelled',note='写入审批已结束，未执行操作',reply_text='' WHERE approval_id=? AND status='pending_approval'`, approvalID)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n > 0 {
-			s.Publish("message_updated", map[string]any{"approval_id": approvalID, "status": status})
+			s.Publish("message_updated", map[string]any{"approval_id": approvalID, "status": "cancelled"})
 		}
 	}
 }
 
 // --- Deduplication & Chat Memory ---
-
-func (s *Store) MarkBatchProcessed(botID, batchID, chatID string) bool {
-	scopedKey := botID + ":" + batchID
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO processed_batches (batch_id, chat_id, created_at, bot_id) VALUES (?,?,?,?)`,
-		scopedKey, chatID, nowFloat(), botID)
-	if err != nil {
-		return false
-	}
-	n, _ := res.RowsAffected()
-	return n > 0
-}
 
 // 重置只改变上下文边界，不删除审查和会话历史。
 func (s *Store) ResetConversationContext(botID, chatID string) error {

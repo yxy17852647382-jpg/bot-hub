@@ -22,7 +22,13 @@ func (r *Router) RouteTurn(ctx context.Context, bot config.BotConfig, in executo
 	if in.Personal {
 		in.IsOwner = false
 	}
-	return r.classifier.Classify(ctx, bot, in)
+	dec := r.classifier.Classify(ctx, bot, in)
+	if in.SenderIsBot && (dec.Route != "" || dec.TodoTitle != "") {
+		if note := r.peerLimitNote(bot.BotID, in.ChatID, in.SenderID, in.Personal); note != "" {
+			return executor.RouteDecision{Personal: in.Personal, Outcome: "silent", SilentIntent: dec.Route, Reason: note}
+		}
+	}
+	return dec
 }
 
 const investigation = `
@@ -180,9 +186,6 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in e
 	req := executor.RunRequest{BotID: bot.BotID, ChatID: in.ChatID, Engine: eng, Model: model, Effort: effort, Fast: fast, Access: dec.Route,
 		WorkRoot: bot.WorkspaceRoot, Images: im.ImagePaths(in.Attachments), Stateless: true, Restricted: dec.Route == "read", Prompt: prompt, Timeout: r.workTimeout()}
 	res, note := r.runWork(ctx, req)
-	if dec.Route == "read" && !res.OK && res.ReplyText != "" {
-		return res.ReplyText, note, nil
-	}
 	if !res.OK || res.ReplyText == "" {
 		return "", note, fmt.Errorf("工作未完成，请核对执行记录。%s", note)
 	}

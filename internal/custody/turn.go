@@ -16,7 +16,82 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
+type personalPolicy struct {
+	bot         config.BotConfig
+	mode        string
+	allowCasual bool
+}
+
+// 群聊和私聊共用同一套匹配顺序。具体会话优先于联系人规则和平台默认值。
+func (m *Manager) policyFor(pc store.PersonalCustodyConfig, rules []store.PersonalCustodyRule, platform, chat, kind, sender string) personalPolicy {
+	id, mode, casual := pc.DefaultBotID, pc.DefaultDMMode, pc.DMAllowCasual
+	if kind != "p2p" {
+		mode, casual = pc.DefaultGroupMode, pc.GroupAllowCasual
+	}
+	var match *store.PersonalCustodyRule
+	for i := range rules {
+		r := &rules[i]
+		if r.ChatID == chat {
+			match = r
+			break
+		}
+		if kind == "p2p" && r.ChatType == "p2p" && sender != "" && r.TargetOpenID == sender {
+			match = r
+		}
+	}
+	if match != nil {
+		if match.Mode != "" {
+			mode = match.Mode
+		}
+		if match.BotID != "" {
+			id = match.BotID
+		}
+		casual = match.AllowCasual
+	}
+	bot, _ := m.resolvePlatformBot(platform, id)
+	return personalPolicy{bot: bot, mode: mode, allowCasual: casual}
+}
+
+func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.PersonalCustodyRule, msg im.IncomingMessage, atAllOnly bool) (personalPolicy, bool, error) {
+	chat, mid := msg.ChatID, msg.MessageID
+	if msg.Platform == im.PlatformDingTalk {
+		chat = "dt:" + chat
+		mid = "dt:" + mid
+	}
+	if m.store.IsPersonalMessageSeen(mid) {
+		return personalPolicy{}, false, nil
+	}
+	p := m.policyFor(pc, rules, msg.Platform, chat, msg.ChatType, msg.SenderOpenID)
+	if msg.SenderOpenID != "" && (msg.SenderOpenID == p.bot.BotOpenID || msg.SenderOpenID == p.bot.AppID) {
+		return p, false, nil
+	}
+	if _, _, err := m.router.Receive(msg, p.bot, "personal"); err != nil {
+		return p, false, err
+	}
+	var note string
+	switch {
+	case strings.EqualFold(msg.SenderType, "system"):
+		note = im.RuleSilence("系统通知", "当前消息无需回复")
+	case pc.IgnoreAtAll && msg.ChatType != "p2p" && atAllOnly:
+		note = im.RuleSilence("忽略 @所有人", "未单独点名本人")
+	case strings.TrimSpace(msg.Text) == "":
+		note = im.RuleSilence("消息内容检查", "消息没有可处理的正文或附件")
+	case msg.ChatType != "p2p" && m.shouldYieldToBot(msg.Platform, msg.ChatID, msg.MessageID, msg.Text, msg.Mentions):
+		note = im.RuleSilence("机器人优先", "消息已交由群内机器人处理，个人托管不重复回复")
+	case p.mode == "" || p.mode == "ignore":
+		note = im.RuleSilence("不处理", "当前会话不参与个人托管")
+	case !pc.Enabled || !m.cfg.Policy.Enabled || (msg.ChatType == "p2p" && !pc.DMEnabled) || (msg.ChatType != "p2p" && !pc.GroupAtEnabled):
+		note = im.RuleSilence("托管开关", "当前会话未开启托管或已暂停处理")
+	case p.bot.BotID == "" || !p.bot.IsEnabled():
+		note = im.RuleSilence("机器人可用性", "没有已启用的托管机器人")
+	default:
+		return p, true, nil
+	}
+	return p, false, m.store.FinishPersonalReceipt(p.bot.BotID, chat, msg.ChatType, []string{mid}, "silent", note)
+}
+
 type personalPlan struct {
+	SenderIsBot bool
 	Owner       string
 	AllowCasual bool
 	Attachments []im.Attachment
@@ -48,11 +123,22 @@ func inTopic(key, sender, owner, mid, root, parent string) bool {
 	return (sender == owner || sender == from) && (mid == thread || root == thread || parent == thread)
 }
 
+// 私聊按对话匹配。群里仅把明确回复原消息的本人发言视为已经答复。
+func ownerReply(chatType, trigger, root, parent string) bool {
+	if chatType == "p2p" {
+		return true
+	}
+	if parent != "" {
+		return parent == trigger
+	}
+	return root != "" && root == trigger
+}
+
 func filterFeishuHistory(history []feishu.UserSearchMessage, latest feishu.UserSearchMessage, owner string) []feishu.UserSearchMessage {
 	key := topic(latest.ChatType, latest.SenderOpenID, latest.RootID, latest.ParentID)
 	out := history[:0]
 	for _, h := range history {
-		if inTopic(key, h.SenderOpenID, owner, h.MessageID, h.RootID, h.ParentID) {
+		if h.ParentID == latest.MessageID || inTopic(key, h.SenderOpenID, owner, h.MessageID, h.RootID, h.ParentID) {
 			out = append(out, h)
 		}
 	}
@@ -61,7 +147,7 @@ func filterFeishuHistory(history []feishu.UserSearchMessage, latest feishu.UserS
 
 func (m *Manager) ownerMessage(chat, chatType, root, parent string, ms int64) {
 	if chatType == "p2p" {
-		m.store.OwnerReplied(chat, "", ms)
+		m.store.ClosePersonalBefore(chat, "", ms, true)
 		return
 	}
 	if root == "" && parent == "" {
@@ -123,11 +209,39 @@ func (m *Manager) WakePersonal() {
 	}
 }
 
+// 飞书旧版消息有时只有用户编号。只在托管开启时校对最近记录，查看审查页无需访问外部接口。
+func (m *Manager) syncSenderNames(ctx context.Context) {
+	if !m.store.GetPersonalConfig().Enabled {
+		return
+	}
+	snap := m.oauth.TokenSnapshot()
+	if snap == nil || snap.OpenID == "" || snap.ExpiresAt < time.Now().Unix() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	drafts, _ := m.store.ListPersonalDrafts("", 40)
+	seen := map[string]bool{}
+	for _, d := range drafts {
+		if d.SourceMS <= 0 || strings.HasPrefix(d.ChatID, "dt:") || (d.SenderName != "" && d.SenderName != d.SenderOpenID) || seen[d.SenderOpenID] {
+			continue
+		}
+		var p personalPlan
+		if json.Unmarshal([]byte(d.PlanJSON), &p) != nil || p.Owner != snap.OpenID {
+			continue
+		}
+		seen[d.SenderOpenID] = true
+		name := m.oauth.MessageSender(ctx, snap.AccessToken, snap.Brand, d.ChatID, d.TriggerMessageID, d.SenderOpenID)
+		m.store.FillPersonalSender(d, name)
+	}
+}
+
 func (m *Manager) startWorkers(ctx context.Context) {
 	if err := m.store.RecoverPersonal(); err != nil {
 		log.Printf("恢复托管队列失败：%v", err)
 		return
 	}
+	go m.syncSenderNames(ctx)
 	for range 2 {
 		go func() {
 			tick := time.NewTicker(15 * time.Second)
@@ -172,25 +286,8 @@ func (m *Manager) currentBot(d *store.PersonalDraft, p personalPlan) (config.Bot
 	if err != nil {
 		return bot, err
 	}
-	mode, id := pc.DefaultDMMode, pc.DefaultBotID
-	if d.ChatType != "p2p" {
-		mode = pc.DefaultGroupMode
-	}
-	for _, rule := range rules {
-		if rule.ChatID == d.ChatID || (d.ChatType == "p2p" && rule.TargetOpenID != "" && rule.TargetOpenID == d.SenderOpenID) {
-			if rule.Mode != "" {
-				mode = rule.Mode
-			}
-			if rule.BotID != "" {
-				id = rule.BotID
-			}
-			if rule.ChatID == d.ChatID {
-				break
-			}
-		}
-	}
-	target, ok := m.resolvePlatformBot(platform, id)
-	if !ok || target.BotID != d.BotID || (mode != d.Mode && !(mode == "auto_reply" && d.Mode == "approval")) || mode == "ignore" || (p.Workspace != "" && p.Workspace != bot.WorkspaceRoot) {
+	policy := m.policyFor(pc, rules, platform, d.ChatID, d.ChatType, d.SenderOpenID)
+	if policy.bot.BotID != d.BotID || (policy.mode != d.Mode && !(policy.mode == "auto_reply" && d.Mode == "approval")) || policy.mode == "ignore" || (p.Workspace != "" && p.Workspace != bot.WorkspaceRoot) {
 		return bot, fmt.Errorf("托管规则或工作区已变化")
 	}
 	if d.ChatType != "p2p" && m.shouldYieldToBot(platform, strings.TrimPrefix(d.ChatID, "dt:"), d.TriggerMessageID, d.TriggerText, nil) {
@@ -203,6 +300,22 @@ func (m *Manager) currentBot(d *store.PersonalDraft, p personalPlan) (config.Bot
 func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner string) error {
 	if owner == "" || d.SenderOpenID == "" || owner == d.SenderOpenID {
 		return fmt.Errorf("无法核对消息身份")
+	}
+	// 两端返回顺序可能不同，用原请求后的第一条相关消息判断结束原因。
+	var nextMS int64
+	var byOwner bool
+	observe := func(sender, mid, root, parent string, ms int64) {
+		if ms <= d.SourceMS || (nextMS > 0 && ms >= nextMS) {
+			return
+		}
+		if sender == owner {
+			if !ownerReply(d.ChatType, d.TriggerMessageID, root, parent) {
+				return
+			}
+		} else if sender != d.SenderOpenID || (parent != d.TriggerMessageID && !inTopic(d.TopicKey, sender, owner, mid, root, parent)) {
+			return
+		}
+		nextMS, byOwner = ms, sender == owner
 	}
 	if strings.HasPrefix(d.ChatID, "dt:") {
 		if st := m.DingTalkAccountStatus(ctx); !st.LoggedIn || st.UserID != owner {
@@ -218,12 +331,9 @@ func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner strin
 				if h.MessageID == d.TriggerMessageID {
 					found = true
 				}
-				if h.CreateMs > d.SourceMS && (h.SenderID == owner || h.SenderID == d.SenderOpenID) && (h.ParentID == d.TriggerMessageID || inTopic(d.TopicKey, h.SenderID, owner, h.MessageID, h.RootID, h.ParentID)) {
-					m.store.OwnerReplied(d.ChatID, d.TopicKey, h.CreateMs)
-					return fmt.Errorf("原会话已有后续消息")
-				}
+				observe(h.SenderID, h.MessageID, h.RootID, h.ParentID, h.CreateMs)
 			}
-			if !found {
+			if !found && nextMS == 0 {
 				return fmt.Errorf("未在钉钉近期消息中确认原消息，已停止操作")
 			}
 		}
@@ -248,17 +358,15 @@ func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner strin
 			if h.MessageID == d.TriggerMessageID {
 				found = true
 			}
-			if h.CreateTimeMs <= d.SourceMS || (h.ParentID != d.TriggerMessageID && h.RootID != d.TriggerMessageID && !inTopic(d.TopicKey, h.SenderOpenID, owner, h.MessageID, h.RootID, h.ParentID)) {
-				continue
-			}
-			if h.SenderOpenID == owner || h.SenderOpenID == d.SenderOpenID {
-				m.store.OwnerReplied(d.ChatID, d.TopicKey, h.CreateTimeMs)
-				return fmt.Errorf("原会话已有后续消息")
-			}
+			observe(h.SenderOpenID, h.MessageID, h.RootID, h.ParentID, h.CreateTimeMs)
 		}
-		if !found && !m.oauth.MessageAvailable(ctx, tok, brand, d.ChatID, d.TriggerMessageID) {
+		if !found && nextMS == 0 && !m.oauth.MessageAvailable(ctx, tok, brand, d.ChatID, d.TriggerMessageID) {
 			return fmt.Errorf("无法确认原消息仍有效")
 		}
+	}
+	if nextMS > 0 {
+		m.store.ClosePersonalBefore(d.ChatID, d.TopicKey, nextMS, byOwner)
+		return fmt.Errorf("原会话已有后续消息")
 	}
 	current, err := m.store.GetPersonalDraft(d.DraftID)
 	if err != nil || current == nil || current.Status != d.Status {
@@ -287,6 +395,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		return err
 	}
 	in := executor.ClassifyInput{Personal: true, AllowCasual: p.AllowCasual, ChatID: d.ChatID, ChatName: d.ChatName,
+		SenderIsBot: p.SenderIsBot, SenderID: d.SenderOpenID,
 		SenderName: d.SenderName, IsP2P: d.ChatType == "p2p", Text: d.TriggerText, RecentContext: d.ContextPreview, Attachments: p.Attachments}
 	if d.RouteKind == "" {
 		p.Decision = m.router.RouteTurn(ctx, bot, in)
@@ -294,7 +403,13 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 			return ctx.Err()
 		}
 		if p.Decision.Route == "" {
-			return m.store.AdvancePersonal(d, "ignored")
+			d.AnalysisSummary = p.Decision.Reason
+			if p.Decision.Outcome == "failed" {
+				d.ErrorText = p.Decision.Reason
+				return m.store.AdvancePersonal(d, "failed")
+			}
+			d.RouteKind = p.Decision.SilentIntent
+			return m.store.AdvancePersonal(d, "silent")
 		}
 		p.Workspace = bot.WorkspaceRoot
 		data, err := json.Marshal(p)

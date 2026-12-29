@@ -4,7 +4,40 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
+
+// 入队前结束的消息只更新接收记录，不生成草稿。
+func (s *Store) FinishPersonalReceipt(botID, chat, kind string, ids []string, status, reason string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		_, err = tx.Exec(`INSERT OR IGNORE INTO personal_seen_messages(message_id,chat_id,chat_type,created_at) VALUES(?,?,?,?)`, id, chat, kind, nowFloat())
+		if err != nil {
+			return err
+		}
+		mid := personalMessageID(chat, id)
+		_, err = tx.Exec(`UPDATE intent_events SET status=?,note=? WHERE source='personal' AND bot_id=? AND trigger_message_id=? AND status='running'`, status, reason, botID, mid)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.Publish("message_updated", nil)
+	return nil
+}
+
+func personalMessageID(chat, id string) string {
+	if strings.HasPrefix(chat, "dt:") {
+		return strings.TrimPrefix(id, "dt:")
+	}
+	return id
+}
 
 // 同一批消息的去重记录与队列一起提交，轮询不等待调查完成。
 func (s *Store) EnqueuePersonal(d PersonalDraft, ids []string) (bool, error) {
@@ -26,6 +59,19 @@ func (s *Store) EnqueuePersonal(d PersonalDraft, ids []string) (bool, error) {
 	var newer int
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM personal_drafts WHERE chat_id=? AND topic_key=? AND source_ms>?)`, d.ChatID, d.TopicKey, d.SourceMS).Scan(&newer); err != nil {
 		return false, err
+	}
+	chat := strings.TrimPrefix(d.ChatID, "dt:")
+	for _, id := range ids {
+		id = personalMessageID(d.ChatID, id)
+		// 已交托管的消息由草稿提供审查内容，不能同时保留机器人的让行记录。
+		if newer != 0 {
+			_, err = tx.Exec(`UPDATE intent_events SET status='cancelled',note='同一会话已有更新的消息，旧请求已终止' WHERE source='personal' AND chat_id=? AND trigger_message_id=? AND status='running'`, chat, id)
+		} else {
+			_, err = tx.Exec(`DELETE FROM intent_events WHERE chat_id=? AND trigger_message_id=? AND (source='personal' OR (bot_id=? AND status='silent'))`, chat, id, d.BotID)
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 	if newer != 0 {
 		return false, tx.Commit()
@@ -58,7 +104,7 @@ func closeEarlier(tx *sql.Tx, chat, topic string, ms int64, next, reason string)
 	return err
 }
 
-func (s *Store) OwnerReplied(chat, topic string, ms int64) {
+func (s *Store) ClosePersonalBefore(chat, topic string, ms int64, byOwner bool) {
 	if ms <= 0 {
 		return
 	}
@@ -67,9 +113,25 @@ func (s *Store) OwnerReplied(chat, topic string, ms int64) {
 		return
 	}
 	defer tx.Rollback()
-	if closeEarlier(tx, chat, topic, ms, "", "本人已回复") == nil {
+	reason := "对方补充了新消息，原请求已被替代"
+	if byOwner {
+		reason = "本人已回复"
+	}
+	if closeEarlier(tx, chat, topic, ms, "", reason) == nil {
 		_ = tx.Commit()
 	}
+}
+
+func (s *Store) CloseInterruptedReceipts() error {
+	// 启动时旧进程已经退出，未收到执行回执的任务不能报成功或自动重试。
+	_, err := s.db.Exec(`
+		UPDATE intent_events SET status='cancelled',note='服务已重启，本轮未继续处理' WHERE status='running';
+		UPDATE conversation_turns SET status='failed',note='服务中断，执行结果待核实，请勿重复执行'
+		WHERE status='running' OR (status='pending_approval' AND approval_id IN
+			(SELECT action_id FROM approvals WHERE status='approved' AND action_type='work_write'));
+		UPDATE work_sessions SET status='failed',summary='服务中断，执行结果待核实'
+		WHERE status='running' AND taken_over=0;`)
+	return err
 }
 
 // 重启只恢复未执行的请求与可重入的查询。写入和代发结果不明时禁止重放。
@@ -137,7 +199,7 @@ func (s *Store) RequestPersonalWrite(d *PersonalDraft, a Approval) (Approval, er
 // 只恢复同一张审批单的原始计划。超时与拒绝只终止请求。
 func (s *Store) ResumePersonalWrites() error {
 	s.expireStaleApprovals()
-	_, err := s.db.Exec(`UPDATE personal_drafts AS d SET status=CASE WHEN a.status='approved' THEN 'queued' ELSE 'ignored' END, updated_at=?
+	_, err := s.db.Exec(`UPDATE personal_drafts AS d SET status=CASE WHEN a.status='approved' THEN 'queued' ELSE 'cancelled' END, updated_at=?
 		FROM approvals AS a WHERE d.status='awaiting_write' AND d.write_id=a.action_id AND a.action_type='personal_write'
 		AND d.bot_id=a.bot_id AND d.chat_id=a.chat_id AND d.trigger_message_id=a.trigger_message_id AND a.status!='pending'`, nowFloat())
 	return err
@@ -147,9 +209,15 @@ func (s *Store) OwnerRepliedToMessage(chat, root, parent string, ms int64) {
 	if ms <= 0 {
 		return
 	}
+	if parent == "" {
+		parent = root
+	}
+	if parent == "" {
+		return
+	}
 	rows, err := s.db.Query(`SELECT DISTINCT topic_key FROM personal_drafts WHERE chat_id=? AND COALESCE(NULLIF(source_ms,0),created_at*1000)<?
-		AND (trigger_message_id=? OR trigger_message_id=? OR substr(topic_key,1,instr(topic_key,'|')-1)='thread:'||?)
-		AND status IN ('queued','routing','working','writing','awaiting_write','pending','approval_needed')`, chat, ms, root, parent, root)
+		AND trigger_message_id=?
+		AND status IN ('queued','routing','working','writing','awaiting_write','pending','approval_needed')`, chat, ms, parent)
 	if err != nil {
 		return
 	}
@@ -162,11 +230,21 @@ func (s *Store) OwnerRepliedToMessage(chat, root, parent string, ms int64) {
 	}
 	rows.Close()
 	for _, key := range keys {
-		s.OwnerReplied(chat, key, ms)
+		s.ClosePersonalBefore(chat, key, ms, true)
 	}
 }
 
 func (s *Store) RecallPersonal(chat, mid string) {
+	_, _ = s.db.Exec(`UPDATE intent_events SET status='cancelled',note='原消息已撤回',trigger_text='[消息已撤回]',media_json='[]' WHERE chat_id=? AND trigger_message_id=?`, chat, mid)
 	_, _ = s.db.Exec(`UPDATE personal_drafts SET status='superseded',updated_at=?,error_text='原消息已撤回' WHERE chat_id=? AND trigger_message_id=? AND status IN ('queued','routing','working','writing','awaiting_write','pending','approval_needed')`, nowFloat(), chat, mid)
 	_, _ = s.db.Exec(`UPDATE approvals SET status='cancelled',decided_at=? WHERE chat_id=? AND trigger_message_id=? AND status='pending'`, nowFloat(), chat, mid)
+}
+
+// 只补齐已确认属于同一会话和发送者的显示名，保留原消息和处置结果。
+func (s *Store) FillPersonalSender(d PersonalDraft, name string) {
+	if name == "" || name == d.SenderOpenID {
+		return
+	}
+	_, _ = s.db.Exec(`UPDATE personal_drafts SET sender_name=? WHERE bot_id=? AND chat_id=? AND sender_open_id=?
+		AND source_ms>0 AND (sender_name=sender_open_id OR sender_name='')`, name, d.BotID, d.ChatID, d.SenderOpenID)
 }

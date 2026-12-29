@@ -572,6 +572,15 @@ func (s *UserOAuthStore) SearchPersonalMessages(ctx context.Context, token, bran
 	return out, nil
 }
 
+func (s *UserOAuthStore) MessageSender(ctx context.Context, token, brand, chatID, mid, uid string) string {
+	_, base := oauthDomains(brand)
+	msg, err := s.getMessageDetailAsUser(ctx, token, base, mid, "")
+	if err != nil || msg == nil || msg.ChatID != chatID || msg.SenderOpenID != uid {
+		return ""
+	}
+	return msg.SenderName
+}
+
 func (s *UserOAuthStore) MessageAvailable(ctx context.Context, token, brand, chatID, mid string) bool {
 	_, base := oauthDomains(brand)
 	h, err := s.getMessageDetailAsUser(ctx, token, base, mid, "")
@@ -579,7 +588,7 @@ func (s *UserOAuthStore) MessageAvailable(ctx context.Context, token, brand, cha
 }
 
 func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, openBase, messageID, fallbackChatType string) (*UserSearchMessage, error) {
-	u := openBase + "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "?user_id_type=open_id"
+	u := openBase + "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "?user_id_type=open_id&with_sender_name=true"
 	res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
 	if err != nil {
 		return nil, err
@@ -623,6 +632,7 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 	senderMap, _ := m["sender"].(map[string]any)
 	senderID, _ := senderMap["id"].(string)
 	senderType, _ := senderMap["sender_type"].(string)
+	senderName, _ := senderMap["sender_name"].(string)
 	createMs := parseFeishuTimestampMs(m["create_time"])
 	root, _ := m["root_id"].(string)
 	parent, _ := m["parent_id"].(string)
@@ -633,7 +643,7 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 		ChatType:     fallbackChatType,
 		ChatName:     chatID,
 		SenderOpenID: senderID,
-		SenderName:   senderID,
+		SenderName:   senderName,
 		SenderType:   senderType,
 		MessageType:  msgType,
 		ContentRaw:   contentRaw,

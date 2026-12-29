@@ -77,8 +77,7 @@ type peerBotStreak struct {
 }
 
 var (
-	a2aReceiptRe  = regexp.MustCompile(`(?i)^(收到|好的|明白|了解|已记录|已收到|ok|roger|noted|thanks|谢谢)[。！!.\s]*$`)
-	dtTextApprRe  = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject|忽略|收入跟进)\s*([a-zA-Z0-9_-]*)$`)
+	dtTextApprRe  = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject|静默|忽略|收入跟进)\s*([a-zA-Z0-9_-]*)$`)
 	dtApprIDRe    = regexp.MustCompile(`\b([AD]-[A-Za-z0-9]{4,12})\b`)
 	newTopicCmdRe = regexp.MustCompile(`(?i)^(/new|新话题|开启新话题|新建话题)[。！!.\s]*$`)
 	webCmdRe      = regexp.MustCompile(`(?i)^/web[。！!.\s]*$`)
@@ -469,44 +468,85 @@ func (r *Router) workLock(workID string) *sync.Mutex {
 	return m
 }
 
+// 不保存回调原文、会话凭据和控制台密钥。
+func (r *Router) reviewText(text string) string {
+	if key := r.cfg.ConsoleSnapshot().WebKey; key != "" {
+		text = strings.ReplaceAll(text, key, "[已隐藏]")
+	}
+	return executor.RedactSecrets(text, &config.Config{Bots: r.cfg.BotsSnapshot()})
+}
+
+func (r *Router) Receive(msg im.IncomingMessage, bot config.BotConfig, source string) (store.MessageRecord, bool, error) {
+	text := strings.TrimSpace(msg.Text)
+	if text == "" {
+		switch msg.MessageType {
+		case "picture", "image":
+			text = "[图片]"
+		case "file":
+			text = "[文件]"
+		default:
+			text = "[非文本消息]"
+		}
+	}
+	name := msg.SenderName
+	if name == "" && im.IsBotSender(msg.SenderType, msg.SenderOpenID) {
+		name = "其他机器人"
+	}
+	m := store.MessageRecord{Source: source, BotID: bot.BotID, ChatID: msg.ChatID, ChatType: msg.ChatType, ChatName: msg.ChatName,
+		SenderName: name, IsOwner: !im.IsBotSender(msg.SenderType, msg.SenderOpenID) && bot.OwnerOpenID != "" && msg.SenderOpenID == bot.OwnerOpenID,
+		TriggerMessageID: msg.MessageID, TriggerText: r.reviewText(text), CreatedAt: messageTime(msg)}
+	fresh, err := r.store.ReceiveMessage(m)
+	return m, fresh, err
+}
+
+func (r *Router) finishReview(m store.MessageRecord) {
+	if err := r.store.SaveIntentEvent(m); err != nil {
+		log.Printf("记录消息处理结果失败：%v", err)
+	}
+}
+
 func (r *Router) HandleMessage(ctx context.Context, msg feishu.IncomingMessage) {
 	bot, ok := r.cfg.BotByID(msg.BotID)
-	if !ok || msg.MessageID == "" {
+	if !ok || msg.MessageID == "" || (msg.SenderOpenID != "" && (msg.SenderOpenID == bot.BotOpenID || msg.SenderOpenID == bot.AppID)) {
 		return
 	}
-	if r.isRecalled(msg.MessageID) {
-		return
-	}
-	hasMedia := msg.MessageType == "image" || msg.MessageType == "picture" || msg.MessageType == "file" ||
-		((msg.MessageType == "post" || msg.MessageType == "richText") && len(feishu.ExtractMediaRefs(msg.MessageType, msg.ContentRaw)) > 0) ||
-		strings.Contains(msg.ContentRaw, "downloadCode")
-	if strings.TrimSpace(msg.Text) == "" && !hasMedia {
-		return
-	}
-	// Ignore own messages
-	if bot.BotOpenID != "" && msg.SenderOpenID == bot.BotOpenID {
-		return
-	}
-	// Deduplicate by (bot_id, message_id) before debounce enqueue
 	if msg.CreateTimeMs <= 0 {
 		msg.CreateTimeMs = time.Now().UnixMilli()
 	}
-	if !r.store.MarkBatchProcessed(bot.BotID, msg.MessageID, msg.ChatID) {
+	review, fresh, err := r.Receive(msg, bot, "bot")
+	if err != nil {
+		log.Printf("接收机器人消息失败：%v", err)
 		return
 	}
-	// Fast-path owner private DM /web so it responds immediately without waiting behind in-flight debounced batches.
-	if webCmdRe.MatchString(strings.TrimSpace(stripBotMention(msg.Text, bot.Name))) {
-		if msg.ChatType != "p2p" || bot.OwnerOpenID == "" || msg.SenderOpenID != bot.OwnerOpenID {
+	if !fresh {
+		return
+	}
+	review.Status = "silent"
+	hasMedia := msg.MessageType == "image" || msg.MessageType == "picture" || msg.MessageType == "file" ||
+		((msg.MessageType == "post" || msg.MessageType == "richText") && len(feishu.ExtractMediaRefs(msg.MessageType, msg.ContentRaw)) > 0) ||
+		strings.Contains(msg.ContentRaw, "downloadCode")
+	switch {
+	case r.isRecalled(msg.MessageID):
+		review.Status, review.Note = "cancelled", "消息已撤回"
+	case strings.TrimSpace(msg.Text) == "" && !hasMedia:
+		review.Note = im.RuleSilence("消息内容检查", "消息没有可处理的正文或附件")
+	case msg.SenderType == "system":
+		review.Note = im.RuleSilence("系统通知", "当前消息无需回复")
+	case !bot.IsEnabled():
+		review.Note = im.RuleSilence("机器人开关", "当前机器人已停用")
+	case webCmdRe.MatchString(strings.TrimSpace(stripBotMention(msg.Text, bot.Name))):
+		if msg.ChatType == "p2p" && review.IsOwner {
+			go r.replyOwnerWebInfo(r.baseCtx, bot, r.BotClient(bot.BotID), msg, review)
 			return
 		}
-		client := r.BotClient(bot.BotID)
-		go r.replyOwnerWebInfo(r.baseCtx, bot, client, msg)
+		review.Note = im.RuleSilence("控制台访问权限", "控制台指令仅限主人私聊使用")
+	case !r.cfg.Policy.Enabled:
+		review.Note = im.RuleSilence("全局开关", "已暂停接收处理")
+	default:
+		r.debouncer.Enqueue(msg)
 		return
 	}
-	if !r.cfg.Policy.Enabled {
-		return
-	}
-	r.debouncer.Enqueue(msg)
+	r.finishReview(review)
 }
 
 func (r *Router) resolveDisplayNames(ctx context.Context, bot config.BotConfig, client im.Client, msg feishu.IncomingMessage, groupRule config.GroupRule, isP2P, isOwner bool) (string, string) {
@@ -533,7 +573,7 @@ func (r *Router) resolveDisplayNames(ctx context.Context, bot config.BotConfig, 
 		}
 	}
 	if senderName == "" || isRawPlatformID(senderName) {
-		if msg.SenderType == "app" {
+		if im.IsBotSender(msg.SenderType, msg.SenderOpenID) {
 			senderName = "其他机器人"
 		} else if senderName == "" {
 			senderName = msg.SenderOpenID
@@ -600,11 +640,12 @@ func (r *Router) rollbackCasualDisabledHint(botID, chatID, senderKey string) {
 	r.casualHintMu.Unlock()
 }
 
-func (r *Router) checkAndTrackA2ALoop(chatID, senderOpenID, cleanText string) bool {
-	if a2aReceiptRe.MatchString(strings.TrimSpace(cleanText)) {
-		return true // drop pure receipt/ack messages from peer bots
+// 只统计需要回应的机器人请求，按会话、接收入口和发送者隔离。
+func (r *Router) peerLimitNote(botID, chatID, senderID string, personal bool) string {
+	if personal {
+		botID = "personal:" + botID
 	}
-	key := chatID + "|" + senderOpenID
+	key := chatID + "|" + botID + "|" + senderID
 	now := time.Now()
 	r.a2aMu.Lock()
 	defer r.a2aMu.Unlock()
@@ -615,30 +656,44 @@ func (r *Router) checkAndTrackA2ALoop(chatID, senderOpenID, cleanText string) bo
 	st.count++
 	st.lastAt = now
 	r.a2aStreak[key] = st
-	return st.count > 3
+	if st.count > 3 {
+		return im.RuleSilence("防循环保护", "同一机器人连续交互超过 3 次")
+	}
+	return ""
 }
 
 func conversationThread(msg im.IncomingMessage) string {
 	if msg.ChatType == "p2p" {
 		return ""
 	}
+	return messageThread(msg)
+}
+
+// 分批、查找和创建事项共用话题标识。私聊的引用仍单独分批。
+func messageThread(msg im.IncomingMessage) string {
 	if msg.RootID != "" {
 		return msg.RootID
 	}
-	if msg.ThreadID != "" {
+	if msg.ChatType != "p2p" && msg.ThreadID != "" {
 		return msg.ThreadID
 	}
 	return msg.ParentID
 }
 
-func (r *Router) saveTurn(record store.MessageRecord, attachments []im.Attachment) error {
+func (r *Router) turnMedia(attachments []im.Attachment) []store.TurnMedia {
+	var media []store.TurnMedia
 	for _, att := range attachments {
 		rel, err := filepath.Rel(r.cfg.AttachmentsDir(), att.LocalPath)
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		record.Media = append(record.Media, store.TurnMedia{Name: filepath.Base(att.Name), Image: att.Type == "image", Path: rel})
+		media = append(media, store.TurnMedia{Name: filepath.Base(att.Name), Image: att.Type == "image", Path: rel})
 	}
+	return media
+}
+
+func (r *Router) saveTurn(record store.MessageRecord, attachments []im.Attachment) error {
+	record.Media = r.turnMedia(attachments)
 	return r.store.SaveMessage(record)
 }
 
@@ -670,17 +725,45 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 	}
 	batch = liveBatch
-	bot, ok := r.cfg.BotByID(batch[0].BotID)
+	msg := batch[len(batch)-1]
+	bot, ok := r.cfg.BotByID(msg.BotID)
+	if ok {
+		msg = mergeBatchMessages(batch, bot)
+	}
+	var attachments []feishu.Attachment
+	review := store.MessageRecord{Source: "bot", BotID: msg.BotID, ChatID: msg.ChatID, ChatName: msg.ChatName, ChatType: msg.ChatType,
+		TriggerMessageID: msg.MessageID, SenderName: msg.SenderName, Status: "failed", Note: "未能建立执行记录"}
+	// 前置规则逐条记录原因。进入模型的连续消息沿用原有分批边界。
+	merged := false
+	defer func() {
+		review.Media = r.turnMedia(attachments)
+		if merged {
+			r.finishReview(review)
+			return
+		}
+		for _, item := range batch {
+			review.TriggerMessageID = item.MessageID
+			r.finishReview(review)
+		}
+	}()
+	silent := func(policy, reason string) { review.Status, review.Note = "silent", im.RuleSilence(policy, reason) }
 	if !ok || !bot.IsEnabled() {
+		silent("机器人开关", "当前机器人已停用或移除")
 		return
 	}
-	msg := mergeBatchMessages(batch, bot)
 	client := r.BotClient(bot.BotID)
-
 	isP2P := msg.ChatType == "p2p"
+	controlReply := func(text string, thread bool) {
+		_, err := r.replyHelper(ctx, client, msg, text, thread)
+		review.Status, review.Note, review.ReplyText, review.RepliedAt = "done", "已处理控制指令", text, deliveryTime(err)
+		if err != nil {
+			review.Status, review.Note = "failed", "控制指令回执未送达"
+		}
+	}
 
+	senderIsBot := im.IsBotSender(msg.SenderType, msg.SenderOpenID)
 	// Smooth DingTalk first-DM owner auto-binding when OwnerOpenID has not been set yet
-	if msg.Platform == im.PlatformDingTalk && isP2P && bot.OwnerOpenID == "" && msg.SenderOpenID != "" {
+	if msg.Platform == im.PlatformDingTalk && isP2P && msg.SenderType == "user" && !senderIsBot && bot.OwnerOpenID == "" && msg.SenderOpenID != "" {
 		bot.OwnerOpenID = msg.SenderOpenID
 		if msg.SenderName != "" && bot.OwnerName == "" {
 			bot.OwnerName = msg.SenderName
@@ -689,12 +772,12 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			bot = saved
 		}
 		if trimmed := strings.TrimSpace(msg.Text); trimmed == "绑定主人" || strings.EqualFold(trimmed, "bind owner") {
-			_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("已自动绑定你（%s）为当前钉钉机器人主人，后续私聊与写入审批通知都将直达你的窗口。", msg.SenderOpenID), false)
+			controlReply(fmt.Sprintf("已自动绑定你（%s）为当前钉钉机器人主人，后续私聊与写入审批通知都将直达你的窗口。", msg.SenderOpenID), false)
 			return
 		}
 	}
 
-	isOwner := bot.OwnerOpenID != "" && msg.SenderOpenID == bot.OwnerOpenID
+	isOwner := !senderIsBot && bot.OwnerOpenID != "" && msg.SenderOpenID == bot.OwnerOpenID
 	isMentioned := isBotMentioned(msg, bot)
 	groupRule := r.resolveGroupRule(bot, msg.ChatID)
 
@@ -731,6 +814,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	if msg.Platform == im.PlatformDingTalk && isP2P && isOwner {
 		if m := dtTextApprRe.FindStringSubmatch(strings.TrimSpace(msg.Text)); len(m) == 3 {
 			if handled := r.tryHandleTextApproval(ctx, bot, client, msg, m[1], m[2]); handled {
+				review.Status, review.Note = "done", "已处理审批指令，结果见审批中心"
 				return
 			}
 		}
@@ -740,7 +824,8 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	cleanText := stripBotMention(msg.Text, bot.Name)
 	senderName, chatName := r.resolveDisplayNames(ctx, bot, client, msg, groupRule, isP2P, isOwner)
 
-	if !isP2P && msg.SenderType == "user" {
+	review.SenderName, review.ChatName = senderName, chatName
+	if !isP2P && msg.SenderType == "user" && !senderIsBot {
 		// Reset peer-bot streak when a real human speaks in the group
 		r.a2aMu.Lock()
 		for k := range r.a2aStreak {
@@ -753,35 +838,29 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 
 	// Blocked group ignores ALL messages (including @mentions) immediately
 	if !isP2P && groupRule.Role == "ignore" {
-
+		silent("屏蔽", "当前群已关闭响应")
 		return
 	}
 
-	// When a colleague solely @mentions the owner (without @mentioning the bot) in a group
-	// covered by personal custody, deterministically yield to the owner's personal account.
+	// 仅点名本人时交给个人托管，不因对方是机器人就拒绝受理。
 	if !isP2P && !isMentioned && !isOwner && isOwnerMentioned(msg, bot) && r.store.IsPersonalGroupCovered(msg.Platform, msg.ChatID) {
+		silent("个人托管优先", "消息点名了本人，由个人托管判断是否需要回复")
 		r.rememberGroupBatch(ctx, bot, client, batch)
-
 		return
 	}
 
 	// 跟进模式下允许不带 @ 的话题补充，但明确发给其他人的消息只作为背景。
-	if !isP2P && !isMentioned && len(msg.Mentions) > 0 && (groupRule.Role == "work_follow" || groupRule.Role == "casual_follow") {
+	follow := !isP2P && !isMentioned && (groupRule.Role == "work_follow" || groupRule.Role == "casual_follow")
+	if follow && len(msg.Mentions) > 0 {
+		silent("仅 @ + 话题跟进", "消息明确 @ 了其他成员，未点名当前机器人")
 		r.rememberGroupBatch(ctx, bot, client, batch)
-
 		return
 	}
 
 	// Filter non-mentioned group messages early, buffering them for group context sharing first
 	if !isP2P && !isMentioned && (groupRule.Role == "work_mentions" || groupRule.Role == "casual_mention") {
+		silent("仅 @机器人", "消息未点名当前机器人")
 		r.rememberGroupBatch(ctx, bot, client, batch)
-
-		return
-	}
-
-	// 分批后，发给其他人的点名不能占用当前机器人的连续交互次数。
-	if !isP2P && msg.SenderType == "app" && r.checkAndTrackA2ALoop(msg.ChatID, msg.SenderOpenID, cleanText) {
-
 		return
 	}
 
@@ -791,14 +870,17 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		defer r.inFlightMsgs.Delete(mid)
 	}
 
-	// Owner-only private DM /web shortcut: return Web Console URLs and current Web Key (never triggers in groups)
-	if isP2P && isOwner && webCmdRe.MatchString(strings.TrimSpace(cleanText)) {
-		r.replyOwnerWebInfo(ctx, bot, client, msg)
-		return
+	// 控制指令不经过分类，在执行前复用同一防循环限制。
+	newTopic := (isP2P || isMentioned) && newTopicCmdRe.MatchString(strings.TrimSpace(cleanText))
+	stop := (isP2P || isMentioned) && (executor.IsSlashStopCommand(cleanText) ||
+		(executor.IsNaturalStopInterrupt(cleanText) && r.hasChatRunning(bot.BotID, msg.ChatID)))
+	if senderIsBot && (newTopic || stop) {
+		if note := r.peerLimitNote(bot.BotID, msg.ChatID, msg.SenderOpenID, false); note != "" {
+			review.Status, review.Note = "silent", note
+			return
+		}
 	}
-
-	// Handle /new or 新话题 command: cancel in-flight work, clear context/memory, close active sessions
-	if (isP2P || isMentioned) && newTopicCmdRe.MatchString(strings.TrimSpace(cleanText)) {
+	if newTopic {
 		r.cancelChatRunning(bot.BotID, msg.ChatID)
 		r.exec.CloseScopePrefix(bot.BotID, "chat:"+msg.ChatID+":")
 		r.ctxBuf.Reset(bot.BotID, msg.ChatID)
@@ -808,27 +890,24 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		r.chatReset[bot.BotID+"|"+msg.ChatID] = time.Now()
 		r.resetMu.Unlock()
 		reply := "已开启新话题，后续对话将使用全新上下文。"
-		_, _ = r.replyHelper(ctx, client, msg, reply, !isP2P)
+		controlReply(reply, !isP2P)
 		return
 	}
 
 	// Handle explicit /stop (or short stop interrupt while a task is actively running in this chat)
 	// BEFORE acquiring session lock so in-flight work can be cancelled immediately without deadlocking on chatMu.
-	if (isP2P || isMentioned) && (executor.IsSlashStopCommand(cleanText) || (r.hasChatRunning(bot.BotID, msg.ChatID) && executor.IsNaturalStopInterrupt(cleanText))) {
+	if stop {
 		cancelled := r.cancelChatRunning(bot.BotID, msg.ChatID)
 		reply := "已收到停止指令，当前没有正在执行中的任务。"
 		if cancelled > 0 {
 			reply = fmt.Sprintf("已停止当前会话中 %d 个正在执行的任务。", cancelled)
 		}
-		_, _ = r.replyHelper(ctx, client, msg, reply, !isP2P)
+		controlReply(reply, !isP2P)
 		return
 	}
 
 	// Serialize turns within the same (bot, chat, thread) so concurrent messages never create duplicate WorkItems
-	threadKey := msg.RootID
-	if threadKey == "" {
-		threadKey = msg.ParentID
-	}
+	threadKey := messageThread(msg)
 	sessionLockKey := threadKey
 	if isP2P {
 		sessionLockKey = "p2p"
@@ -839,7 +918,6 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 
 	// Download all images/files attached across the merged batch into AttachmentsDir (outside PrivacyDenyPaths)
 	attachDir := r.cfg.AttachmentsDir()
-	var attachments []feishu.Attachment
 	excludeIDs := make(map[string]struct{}, len(batch)+6)
 	for _, bm := range batch {
 		if bm.MessageID != "" {
@@ -872,11 +950,23 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	}
 
 	// For work_follow / casual_follow without @mention, only respond when continuing an existing thread WorkItem
-	if !isP2P && !isMentioned && existing == nil && (groupRule.Role == "work_follow" || groupRule.Role == "casual_follow") {
+	if follow && existing == nil {
+		silent("仅 @ + 话题跟进", "未 @ 当前机器人，也未关联已有工作事项")
 		r.rememberGroupBatch(ctx, bot, client, batch)
-
 		return
 	}
+
+	if len(batch) > 1 {
+		ids := make([]string, 0, len(batch))
+		for _, bm := range batch {
+			ids = append(ids, bm.MessageID)
+		}
+		if err := r.store.MergeBotReceipts(bot.BotID, msg.MessageID, r.reviewText(msg.Text), ids); err != nil {
+			log.Printf("合并接收记录失败：%v", err)
+			return
+		}
+	}
+	merged = true
 
 	// Fetch quoted reply chain (prefer inline QuotedText from DingTalk, else walk parent_id chain via API)
 	quotedText := strings.TrimSpace(msg.QuotedText)
@@ -975,7 +1065,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			SenderName:       senderName,
 			IsOwner:          isOwner,
 			TriggerMessageID: msg.MessageID,
-			TriggerText:      cleanText,
+			TriggerText:      r.reviewText(cleanText),
 			Route:            existingRoute,
 			CreatedAt:        messageTime(msg),
 			ThreadKey:        memoryThread,
@@ -992,6 +1082,8 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	attachments = im.MergeAttachments(attachments)
 
 	clsInput := executor.ClassifyInput{
+		SenderID:      msg.SenderOpenID,
+		SenderIsBot:   senderIsBot,
 		ChatID:        msg.ChatID,
 		ChatName:      chatName,
 		Text:          cleanText,
@@ -1016,11 +1108,17 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	unregCls()
 	clsCancelled := clsCtx.Err() != nil
 	clsCancel()
-	if clsCancelled {
+	if dec.Outcome != "" {
+		review.Status, review.Note = dec.Outcome, dec.Reason
+	}
+	review.Route = dec.Route
+	if dec.Outcome == "silent" {
+		review.Route = dec.SilentIntent
+	}
+	if clsCancelled || r.isRecalled(msg.MessageID) {
+		review.Status, review.Note = "cancelled", "分类期间任务已取消或消息已撤回"
 		return
 	}
-
-	// 待办是独立操作，静默只更新群聊背景，二者都不产生对话记录。
 	if dec.TodoTitle != "" {
 		noteBody := cleanText
 		if quotedText != "" {
@@ -1038,23 +1136,40 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			Note:             noteBody,
 		})
 		reply := fmt.Sprintf("已记入待办 `%s`：%s", t.TodoID, t.Title)
+		review.Status, review.Note = "todo", "按请求收入跟进"
 		if err != nil {
 			reply = "记录待办失败：" + err.Error()
+			review.Status, review.Note = "failed", "记录待办失败"
 		}
-		_, _ = r.replyHelper(ctx, client, msg, reply, !isP2P)
+		_, sendErr := r.replyHelper(ctx, client, msg, reply, !isP2P)
+		if sendErr == nil {
+			review.ReplyText, review.RepliedAt = reply, deliveryTime(nil)
+		} else {
+			review.Status = "failed"
+			review.Note += "，回执未送达"
+		}
 		return
 	}
 	if dec.Blocked != "" {
+		review.Status, review.Note = "blocked", dec.Blocked
 		if isP2P || isMentioned {
-			_, _ = r.replyHelper(ctx, client, msg, dec.Blocked, !isP2P)
+			if _, err := r.replyHelper(ctx, client, msg, dec.Blocked, !isP2P); err == nil {
+				review.ReplyText, review.RepliedAt = dec.Blocked, deliveryTime(nil)
+			} else {
+				review.Status = "failed"
+				review.Note += " 受限提示发送失败。"
+			}
 		}
 		return
 	}
 	if dec.Route == "" {
+		if dec.Outcome == "" {
+			review.Note = "分类未返回有效结果"
+		}
 		if !isP2P {
 			r.rememberGroupBatch(ctx, bot, client, batch)
 		}
-		if dec.CasualBlocked && !isP2P && isMentioned && msg.SenderType != "app" && msg.SenderType != "bot" &&
+		if dec.CasualBlocked && !isP2P && isMentioned && !senderIsBot &&
 			!executor.GroupAllowsCasual(false, groupRule.Role) && (bot.EnableRead || bot.EnableWrite) {
 			senderKey := strings.TrimSpace(msg.SenderOpenID)
 			if senderKey == "" {
@@ -1062,7 +1177,10 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			}
 			if r.allowCasualDisabledHint(bot.BotID, msg.ChatID, senderKey) {
 				if _, err := r.replyHelper(ctx, client, msg, groupCasualDisabledHint, true); err != nil {
+					review.Status, review.Note = "failed", "群策略提示发送失败"
 					r.rollbackCasualDisabledHint(bot.BotID, msg.ChatID, senderKey)
+				} else {
+					review.Status, review.ReplyText, review.RepliedAt = "blocked", groupCasualDisabledHint, deliveryTime(nil)
 				}
 			}
 		}
@@ -1114,6 +1232,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		allowMeme := botMemesOn && client != nil
 		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, "chat:"+msg.ChatID+":casual:"+memoryThread, senderName, inText, classifierContext, attachments, dec, allowMeme)
 		if ctx.Err() != nil || r.isRecalled(msg.MessageID) {
+			review.Status, review.Note = "cancelled", "执行期间任务已取消或消息已撤回"
 			return
 		}
 		consumeContext()
@@ -1170,7 +1289,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			SenderName:       senderName,
 			IsOwner:          isOwner,
 			TriggerMessageID: msg.MessageID,
-			TriggerText:      cleanText,
+			TriggerText:      r.reviewText(cleanText),
 			Route:            "casual",
 			WorkID:           workID,
 			ThreadKey:        memoryThread,
@@ -1249,7 +1368,7 @@ func (r *Router) requestWriteApproval(
 		SenderOpenID:     msg.SenderOpenID,
 		SenderName:       senderName,
 		TriggerMessageID: msg.MessageID,
-		TriggerText:      cleanText,
+		TriggerText:      r.reviewText(cleanText),
 		Route:            "write",
 		RecordID:         appr.ActionID,
 		CreatedAt:        messageTime(msg),
@@ -1317,9 +1436,9 @@ func (r *Router) HandleCardAction(ctx context.Context, act feishu.CardAction) (s
 			status = "todo"
 		case "reject", "ignore":
 			if err := r.personalApprover.IgnoreDraft(ctx, actionID); err != nil {
-				return "忽略失败：" + err.Error(), nil
+				return "静默处理失败：" + err.Error(), nil
 			}
-			status = "ignored"
+			status = "silent"
 		default:
 			return "未知操作", nil
 		}
@@ -1381,7 +1500,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		}
 	}
 	if appr.ActionType == "work_write" && newStatus != "approved" {
-		r.store.UpdateMessageStatusByApprovalID(actionID, "cancelled")
+		r.store.CancelPendingWrite(actionID)
 	}
 
 	// Update interactive card if triggered from Web Console
@@ -1401,6 +1520,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 	if appr.ActionType == "work_write" {
 		bot, ok := r.cfg.BotByID(appr.BotID)
 		if !ok {
+			r.store.CancelPendingWrite(actionID)
 			return updated, true, fmt.Errorf("审批单关联的机器人 %q 已不存在", appr.BotID)
 		}
 		client := r.BotClient(bot.BotID)
@@ -1422,12 +1542,12 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		if existingWorkID != "" {
 			existing, _ = r.store.GetWorkItem(existingWorkID)
 			if newStatus == "approved" && (existing == nil || existing.BotID != bot.BotID || existing.SourceChatID != appr.ChatID || existing.TakenOver || existing.Status == "closed") {
-				r.store.UpdateMessageStatusByApprovalID(actionID, "cancelled")
+				r.store.CancelPendingWrite(actionID)
 				return updated, true, fmt.Errorf("事项不可继续，未执行写入")
 			}
 		}
 		if newStatus == "approved" && (!bot.IsEnabled() || !bot.EnableWrite) {
-			r.store.UpdateMessageStatusByApprovalID(actionID, "cancelled")
+			r.store.CancelPendingWrite(actionID)
 			return updated, true, fmt.Errorf("写入能力已关闭")
 		}
 		msg := feishu.IncomingMessage{
@@ -1577,7 +1697,7 @@ func (r *Router) tryHandleTextApproval(ctx context.Context, bot config.BotConfig
 				_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("已以你的身份发送草稿 `%s`。", d.DraftID), false)
 			} else {
 				_ = r.personalApprover.IgnoreDraft(ctx, d.DraftID)
-				_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("已忽略个人回复草稿 `%s`。", d.DraftID), false)
+				_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("已静默处理个人回复草稿 `%s`。", d.DraftID), false)
 			}
 			return true
 		}
@@ -1594,7 +1714,7 @@ func (r *Router) tryHandleTextApproval(ctx context.Context, bot config.BotConfig
 		_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("当前有 %d 条待审批单，请直接**引用**要处理的那条审批消息并回复「批准」或「拒绝」。", len(matched)), false)
 		return true
 	}
-	if verb == "收入跟进" || verb == "忽略" {
+	if verb == "收入跟进" || verb == "静默" || verb == "忽略" {
 		return true
 	}
 	target := matched[0]
@@ -1737,7 +1857,7 @@ func sendPlainReplyOrDM(ctx context.Context, client im.Client, msg feishu.Incomi
 	return err
 }
 
-func (r *Router) replyOwnerWebInfo(ctx context.Context, bot config.BotConfig, client im.Client, msg feishu.IncomingMessage) {
+func (r *Router) replyOwnerWebInfo(ctx context.Context, bot config.BotConfig, client im.Client, msg feishu.IncomingMessage, review store.MessageRecord) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1745,9 +1865,14 @@ func (r *Router) replyOwnerWebInfo(ctx context.Context, bot config.BotConfig, cl
 	defer cancel()
 
 	fullReply := r.buildOwnerWebSummary(sendCtx)
+	review.Status, review.Note = "done", "已私聊发送控制台访问信息，凭据不保留"
 	if err := sendPlainReplyOrDM(sendCtx, client, msg, fullReply); err != nil {
+		review.Status, review.Note = "failed", "控制台访问指令回复失败"
 		log.Printf("控制台私聊回复失败，机器人 %s", bot.BotID)
+	} else {
+		review.RepliedAt = deliveryTime(nil)
 	}
+	r.finishReview(review)
 }
 
 // NotifyQuickTunnelReady delivers a plain-text owner DM per bound platform (at most 1 primary/connected bot

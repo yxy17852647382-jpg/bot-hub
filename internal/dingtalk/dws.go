@@ -57,10 +57,12 @@ type DWSMessage struct {
 	ChatID           string
 	ChatType         string // "p2p" | "group"
 	ChatName         string
+	SenderType       string
 	SenderID         string
 	SenderName       string
 	MessageType      string
 	HasMedia         bool
+	AtMe             bool
 	Text             string
 	CreateMs         int64
 }
@@ -354,37 +356,46 @@ func dwsMessageRef(it map[string]any) DWSMessage {
 
 func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM, includeAtMe bool) ([]DWSMessage, error) {
 	var out []DWSMessage
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	startISO := since.Format(time.RFC3339)
 
 	parseItems := func(raw []byte, defaultType string) {
 		for _, it := range extractArrayPayload(raw) {
 			msg := dwsMessageRef(it)
 			mid := msg.MessageID
-			if mid == "" || seen[mid] {
+			if mid == "" {
+				continue
+			}
+			// list-all 也可能包含群消息。只有 +at-me 命中的才是对本人的请求。
+			msg.AtMe = defaultType == "group"
+			if i, ok := seen[mid]; ok {
+				if msg.AtMe {
+					out[i].AtMe = true
+				}
 				continue
 			}
 			msgType, hasMedia := detectDWSMedia(it)
 			txt := firstNonEmpty(strField(it, "text"), strField(it, "content"), strField(it, "summary"), strField(firstMap(it, "content"), "text"))
-			if strings.TrimSpace(txt) == "" {
-				if !hasMedia {
-					continue
-				}
+			if strings.TrimSpace(txt) == "" && hasMedia {
 				if msgType == "file" {
 					txt = "[文件]"
 				} else {
 					txt = "[图片]"
 				}
 			}
-			seen[mid] = true
+			seen[mid] = len(out)
 			cid := firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
 			ct := defaultType
-			rawType := strings.ToLower(firstNonEmpty(strField(it, "conversationType"), strField(it, "chatType")))
+			rawType := strings.ToLower(strField(it, "chatType"))
+			if typ := it["conversationType"]; typ != nil {
+				rawType = strings.ToLower(fmt.Sprint(typ))
+			}
 			if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" || rawType == "direct" {
 				ct = "p2p"
 			} else if rawType == "2" || rawType == "group" {
 				ct = "group"
 			}
+			msg.SenderType = strField(it, "senderType")
 			msg.SenderName = firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), msg.SenderID)
 			msg.ChatName = firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), cid)
 			msg.ChatID, msg.ChatType = cid, ct
@@ -743,6 +754,29 @@ func extractArrayPayload(raw []byte) []map[string]any {
 	var obj map[string]any
 	if json.Unmarshal(data, &obj) != nil {
 		return nil
+	}
+	if result := firstMap(obj, "result"); result != nil {
+		obj = result
+	}
+	// list-all 按会话返回消息，保留外层会话类型才能区分私聊与群背景。
+	if groups, ok := obj["conversationMessagesList"].([]any); ok {
+		for _, item := range groups {
+			group, _ := item.(map[string]any)
+			messages, _ := group["messages"].([]any)
+			for _, entry := range messages {
+				msg, ok := entry.(map[string]any)
+				if !ok {
+					continue
+				}
+				for _, key := range []string{"openConversationId", "conversationId", "conversationType", "conversationTitle", "chatType", "chatId"} {
+					if msg[key] == nil {
+						msg[key] = group[key]
+					}
+				}
+				arr = append(arr, msg)
+			}
+		}
+		return arr
 	}
 	for _, k := range []string{"items", "users", "messages", "conversations", "chats", "data", "list", "results"} {
 		if rawList, ok := obj[k].([]any); ok {

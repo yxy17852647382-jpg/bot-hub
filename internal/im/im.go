@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 )
@@ -41,6 +42,18 @@ type IncomingMessage struct {
 	Mentions       []Mention
 	SessionWebhook string // optional platform reply webhook (e.g. DingTalk sessionWebhook)
 	CreateTimeMs   int64
+}
+
+func IsBotSender(senderType, senderID string) bool {
+	switch strings.ToLower(senderType) {
+	case "app", "bot", "robot":
+		return true
+	}
+	return strings.HasPrefix(senderID, "cli_")
+}
+
+func RuleSilence(policy, reason string) string {
+	return "规则判断 · " + policy + " · " + reason
 }
 
 type Mention struct {
