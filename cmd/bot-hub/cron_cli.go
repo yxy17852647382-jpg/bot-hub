@@ -102,15 +102,7 @@ func cronDaemonBaseURL(cfg *config.Config) string {
 	if u := strings.TrimSpace(os.Getenv("BOT_HUB_URL")); u != "" {
 		return strings.TrimRight(u, "/")
 	}
-	host := strings.TrimSpace(cfg.Console.Host)
-	if host == "" || host == "0.0.0.0" {
-		host = "127.0.0.1"
-	}
-	port := cfg.Console.Port
-	if port <= 0 {
-		port = 8766
-	}
-	return fmt.Sprintf("http://%s:%d", host, port)
+	return cfg.LocalBaseURL()
 }
 
 func readCronAdminToken(cfg *config.Config) string {

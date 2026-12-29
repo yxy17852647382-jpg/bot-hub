@@ -24,8 +24,9 @@ func NewOrcaClient(cfg *config.Config) *OrcaClient {
 }
 
 func (c *OrcaClient) binPath() string {
-	if c.cfg.Binaries.Orca != "" {
-		return c.cfg.Binaries.Orca
+	bins := c.cfg.BinariesSnapshot()
+	if bins.Orca != "" {
+		return bins.Orca
 	}
 	return config.DetectBinary("orca", "/Applications/Orca.app/Contents/Resources/bin/orca")
 }
@@ -124,7 +125,10 @@ func (c *OrcaClient) FocusSession(ctx context.Context, orcaSessionID string) err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(runCtx, bin, "agent", "show", orcaSessionID, "--focus").Run()
+	out, err := exec.CommandContext(runCtx, bin, "agent", "show", orcaSessionID, "--focus").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("orca agent show 失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 

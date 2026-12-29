@@ -10,7 +10,11 @@ description: One-click installation, Feishu or DingTalk QR-code / manual bot bin
 ## Step 1: 编译安装单二进制 `bot-hub`
 
 ```bash
-which bot-hub || (make install && export PATH="$HOME/.local/bin:$PATH")
+export PATH="$HOME/.local/bin:$PATH"
+if ! bot-hub web --help >/dev/null 2>&1; then
+  make install
+  hash -r
+fi
 bot-hub version
 ```
 
@@ -73,7 +77,7 @@ which dws || curl -fsSL https://raw.githubusercontent.com/DingTalk-Real-AI/dingt
 
 ```bash
 bot-hub service install
-bot-hub service start
+bot-hub service restart
 ```
 
 自动注册 LaunchAgent `com.agent.bridge.bot-hub` 并等待 `http://127.0.0.1:8766/api/status` 返回健康。
@@ -82,8 +86,9 @@ bot-hub service start
 
 ```bash
 bot-hub doctor --json
+bot-hub web --json
 ```
 
 确认 `ok: true` 且 `service_loaded: true` 后，告知用户：
-- Web 控制台：`http://127.0.0.1:8766`（运行监控：`http://127.0.0.1:8766/monitor`）
+- Web 控制台：`http://127.0.0.1:8766`（运行监控：`http://127.0.0.1:8766/monitor`）及 `bot-hub web --json` 输出的初始 `web_key`（提醒用户登录后可在「系统配置」自定义修改或开启 Cloudflare 远程域名，也可在飞书/钉钉私聊机器人发 `/web` 查看）
 - 在已绑定的飞书或钉钉中私聊机器人，或在群内 `@机器人` 即可直接对话；如需新增更多平台机器人，可在控制台左上角随时添加。

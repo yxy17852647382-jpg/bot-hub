@@ -325,19 +325,22 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generated_at": float64(time.Now().Unix()),
-		"service": map[string]any{
-			"version":        ver,
-			"started_at":     float64(s.startedAt.Unix()),
-			"uptime_seconds": int64(time.Since(s.startedAt).Seconds()),
-			"enabled":        s.cfg.Policy.Enabled,
-			"service_loaded": service.IsLoaded(),
-			"host":           s.cfg.Console.Host,
-			"port":           s.cfg.Console.Port,
-			"goroutines":     runtime.NumGoroutine(),
-			"mem_rss_mb":     fmt.Sprintf("%.1f", rssMB),
-			"mem_alloc_mb":   fmt.Sprintf("%.1f", heapMB),
-			"go_version":     runtime.Version(),
-		},
+		"service": func() map[string]any {
+			cc := s.cfg.ConsoleSnapshot()
+			return map[string]any{
+				"version":        ver,
+				"started_at":     float64(s.startedAt.Unix()),
+				"uptime_seconds": int64(time.Since(s.startedAt).Seconds()),
+				"enabled":        s.cfg.Policy.Enabled,
+				"service_loaded": service.IsLoaded(),
+				"host":           cc.Host,
+				"port":           cc.Port,
+				"goroutines":     runtime.NumGoroutine(),
+				"mem_rss_mb":     fmt.Sprintf("%.1f", rssMB),
+				"mem_alloc_mb":   fmt.Sprintf("%.1f", heapMB),
+				"go_version":     runtime.Version(),
+			}
+		}(),
 		"bots": map[string]any{
 			"total":       len(botsOut),
 			"connected":   connectedCount,

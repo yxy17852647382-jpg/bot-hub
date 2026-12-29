@@ -3,9 +3,10 @@ package console
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,7 +14,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
 
 	"github.com/agent-bridge/bot-hub/internal/assets"
 	"github.com/agent-bridge/bot-hub/internal/config"
@@ -26,17 +30,18 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/scheduler"
 	"github.com/agent-bridge/bot-hub/internal/service"
 	"github.com/agent-bridge/bot-hub/internal/store"
+	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
 type qrSetupSession struct {
-	ID         string                       `json:"id"`
-	Platform   string                       `json:"platform"` // "feishu" | "dingtalk"
-	Status     string                       `json:"status"`   // "initializing" | "qr_ready" | "polling" | "succeeded" | "failed"
-	QR         *feishu.QRReadyInfo          `json:"qr,omitempty"`
-	Result     *feishu.QRRegistrationResult `json:"result,omitempty"`
-	Error      string                       `json:"error,omitempty"`
-	BotName    string                       `json:"bot_name"`
-	UpdatedAt  int64                        `json:"updated_at"`
+	ID        string                       `json:"id"`
+	Platform  string                       `json:"platform"` // "feishu" | "dingtalk"
+	Status    string                       `json:"status"`   // "initializing" | "qr_ready" | "polling" | "succeeded" | "failed"
+	QR        *feishu.QRReadyInfo          `json:"qr,omitempty"`
+	Result    *feishu.QRRegistrationResult `json:"result,omitempty"`
+	Error     string                       `json:"error,omitempty"`
+	BotName   string                       `json:"bot_name"`
+	UpdatedAt int64                        `json:"updated_at"`
 }
 
 type Server struct {
@@ -46,21 +51,28 @@ type Server struct {
 	custody   *custody.Manager
 	scheduler *scheduler.Scheduler
 
-	version    string
-	startedAt  time.Time
-	adminToken string
-	csrfToken  string
+	version      string
+	startedAt    time.Time
+	adminToken   string
+	csrfToken    string
+	loginLimiter *loginRateLimiter
+	tunnel       *tunnel.Manager
 
 	qrMu       sync.RWMutex
 	qrSessions map[string]*qrSetupSession
+
+	remoteQRMu    sync.Mutex
+	lastQRURL     string
+	lastQRDataURL string
 
 	updateMu        sync.RWMutex
 	cachedUpdate    *service.UpdateInfo
 	updateCheckedAt time.Time
 
-	onBotAdded      func(config.BotConfig)
-	onBotDeleted    func(string)
-	onBeforeRestart func()
+	onBotAdded       func(config.BotConfig)
+	onBotDeleted     func(string)
+	onRestartSignal  func()
+	restartRequested atomic.Bool
 
 	httpSrvMu sync.Mutex
 	httpSrv   *http.Server
@@ -83,17 +95,22 @@ func NewServer(
 		return nil, err
 	}
 	return &Server{
-		cfg:        cfg,
-		store:      st,
-		router:     rt,
-		custody:    cm,
-		scheduler:  sc,
-		startedAt:  time.Now(),
-		adminToken: adminTok,
-		csrfToken:  csrfTok,
-		qrSessions: make(map[string]*qrSetupSession),
-		onBotAdded: onBotAdded,
+		cfg:          cfg,
+		store:        st,
+		router:       rt,
+		custody:      cm,
+		scheduler:    sc,
+		startedAt:    time.Now(),
+		adminToken:   adminTok,
+		csrfToken:    csrfTok,
+		loginLimiter: newLoginRateLimiter(),
+		qrSessions:   make(map[string]*qrSetupSession),
+		onBotAdded:   onBotAdded,
 	}, nil
+}
+
+func (s *Server) SetTunnelManager(tm *tunnel.Manager) {
+	s.tunnel = tm
 }
 
 func loadOrCreateToken(path string, byteLen int) (string, error) {
@@ -166,31 +183,56 @@ func (s *Server) startUpdateChecker(ctx context.Context) {
 	}()
 }
 
-func (s *Server) SetOnBeforeRestart(fn func()) {
-	s.onBeforeRestart = fn
+func (s *Server) SetOnRestartSignal(fn func()) {
+	s.onRestartSignal = fn
 }
 
-func (s *Server) prepareSelfRestart() {
-	s.httpSrvMu.Lock()
-	srv := s.httpSrv
-	s.httpSrvMu.Unlock()
-	if srv != nil {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = srv.Shutdown(shutCtx)
-		cancel()
-	}
-	if s.onBeforeRestart != nil {
-		s.onBeforeRestart()
-	}
+func (s *Server) RestartRequested() bool {
+	return s.restartRequested.Load()
 }
 
-func (s *Server) Start(ctx context.Context) error {
+func (s *Server) requestSelfRestart() {
+	s.restartRequested.Store(true)
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		if s.onRestartSignal != nil {
+			s.onRestartSignal()
+		}
+		s.httpSrvMu.Lock()
+		srv := s.httpSrv
+		s.httpSrvMu.Unlock()
+		if srv != nil {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = srv.Shutdown(shutCtx)
+			cancel()
+		}
+	}()
+}
+
+func (s *Server) Listen() (net.Listener, error) {
+	cc := s.cfg.ConsoleSnapshot()
+	host := strings.TrimSpace(cc.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := cc.Port
+	if port <= 0 {
+		port = 8766
+	}
+	addr := net.JoinHostPort(strings.Trim(host, "[]"), fmt.Sprintf("%d", port))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s: %w", addr, err)
+	}
+	return ln, nil
+}
+
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.startUpdateChecker(ctx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleRoot)
-	addr := fmt.Sprintf("%s:%d", s.cfg.Console.Host, s.cfg.Console.Port)
 	srv := &http.Server{
-		Addr:              addr,
+		Addr:              ln.Addr().String(),
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -199,66 +241,70 @@ func (s *Server) Start(ctx context.Context) error {
 	s.httpSrvMu.Unlock()
 	go func() {
 		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("listen %s: %w", addr, err)
-	}
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
 }
 
-func (s *Server) isAuthorized(r *http.Request, allowQuery bool) bool {
-	if h := strings.TrimSpace(r.Header.Get("X-FOB-Admin-Token")); h != "" && subtle.ConstantTimeCompare([]byte(h), []byte(s.adminToken)) == 1 {
-		return true
-	}
-	if h := strings.TrimSpace(r.Header.Get("X-FOB-Token")); h != "" && subtle.ConstantTimeCompare([]byte(h), []byte(s.csrfToken)) == 1 {
-		return true
-	}
-	if allowQuery {
-		if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
-			if subtle.ConstantTimeCompare([]byte(q), []byte(s.csrfToken)) == 1 ||
-				subtle.ConstantTimeCompare([]byte(q), []byte(s.adminToken)) == 1 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (s *Server) isLoopback(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
-}
-
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	if !s.isLoopback(r) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "loopback_only"})
-		return
-	}
 	path := r.URL.Path
 
-	// Serve embedded Console UI HTML, BotHub brand icon, and plush bot avatars
-	if r.Method == http.MethodGet && !strings.HasPrefix(path, "/api/") {
+	isGetOrHead := r.Method == http.MethodGet || r.Method == http.MethodHead
+
+	// Public brand icons (needed on login screen & browser tab)
+	if isGetOrHead {
 		if path == "/favicon.png" || path == "/favicon.ico" {
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Cache-Control", "public, max-age=86400")
-			_, _ = w.Write(assets.FaviconPNG)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(assets.FaviconPNG)
+			}
 			return
 		}
 		if path == "/favicon.svg" {
 			w.Header().Set("Content-Type", "image/svg+xml")
 			w.Header().Set("Cache-Control", "public, max-age=86400")
-			_, _ = w.Write(assets.FaviconSVG)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(assets.FaviconSVG)
+			}
+			return
+		}
+	}
+
+	// Web Key login / logout endpoints
+	if path == "/api/auth/login" && r.Method == http.MethodPost {
+		s.handleAuthLogin(w, r)
+		return
+	}
+	if path == "/api/auth/logout" && r.Method == http.MethodPost {
+		s.handleAuthLogout(w, r)
+		return
+	}
+
+	// Health probe for daemon readiness (strictly minimal when unauthenticated)
+	if path == "/api/status" && isGetOrHead {
+		mode, issuedAt := s.authenticateRequest(r)
+		if mode == authSessionCookie {
+			s.maybeRenewSessionCookie(w, r, issuedAt)
+		}
+		s.handleStatus(w, r, mode != authNone)
+		return
+	}
+
+	// Serve embedded Console UI HTML and plush bot avatars (gated by Web Key login)
+	if isGetOrHead && !strings.HasPrefix(path, "/api/") {
+		mode, issuedAt := s.authenticateRequest(r)
+		if mode == authNone {
+			if strings.HasPrefix(path, "/avatars/") {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			s.serveLoginPage(w, r)
 			return
 		}
 		if strings.HasPrefix(path, "/avatars/") && strings.HasSuffix(path, ".png") {
@@ -266,13 +312,16 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			if !strings.Contains(name, "/") && !strings.Contains(name, "..") {
 				if data, err := assets.AvatarsFS.ReadFile("avatars/" + name); err == nil {
 					w.Header().Set("Content-Type", "image/png")
-					w.Header().Set("Cache-Control", "public, max-age=86400")
+					w.Header().Set("Cache-Control", "private, max-age=86400")
 					_, _ = w.Write(data)
 					return
 				}
 			}
 			http.NotFound(w, r)
 			return
+		}
+		if mode == authSessionCookie {
+			s.maybeRenewSessionCookie(w, r, issuedAt)
 		}
 		html := strings.ReplaceAll(string(assets.ConsoleUIHTML), "__FOB_CSRF_TOKEN__", s.csrfToken)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -281,29 +330,33 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Public / redacted health probe for daemon readiness
-	if path == "/api/status" && r.Method == http.MethodGet {
-		s.handleStatus(w, r, s.isAuthorized(r, false))
-		return
-	}
-	if path == "/api/setup/dingtalk-card-template" && r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="bothub-dingtalk-approval-card.json"`)
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(assets.DingTalkApprovalCardTemplate)
-		return
-	}
 	if path == "/api/events" && r.Method == http.MethodGet {
-		if !s.isAuthorized(r, true) {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid_auth_token"})
+		mode, issuedAt := s.authenticateRequest(r)
+		if mode == authNone {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_auth_token"})
 			return
+		}
+		if mode == authSessionCookie {
+			s.maybeRenewSessionCookie(w, r, issuedAt)
 		}
 		s.handleSSE(w, r)
 		return
 	}
 
-	if !s.isAuthorized(r, false) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid_auth_token"})
+	authKind, issuedAt := s.authenticateRequest(r)
+	if authKind == authNone {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_auth_token"})
+		return
+	}
+	if authKind == authSessionCookie && !(path == "/api/config/remote" && r.Method == http.MethodPost) {
+		s.maybeRenewSessionCookie(w, r, issuedAt)
+	}
+
+	if path == "/api/setup/dingtalk-card-template" && r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="bothub-dingtalk-approval-card.json"`)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(assets.DingTalkApprovalCardTemplate)
 		return
 	}
 
@@ -529,6 +582,11 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleConfigRouter(w, r)
 	case path == "/api/config/system" && r.Method == http.MethodPost:
 		s.handleConfigSystem(w, r)
+	case path == "/api/config/remote" && r.Method == http.MethodPost:
+		s.handleConfigRemote(w, r, authKind)
+	case path == "/api/remote/status" && r.Method == http.MethodGet:
+		includeKey := r.URL.Query().Get("full") == "1"
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "remote": s.buildRemoteStatus(includeKey)})
 	case path == "/api/config/memes" && r.Method == http.MethodPost:
 		s.handleConfigMemes(w, r)
 	case path == "/api/setup/feishu-qr/start" && r.Method == http.MethodPost:
@@ -568,7 +626,10 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true, "info": info})
-		service.ScheduleDaemonRestart(s.cfg, s.prepareSelfRestart)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		s.requestSelfRestart()
 	case path == "/api/system/autostart" && r.Method == http.MethodPost:
 		var body struct {
 			Enabled bool `json:"enabled"`
@@ -578,21 +639,33 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		en := body.Enabled
-		s.cfg.Service.AutoStart = &en
 		if err := service.SetAutoStart(s.cfg, en); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		_ = s.cfg.Save()
+		_ = s.cfg.Mutate(func(c *config.Config) {
+			v := en
+			c.Service.AutoStart = &v
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auto_start": service.GetAutoStartStatus(s.cfg)})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 	}
 }
 
-func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, authed bool) {
+func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request, authed bool) {
+	if !authed {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"service":       "bot-hub",
+			"authenticated": false,
+		})
+		return
+	}
 	pb := s.cfg.PrimaryBot()
 	resp := map[string]any{
+		"ok":             true,
+		"authenticated":  true,
 		"service":        "bot-hub",
 		"bot_id":         pb.BotID,
 		"assistant_name": pb.Name,
@@ -613,25 +686,18 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, authed boo
 			"installed_engine_count": len(s.detectInstalledEngines()),
 			"orca_available":         s.router.OrcaAvailable(),
 		},
-		"pending_approvals":       0,
-		"open_todos":              0,
-		"total_messages":          0,
-		"enabled_crons":           0,
-		"pending_personal_drafts": 0,
+		"pending_approvals":        s.store.CountPendingApprovals(""),
+		"open_todos":               s.store.CountOpenTodos(""),
+		"total_messages":           s.store.CountMessages(""),
+		"enabled_crons":            s.store.CountEnabledCrons(""),
+		"pending_personal_drafts":  s.store.CountPendingPersonalDrafts(),
 		"personal_custody_enabled": false,
 	}
-	if authed {
-		resp["pending_approvals"] = s.store.CountPendingApprovals("")
-		resp["open_todos"] = s.store.CountOpenTodos("")
-		resp["total_messages"] = s.store.CountMessages("")
-		resp["enabled_crons"] = s.store.CountEnabledCrons("")
-		resp["pending_personal_drafts"] = s.store.CountPendingPersonalDrafts()
-		feishuPCActive := s.hasBoundBot() && s.custody.AccountStatus().LoggedIn && s.store.GetPersonalConfig().Enabled
-		dingtalkPCActive := s.store.GetPersonalConfigFor("dingtalk").Enabled
-		resp["personal_custody_enabled"] = feishuPCActive || dingtalkPCActive
-		if upd := s.getCachedUpdate(); upd != nil {
-			resp["update"] = upd
-		}
+	feishuPCActive := s.hasBoundBot() && s.custody.AccountStatus().LoggedIn && s.store.GetPersonalConfig().Enabled
+	dingtalkPCActive := s.store.GetPersonalConfigFor("dingtalk").Enabled
+	resp["personal_custody_enabled"] = feishuPCActive || dingtalkPCActive
+	if upd := s.getCachedUpdate(); upd != nil {
+		resp["update"] = upd
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -825,14 +891,15 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) detectInstalledEngines() []string {
+	bins := s.cfg.BinariesSnapshot()
 	out := make([]string, 0, 3)
-	if s.cfg.Binaries.Codex != "" || config.DetectBinary("codex") != "" {
+	if bins.Codex != "" || config.DetectBinary("codex") != "" {
 		out = append(out, config.EngineCodex)
 	}
-	if s.cfg.Binaries.Claude != "" || config.DetectBinary("claude") != "" {
+	if bins.Claude != "" || config.DetectBinary("claude") != "" {
 		out = append(out, config.EngineClaude)
 	}
-	if s.cfg.Binaries.Antigravity != "" || config.DetectBinary("agy") != "" {
+	if bins.Antigravity != "" || config.DetectBinary("agy") != "" {
 		out = append(out, config.EngineAntigravity)
 	}
 	return out
@@ -841,33 +908,35 @@ func (s *Server) detectInstalledEngines() []string {
 func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 	pb := s.cfg.PrimaryBot()
 	safeBots := s.safeBoundBots()
+	px := s.cfg.ProxySnapshot()
+	bins := s.cfg.BinariesSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"bot_id":               pb.BotID,
-		"assistant_name":       pb.Name,
-		"owner_name":           pb.OwnerName,
-		"owner_open_id":        pb.OwnerOpenID,
-		"enabled":              s.cfg.Policy.Enabled,
-		"enable_read":          s.cfg.Policy.EnableRead,
-		"enable_write":         s.cfg.Policy.EnableWrite,
-		"casual_enabled":       s.cfg.Policy.EnableCasual,
-		"approval_notify_mode": s.cfg.Policy.ApprovalNotifyMode,
-		"typing_ack_enabled":   s.cfg.Policy.TypingAckEnabled,
-		"config_path":          s.cfg.ConfigPath,
-		"update_repo":          s.cfg.Service.UpdateRepo,
-		"auto_start":           service.GetAutoStartStatus(s.cfg),
-		"default_workspace":    s.cfg.Service.DefaultWorkspace,
+		"bot_id":                     pb.BotID,
+		"assistant_name":             pb.Name,
+		"owner_name":                 pb.OwnerName,
+		"owner_open_id":              pb.OwnerOpenID,
+		"enabled":                    s.cfg.Policy.Enabled,
+		"enable_read":                s.cfg.Policy.EnableRead,
+		"enable_write":               s.cfg.Policy.EnableWrite,
+		"casual_enabled":             s.cfg.Policy.EnableCasual,
+		"approval_notify_mode":       s.cfg.Policy.ApprovalNotifyMode,
+		"typing_ack_enabled":         s.cfg.Policy.TypingAckEnabled,
+		"config_path":                s.cfg.ConfigPath,
+		"update_repo":                s.cfg.Service.UpdateRepo,
+		"auto_start":                 service.GetAutoStartStatus(s.cfg),
+		"default_workspace":          s.cfg.Service.DefaultWorkspace,
 		"privacy_deny_paths":         s.cfg.Policy.PrivacyDenyPaths,
 		"default_privacy_deny_paths": config.DefaultPrivacyDenyPaths(),
-		"binaries":                   s.cfg.Binaries,
+		"binaries":                   bins,
 		"network": map[string]string{
-			"proxy_url":        s.cfg.Proxy.HTTPSProxy,
-			"no_proxy":         s.cfg.Proxy.NoProxy,
+			"proxy_url":        px.HTTPSProxy,
+			"no_proxy":         px.NoProxy,
 			"default_no_proxy": config.DefaultNoProxy,
 		},
-		"bots":                 safeBots,
-		"groups":               pb.Groups,
-		"models":               executor.DiscoverModels(s.cfg, false),
-		"installed_engines":    s.detectInstalledEngines(),
+		"bots":              safeBots,
+		"groups":            pb.Groups,
+		"models":            executor.DiscoverModels(s.cfg, false),
+		"installed_engines": s.detectInstalledEngines(),
 		"memes": map[string]any{
 			"enabled":           s.cfg.Memes.Enabled,
 			"strategy":          s.cfg.Memes.Strategy,
@@ -884,8 +953,181 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 			"has_ruseo_key":     strings.TrimSpace(s.cfg.Memes.RuseoAPIKey) != "",
 			"has_apihz_key":     strings.TrimSpace(s.cfg.Memes.ApiHZKey) != "",
 		},
-		"orca_available":       s.router.OrcaAvailable(),
+		"orca_available": s.router.OrcaAvailable(),
+		"remote":         s.buildRemoteStatus(true),
 	})
+}
+
+func (s *Server) cachedQRDataURL(targetURL string) string {
+	targetURL = strings.TrimSpace(targetURL)
+	if targetURL == "" {
+		return ""
+	}
+	s.remoteQRMu.Lock()
+	defer s.remoteQRMu.Unlock()
+	if targetURL == s.lastQRURL && s.lastQRDataURL != "" {
+		return s.lastQRDataURL
+	}
+	png, err := qrcode.Encode(targetURL, qrcode.Medium, 220)
+	if err != nil || len(png) == 0 {
+		return ""
+	}
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	s.lastQRURL = targetURL
+	s.lastQRDataURL = dataURL
+	return dataURL
+}
+
+func (s *Server) buildRemoteStatus(includeFullConfig bool) map[string]any {
+	cc := s.cfg.ConsoleSnapshot()
+	port := cc.Port
+	if port <= 0 {
+		port = 8766
+	}
+	var st tunnel.Status
+	if s.tunnel != nil {
+		st = s.tunnel.Snapshot()
+	} else {
+		st = tunnel.Status{
+			Enabled: cc.TunnelEnabled,
+			Mode:    cc.TunnelMode,
+			State:   "stopped",
+		}
+	}
+
+	out := map[string]any{
+		"config_path":         s.cfg.ConfigPath,
+		"local_url":           cc.LocalBaseURL(),
+		"local_host_port":     cc.LocalHostPort(),
+		"local_port":          port,
+		"tunnel_enabled":      cc.TunnelEnabled,
+		"tunnel_mode":         cc.TunnelMode,
+		"tunnel_public_url":   cc.TunnelPublicURL,
+		"has_tunnel_token":    strings.TrimSpace(cc.TunnelToken) != "",
+		"tunnel_notify_owner": cc.NotifyOwnerEnabled(),
+		"tunnel":              st,
+		"qr_data_url":         s.cachedQRDataURL(st.PublicURL),
+	}
+	if includeFullConfig {
+		out["web_key"] = cc.WebKey
+	}
+	return out
+}
+
+func (s *Server) handleConfigRemote(w http.ResponseWriter, r *http.Request, authKind authMode) {
+	var body struct {
+		WebKey                  *string `json:"web_key"`
+		RandomWebKey            bool    `json:"random_web_key"`
+		TunnelEnabled           *bool   `json:"tunnel_enabled"`
+		TunnelMode              *string `json:"tunnel_mode"`
+		TunnelToken             *string `json:"tunnel_token"`
+		TunnelPublicURL         *string `json:"tunnel_public_url"`
+		ExpectedTunnelPublicURL *string `json:"expected_tunnel_public_url"`
+		ForceOverwrite          bool    `json:"force_overwrite"`
+		TunnelNotifyOwner       *bool   `json:"tunnel_notify_owner"`
+		Reconnect               bool    `json:"reconnect"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+
+	hasConfigMutation := body.RandomWebKey ||
+		body.WebKey != nil ||
+		body.TunnelEnabled != nil ||
+		body.TunnelMode != nil ||
+		body.TunnelToken != nil ||
+		body.TunnelPublicURL != nil ||
+		body.TunnelNotifyOwner != nil
+
+	// Pure runtime reconnect: skip disk persistence and verify live worker state before restarting.
+	if body.Reconnect && !hasConfigMutation {
+		reconnected := false
+		reason := "disabled"
+		if s.tunnel != nil {
+			reconnected, reason, _ = s.tunnel.TryReconnect()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"reconnected":      reconnected,
+			"reconnect_reason": reason,
+			"remote":           s.buildRemoteStatus(authKind == authAdminToken),
+		})
+		return
+	}
+
+	errConflict := errors.New("public_url_conflict")
+	var conflictCurrentURL string
+	prevKey := s.cfg.CurrentWebKey()
+	updatedCC, err := s.cfg.UpdateConsole(func(cand *config.ConsoleConfig) error {
+		if !body.ForceOverwrite && body.TunnelPublicURL != nil && body.ExpectedTunnelPublicURL != nil {
+			curPub := strings.TrimSpace(cand.TunnelPublicURL)
+			wantPub := strings.TrimSpace(*body.TunnelPublicURL)
+			expPub := strings.TrimSpace(*body.ExpectedTunnelPublicURL)
+			if curPub != expPub && curPub != wantPub {
+				conflictCurrentURL = curPub
+				return errConflict
+			}
+		}
+		if body.RandomWebKey {
+			cand.WebKey = config.GenerateWebKey()
+		} else if body.WebKey != nil {
+			cand.WebKey = strings.TrimSpace(*body.WebKey)
+		}
+		if body.TunnelMode != nil {
+			cand.TunnelMode = strings.TrimSpace(*body.TunnelMode)
+		}
+		if body.TunnelToken != nil {
+			if tok := strings.TrimSpace(*body.TunnelToken); tok != "" {
+				cand.TunnelToken = tok
+			}
+		}
+		if body.TunnelPublicURL != nil {
+			cand.TunnelPublicURL = strings.TrimSpace(*body.TunnelPublicURL)
+		}
+		if body.TunnelNotifyOwner != nil {
+			v := *body.TunnelNotifyOwner
+			cand.TunnelNotifyOwner = &v
+		}
+		if body.TunnelEnabled != nil {
+			cand.TunnelEnabled = *body.TunnelEnabled
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errConflict) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":                 false,
+				"conflict":           true,
+				"current_public_url": conflictCurrentURL,
+				"error":              "其他设备刚刚更新了公网访问域名",
+				"remote":             s.buildRemoteStatus(authKind == authAdminToken),
+			})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "remote": s.buildRemoteStatus(true)})
+		return
+	}
+
+	if updatedCC.WebKey != prevKey && authKind == authSessionCookie {
+		s.issueSessionCookie(w, r)
+	}
+	reconnected := false
+	reason := ""
+	if s.tunnel != nil {
+		if body.Reconnect && updatedCC.TunnelEnabled {
+			reconnected, reason, _ = s.tunnel.TryReconnect()
+		} else {
+			s.tunnel.Sync()
+		}
+	}
+	includeFull := body.RandomWebKey || body.WebKey != nil || authKind == authAdminToken
+	resp := map[string]any{"ok": true, "remote": s.buildRemoteStatus(includeFull)}
+	if body.Reconnect {
+		resp["reconnected"] = reconnected
+		resp["reconnect_reason"] = reason
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
@@ -1320,8 +1562,10 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if body.Enabled != nil {
-		s.cfg.Policy.Enabled = *body.Enabled
-		_ = s.cfg.Save()
+		v := *body.Enabled
+		_ = s.cfg.Mutate(func(c *config.Config) {
+			c.Policy.Enabled = v
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.cfg.Policy.Enabled})
 }
@@ -1335,8 +1579,9 @@ func (s *Server) SetOnBotDeleted(fn func(string)) {
 }
 
 func (s *Server) safeBoundBots() []config.BotConfig {
-	out := make([]config.BotConfig, 0, len(s.cfg.Bots))
-	for _, b := range s.cfg.Bots {
+	bots := s.cfg.BotsSnapshot()
+	out := make([]config.BotConfig, 0, len(bots))
+	for _, b := range bots {
 		if strings.TrimSpace(b.AppID) == "" {
 			continue
 		}
@@ -1363,13 +1608,12 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 		body.Bot.BotID = s.cfg.AllocateBotID(body.Bot.Name, body.Bot.AppID)
 	}
 	prev, existed := s.cfg.BotByID(body.Bot.BotID)
-	s.cfg.UpsertBot(body.Bot)
-	saved, _ := s.cfg.BotByID(body.Bot.BotID)
-	if err := s.cfg.EnsureDirs(); err != nil {
+	saved, err := s.cfg.SaveBot(body.Bot, nil)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := s.cfg.Save(); err != nil {
+	if err := s.cfg.EnsureDirs(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1420,9 +1664,8 @@ func (s *Server) handleBotToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	en := *body.Enabled
 	bot.Enabled = &en
-	s.cfg.UpsertBot(bot)
-	saved, _ := s.cfg.BotByID(bot.BotID)
-	if err := s.cfg.Save(); err != nil {
+	saved, err := s.cfg.SaveBot(bot, nil)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1460,12 +1703,13 @@ func (s *Server) handleBotDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	botID := config.SanitizeBotID(body.BotID)
-	if !s.cfg.DeleteBot(botID) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
+	removed, err := s.cfg.RemoveBot(botID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := s.cfg.Save(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+	if !removed {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_not_found"})
 		return
 	}
 	// Disable any scheduled jobs bound to the deleted bot and terminate all running chats/sessions.
@@ -1546,8 +1790,7 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bot.Groups = merged
-	s.cfg.UpsertBot(bot)
-	if err := s.cfg.Save(); err != nil {
+	if _, err := s.cfg.SaveBot(bot, nil); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1585,8 +1828,7 @@ func (s *Server) handleConfigGroups(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.DefaultGroupRole) != "" {
 		bot.DefaultGroupRole = strings.TrimSpace(body.DefaultGroupRole)
 	}
-	s.cfg.UpsertBot(bot)
-	if err := s.cfg.Save(); err != nil {
+	if _, err := s.cfg.SaveBot(bot, nil); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1602,20 +1844,21 @@ func (s *Server) handleConfigRouter(w http.ResponseWriter, r *http.Request) {
 		Fast   bool   `json:"fast"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	s.cfg.Engines.RouterAgent = config.NormalizeEngine(body.Agent, s.cfg.Engines.RouterAgent)
-	if body.Model != "" {
-		s.cfg.Engines.RouterModel = body.Model
-	}
-	s.cfg.Engines.RouterEffort = body.Effort
-	s.cfg.Engines.RouterFast = body.Fast
-	_ = s.cfg.Save()
+	_ = s.cfg.Mutate(func(c *config.Config) {
+		c.Engines.RouterAgent = config.NormalizeEngine(body.Agent, c.Engines.RouterAgent)
+		if body.Model != "" {
+			c.Engines.RouterModel = body.Model
+		}
+		c.Engines.RouterEffort = body.Effort
+		c.Engines.RouterFast = body.Fast
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Enabled      *bool   `json:"enabled"`
-		Strategy     *string `json:"strategy"`
+		Enabled        *bool   `json:"enabled"`
+		Strategy       *string `json:"strategy"`
 		LocalWeight    *int    `json:"local_weight"`
 		OnlineWeight   *int    `json:"online_weight"`
 		OnlineProvider *string `json:"online_provider"`
@@ -1630,45 +1873,46 @@ func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 		ApiHZKey     *string `json:"apihz_key"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	if body.Enabled != nil {
-		s.cfg.Memes.Enabled = *body.Enabled
-	}
-	if body.Strategy != nil && strings.TrimSpace(*body.Strategy) != "" {
-		s.cfg.Memes.Strategy = strings.TrimSpace(*body.Strategy)
-	}
-	if body.LocalWeight != nil && *body.LocalWeight > 0 {
-		s.cfg.Memes.LocalWeight = *body.LocalWeight
-	}
-	if body.OnlineWeight != nil && *body.OnlineWeight > 0 {
-		s.cfg.Memes.OnlineWeight = *body.OnlineWeight
-	}
-	if body.OnlineProvider != nil && strings.TrimSpace(*body.OnlineProvider) != "" {
-		s.cfg.Memes.OnlineProvider = strings.ToLower(strings.TrimSpace(*body.OnlineProvider))
-	}
-	if body.Weights != nil {
-		if body.Weights.Local > 0 {
-			s.cfg.Memes.LocalWeight = body.Weights.Local
+	_ = s.cfg.Mutate(func(c *config.Config) {
+		if body.Enabled != nil {
+			c.Memes.Enabled = *body.Enabled
 		}
-		if body.Weights.Memecub > 0 {
-			s.cfg.Memes.OnlineWeight = body.Weights.Memecub
+		if body.Strategy != nil && strings.TrimSpace(*body.Strategy) != "" {
+			c.Memes.Strategy = strings.TrimSpace(*body.Strategy)
 		}
-	}
-	if body.MemeCubToken != nil {
-		s.cfg.Memes.MemeCubToken = strings.TrimSpace(*body.MemeCubToken)
-	}
-	if body.KlipyAPIKey != nil {
-		s.cfg.Memes.KlipyAPIKey = strings.TrimSpace(*body.KlipyAPIKey)
-	}
-	if body.RuseoAPIKey != nil {
-		s.cfg.Memes.RuseoAPIKey = strings.TrimSpace(*body.RuseoAPIKey)
-	}
-	if body.ApiHZID != nil {
-		s.cfg.Memes.ApiHZID = strings.TrimSpace(*body.ApiHZID)
-	}
-	if body.ApiHZKey != nil {
-		s.cfg.Memes.ApiHZKey = strings.TrimSpace(*body.ApiHZKey)
-	}
-	_ = s.cfg.Save()
+		if body.LocalWeight != nil && *body.LocalWeight > 0 {
+			c.Memes.LocalWeight = *body.LocalWeight
+		}
+		if body.OnlineWeight != nil && *body.OnlineWeight > 0 {
+			c.Memes.OnlineWeight = *body.OnlineWeight
+		}
+		if body.OnlineProvider != nil && strings.TrimSpace(*body.OnlineProvider) != "" {
+			c.Memes.OnlineProvider = strings.ToLower(strings.TrimSpace(*body.OnlineProvider))
+		}
+		if body.Weights != nil {
+			if body.Weights.Local > 0 {
+				c.Memes.LocalWeight = body.Weights.Local
+			}
+			if body.Weights.Memecub > 0 {
+				c.Memes.OnlineWeight = body.Weights.Memecub
+			}
+		}
+		if body.MemeCubToken != nil {
+			c.Memes.MemeCubToken = strings.TrimSpace(*body.MemeCubToken)
+		}
+		if body.KlipyAPIKey != nil {
+			c.Memes.KlipyAPIKey = strings.TrimSpace(*body.KlipyAPIKey)
+		}
+		if body.RuseoAPIKey != nil {
+			c.Memes.RuseoAPIKey = strings.TrimSpace(*body.RuseoAPIKey)
+		}
+		if body.ApiHZID != nil {
+			c.Memes.ApiHZID = strings.TrimSpace(*body.ApiHZID)
+		}
+		if body.ApiHZKey != nil {
+			c.Memes.ApiHZKey = strings.TrimSpace(*body.ApiHZKey)
+		}
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
 		"memes": map[string]any{
@@ -1710,53 +1954,56 @@ func (s *Server) handleConfigSystem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
 		return
 	}
-	if body.ApprovalNotifyMode != "" {
-		s.cfg.Policy.ApprovalNotifyMode = body.ApprovalNotifyMode
-	}
-	if body.TypingAckEnabled != nil {
-		s.cfg.Policy.TypingAckEnabled = *body.TypingAckEnabled
-	}
-	if body.ProxyURL != nil {
-		px := strings.TrimSpace(*body.ProxyURL)
-		s.cfg.Proxy.HTTPProxy = px
-		s.cfg.Proxy.HTTPSProxy = px
-	}
-	if body.NoProxy != nil {
-		s.cfg.Proxy.NoProxy = strings.TrimSpace(*body.NoProxy)
-	}
-	if body.UpdateRepo != nil {
-		s.cfg.Service.UpdateRepo = strings.TrimSpace(*body.UpdateRepo)
-	}
-	if body.DefaultWorkspace != nil && strings.TrimSpace(*body.DefaultWorkspace) != "" {
-		ws := config.ExpandPath(*body.DefaultWorkspace)
-		s.cfg.Service.DefaultWorkspace = ws
-		if len(s.cfg.BotsSnapshot()) > 0 {
-			pb := s.cfg.PrimaryBot()
-			pb.WorkspaceRoot = ws
-			s.cfg.UpsertBot(pb)
+	err := s.cfg.Mutate(func(c *config.Config) {
+		if body.ApprovalNotifyMode != "" {
+			c.Policy.ApprovalNotifyMode = body.ApprovalNotifyMode
 		}
-	}
-	if body.HasPrivacyPaths {
-		cleaned := make([]string, 0, len(body.PrivacyDenyPaths))
-		for _, p := range body.PrivacyDenyPaths {
-			if t := strings.TrimSpace(p); t != "" {
-				cleaned = append(cleaned, t)
+		if body.TypingAckEnabled != nil {
+			c.Policy.TypingAckEnabled = *body.TypingAckEnabled
+		}
+		if body.ProxyURL != nil {
+			px := strings.TrimSpace(*body.ProxyURL)
+			c.Proxy.HTTPProxy = px
+			c.Proxy.HTTPSProxy = px
+		}
+		if body.NoProxy != nil {
+			c.Proxy.NoProxy = strings.TrimSpace(*body.NoProxy)
+		}
+		if body.UpdateRepo != nil {
+			c.Service.UpdateRepo = strings.TrimSpace(*body.UpdateRepo)
+		}
+		if body.DefaultWorkspace != nil && strings.TrimSpace(*body.DefaultWorkspace) != "" {
+			ws := config.ExpandPath(*body.DefaultWorkspace)
+			c.Service.DefaultWorkspace = ws
+			for i := range c.Bots {
+				if c.Bots[i].IsPrimary || len(c.Bots) == 1 {
+					c.Bots[i].WorkspaceRoot = ws
+					break
+				}
 			}
 		}
-		s.cfg.Policy.PrivacyDenyPaths = cleaned
-	}
-	if body.Binaries != nil {
-		if body.Binaries.Codex != nil {
-			s.cfg.Binaries.Codex = strings.TrimSpace(*body.Binaries.Codex)
+		if body.HasPrivacyPaths {
+			cleaned := make([]string, 0, len(body.PrivacyDenyPaths))
+			for _, p := range body.PrivacyDenyPaths {
+				if t := strings.TrimSpace(p); t != "" {
+					cleaned = append(cleaned, t)
+				}
+			}
+			c.Policy.PrivacyDenyPaths = cleaned
 		}
-		if body.Binaries.Claude != nil {
-			s.cfg.Binaries.Claude = strings.TrimSpace(*body.Binaries.Claude)
+		if body.Binaries != nil {
+			if body.Binaries.Codex != nil {
+				c.Binaries.Codex = strings.TrimSpace(*body.Binaries.Codex)
+			}
+			if body.Binaries.Claude != nil {
+				c.Binaries.Claude = strings.TrimSpace(*body.Binaries.Claude)
+			}
+			if body.Binaries.Antigravity != nil {
+				c.Binaries.Antigravity = strings.TrimSpace(*body.Binaries.Antigravity)
+			}
 		}
-		if body.Binaries.Antigravity != nil {
-			s.cfg.Binaries.Antigravity = strings.TrimSpace(*body.Binaries.Antigravity)
-		}
-	}
-	if err := s.cfg.Save(); err != nil {
+	})
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1767,7 +2014,7 @@ func (s *Server) handleConfigSystem(w http.ResponseWriter, r *http.Request) {
 		"ok":                 true,
 		"default_workspace":  s.cfg.Service.DefaultWorkspace,
 		"privacy_deny_paths": s.cfg.Policy.PrivacyDenyPaths,
-		"binaries":           s.cfg.Binaries,
+		"binaries":           s.cfg.BinariesSnapshot(),
 	})
 }
 
@@ -1848,26 +2095,27 @@ func (s *Server) handleQRSetupStart(w http.ResponseWriter, r *http.Request) {
 				nb.Brand = res.Brand
 				if res.OwnerOpenID != "" {
 					nb.OwnerOpenID = res.OwnerOpenID
-					if s.cfg.Owner.OpenID == "" {
-						s.cfg.Owner.OpenID = res.OwnerOpenID
-					}
 				}
 				savedBot = nb
 			}
-			if s.cfg.Feishu.AppID == "" || savedBot.IsPrimary {
-				s.cfg.Feishu.AppID = res.AppID
-				s.cfg.Feishu.AppSecret = res.AppSecret
-				s.cfg.Feishu.Brand = res.Brand
-			}
-			s.cfg.UpsertBot(savedBot)
-			if err := s.cfg.EnsureDirs(); err != nil {
+			saved, saveErr := s.cfg.SaveBot(savedBot, func(cand *config.Config) {
+				if res.OwnerOpenID != "" && cand.Owner.OpenID == "" {
+					cand.Owner.OpenID = res.OwnerOpenID
+				}
+				if cand.Feishu.AppID == "" || savedBot.IsPrimary {
+					cand.Feishu.AppID = res.AppID
+					cand.Feishu.AppSecret = res.AppSecret
+					cand.Feishu.Brand = res.Brand
+				}
+			})
+			if saveErr != nil {
 				sess.Status = "failed"
-				sess.Error = err.Error()
-			} else if err := s.cfg.Save(); err != nil {
+				sess.Error = saveErr.Error()
+			} else if err := s.cfg.EnsureDirs(); err != nil {
 				sess.Status = "failed"
 				sess.Error = err.Error()
 			} else if s.onBotAdded != nil {
-				s.onBotAdded(savedBot)
+				s.onBotAdded(saved)
 			}
 		}
 		sess.UpdatedAt = time.Now().Unix()
@@ -1972,15 +2220,15 @@ func (s *Server) handleDingTalkQRSetupStart(w http.ResponseWriter, r *http.Reque
 				nb.DefaultGroupRole = "work_mentions"
 				savedBot = nb
 			}
-			s.cfg.UpsertBot(savedBot)
-			if err := s.cfg.EnsureDirs(); err != nil {
+			saved, saveErr := s.cfg.SaveBot(savedBot, nil)
+			if saveErr != nil {
 				sess.Status = "failed"
-				sess.Error = err.Error()
-			} else if err := s.cfg.Save(); err != nil {
+				sess.Error = saveErr.Error()
+			} else if err := s.cfg.EnsureDirs(); err != nil {
 				sess.Status = "failed"
 				sess.Error = err.Error()
 			} else if s.onBotAdded != nil {
-				s.onBotAdded(savedBot)
+				s.onBotAdded(saved)
 			}
 		}
 		sess.UpdatedAt = time.Now().Unix()

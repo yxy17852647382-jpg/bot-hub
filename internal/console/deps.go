@@ -56,20 +56,21 @@ func probeBinVersion(bin string, args ...string) string {
 
 func (s *Server) collectDepStatuses(ctx context.Context, forceRefresh bool) []DepStatus {
 	hasNpm := config.DetectBinary("npm") != ""
+	bins := s.cfg.BinariesSnapshot()
 
-	codexPath := s.cfg.Binaries.Codex
+	codexPath := bins.Codex
 	if codexPath == "" {
 		codexPath = config.DetectBinary("codex")
 	}
-	claudePath := s.cfg.Binaries.Claude
+	claudePath := bins.Claude
 	if claudePath == "" {
 		claudePath = config.DetectBinary("claude")
 	}
-	agyPath := s.cfg.Binaries.Antigravity
+	agyPath := bins.Antigravity
 	if agyPath == "" {
 		agyPath = config.DetectBinary("agy")
 	}
-	orcaPath := s.cfg.Binaries.Orca
+	orcaPath := bins.Orca
 	if orcaPath == "" {
 		orcaPath = config.DetectBinary("orca", "/Applications/Orca.app/Contents/Resources/bin/orca")
 	}
@@ -275,14 +276,19 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.cfg.Binaries.Dws = p
-		_ = s.cfg.Save()
-		writeJSON(w, http.StatusOK, map[string]any{
+		pErr := s.cfg.Mutate(func(c *config.Config) {
+			c.Binaries.Dws = p
+		})
+		resp := map[string]any{
 			"ok":     true,
 			"id":     id,
 			"output": outputStr,
 			"items":  s.collectDepStatuses(r.Context(), true),
-		})
+		}
+		if pErr != nil {
+			resp["persist_warning"] = pErr.Error()
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
@@ -325,25 +331,28 @@ func (s *Server) handleDepsInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Refresh auto-detected binary path and persist
-	switch body.ID {
-	case "codex":
-		if p := config.DetectBinary("codex"); p != "" {
-			s.cfg.Binaries.Codex = p
+	pErr := s.cfg.Mutate(func(c *config.Config) {
+		switch body.ID {
+		case "codex":
+			if p := config.DetectBinary("codex"); p != "" {
+				c.Binaries.Codex = p
+			}
+		case "claude":
+			if p := config.DetectBinary("claude"); p != "" {
+				c.Binaries.Claude = p
+			}
 		}
-	case "claude":
-		if p := config.DetectBinary("claude"); p != "" {
-			s.cfg.Binaries.Claude = p
-		}
-	}
-	_ = s.cfg.Save()
-
-	writeJSON(w, http.StatusOK, map[string]any{
+	})
+	resp := map[string]any{
 		"ok":     true,
 		"id":     body.ID,
 		"output": outputStr,
 		"items":  s.collectDepStatuses(r.Context(), true),
-	})
+	}
+	if pErr != nil {
+		resp["persist_warning"] = pErr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) buildInstallEnv() []string {
@@ -351,8 +360,9 @@ func (s *Server) buildInstallEnv() []string {
 	if s.cfg == nil {
 		return env
 	}
-	httpPx := strings.TrimSpace(s.cfg.Proxy.HTTPProxy)
-	httpsPx := strings.TrimSpace(s.cfg.Proxy.HTTPSProxy)
+	px := s.cfg.ProxySnapshot()
+	httpPx := strings.TrimSpace(px.HTTPProxy)
+	httpsPx := strings.TrimSpace(px.HTTPSProxy)
 	if httpsPx == "" {
 		httpsPx = httpPx
 	}
@@ -365,7 +375,7 @@ func (s *Server) buildInstallEnv() []string {
 	if httpsPx != "" {
 		env = append(env, "HTTPS_PROXY="+httpsPx, "https_proxy="+httpsPx, "ALL_PROXY="+httpsPx, "all_proxy="+httpsPx)
 	}
-	if np := strings.TrimSpace(s.cfg.Proxy.NoProxy); np != "" {
+	if np := strings.TrimSpace(px.NoProxy); np != "" {
 		env = append(env, "NO_PROXY="+np, "no_proxy="+np)
 	}
 	return env

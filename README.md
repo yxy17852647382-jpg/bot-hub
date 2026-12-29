@@ -15,7 +15,7 @@
   - **双平台个人托管**：飞书通过内置纯 Go OAuth 扫码授权，钉钉通过官方 `dws` CLI（控制台「个人托管 → 钉钉」支持一键安装）独立轮询托管。
 - **100% 原生 CLI 体验 & 机器人级配置隔离**：直接调用本机 `codex` / `claude` / `agy` 在机器人配置的工作区中运行，按只读 / 写入分级控制工具权限（非本人群聊叠加 macOS 内核级隐私黑名单）；每个机器人独立维护模型路由、群聊策略与偏好配置。
 - **Agent 友好一键启动**：仓库自带 [SKILL.md](./SKILL.md)，发给 Claude Code / Codex / Antigravity / Cursor 即可自动完成编译、飞书/钉钉引导绑定与守护服务拉起。
-- **内置 Web 控制台（`http://127.0.0.1:8766`）**：包含实时**运行监控**（进程内存、本地存储、分平台机器人状态、消息趋势、模型耗时排行、活跃群聊、分平台个人托管漏斗、告警与守护日志）、对话审查、工作事项、统一待审批中心、待跟进、Cron 定时任务与环境依赖管理。
+- **内置 Web 控制台（`http://127.0.0.1:8766`）& 免费远程域名挂载**：统一使用支持自定义的 **Web Key** 登录鉴权（登录态保持 400 天并随访问自动续期）；内置 Cloudflare Tunnel 免费穿透（支持「免注册临时域名」与「永久固定域名 Token」双模式一键开启），包含实时**运行监控**、对话审查、工作事项（支持手机端一键将事项移交电脑本地 Orca）、统一待审批中心、待跟进、Cron 定时任务与环境依赖管理。
 
 ---
 
@@ -84,7 +84,7 @@ bot-hub service install
 bot-hub service start
 ```
 
-浏览器打开 **http://127.0.0.1:8766** 即可进入控制台（也可以直接在控制台左上角继续新增更多飞书或钉钉机器人）。
+浏览器打开 **http://127.0.0.1:8766** 输入终端打印的 `Web Key` 即可进入控制台（也可随时执行 `bot-hub web` 或在飞书/钉钉私聊机器人发送 `/web` 查看密钥，登录后可在「系统配置」自定义密码并开启远程公网访问）。
 
 ---
 
@@ -120,7 +120,9 @@ bot-hub dingtalk setup           # 扫码一键创建钉钉机器人（Stream �
 bot-hub dingtalk new             # 新增另一个钉钉机器人（扫码）
 bot-hub dingtalk bind            # 手动填写 Client ID / Client Secret 绑定
 
-# 诊断与服务管理
+# 诊断、Web 密钥与服务管理
+bot-hub web                      # 查看 Web 控制台地址、远程域名与当前 Web Key
+bot-hub web --set-key <密码>     # 自定义修改 Web Key（后台服务免重启热生效）
 bot-hub doctor --json            # 检查本机引擎、IM 配置与后台服务状态
 bot-hub service status|restart|stop|uninstall
 bot-hub serve                    # 前台调试模式运行

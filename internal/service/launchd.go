@@ -173,11 +173,23 @@ func Start(cfg *config.Config) error {
 	}
 	target := uidDomain() + "/" + config.LaunchdLabel
 	_ = exec.Command("launchctl", "enable", target).Run()
-	if IsLoaded() {
-		return exec.Command("launchctl", "kickstart", "-k", target).Run()
-	}
-	out, err := exec.Command("launchctl", "bootstrap", uidDomain(), plistFile).CombinedOutput()
-	if err != nil {
+	for attempt := 0; attempt < 4; attempt++ {
+		if IsLoaded() {
+			if err := exec.Command("launchctl", "kickstart", "-k", target).Run(); err == nil {
+				return waitHealthy(cfg, 15*time.Second)
+			}
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		out, err := exec.Command("launchctl", "bootstrap", uidDomain(), plistFile).CombinedOutput()
+		if err == nil {
+			return waitHealthy(cfg, 15*time.Second)
+		}
+		// Retry on transient launchd exit 37 (teardown still in progress)
+		if attempt < 3 && strings.Contains(err.Error(), "37") {
+			time.Sleep(600 * time.Millisecond)
+			continue
+		}
 		return fmt.Errorf("launchctl bootstrap failed: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return waitHealthy(cfg, 15*time.Second)
@@ -209,7 +221,7 @@ func Uninstall() error {
 }
 
 func waitHealthy(cfg *config.Config, timeout time.Duration) error {
-	url := fmt.Sprintf("http://%s:%d/api/status", cfg.Console.Host, cfg.Console.Port)
+	url := cfg.LocalBaseURL() + "/api/status"
 	client := &http.Client{
 		Timeout: 2 * time.Second,
 		Transport: &http.Transport{
@@ -246,7 +258,8 @@ func buildLaunchdPath(cfg *config.Config) string {
 		parts = append(parts, dir)
 	}
 	if cfg != nil {
-		for _, b := range []string{cfg.Binaries.Codex, cfg.Binaries.Claude, cfg.Binaries.Antigravity, cfg.Binaries.Dws} {
+		bins := cfg.BinariesSnapshot()
+		for _, b := range []string{bins.Codex, bins.Claude, bins.Antigravity, bins.Dws} {
 			if strings.TrimSpace(b) != "" {
 				add(filepath.Dir(config.ExpandPath(b)))
 			}
@@ -295,14 +308,15 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 		config.EngineAntigravity: config.DetectBinary("agy"),
 		config.EngineClaude:      config.DetectBinary("claude"),
 	}
-	if cfg.Binaries.Codex != "" {
-		engines[config.EngineCodex] = cfg.Binaries.Codex
+	bins := cfg.BinariesSnapshot()
+	if bins.Codex != "" {
+		engines[config.EngineCodex] = bins.Codex
 	}
-	if cfg.Binaries.Antigravity != "" {
-		engines[config.EngineAntigravity] = cfg.Binaries.Antigravity
+	if bins.Antigravity != "" {
+		engines[config.EngineAntigravity] = bins.Antigravity
 	}
-	if cfg.Binaries.Claude != "" {
-		engines[config.EngineClaude] = cfg.Binaries.Claude
+	if bins.Claude != "" {
+		engines[config.EngineClaude] = bins.Claude
 	}
 	avail := 0
 	authed := 0
@@ -322,7 +336,7 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 			unauthedCmds = append(unauthedCmds, "`"+st.LoginCommand+"`")
 		}
 	}
-	orcaBin := cfg.Binaries.Orca
+	orcaBin := bins.Orca
 	if orcaBin == "" {
 		orcaBin = config.DetectBinary("orca", "/Applications/Orca.app/Contents/Resources/bin/orca")
 	}
@@ -369,7 +383,7 @@ func RunDoctor(cfg *config.Config) DoctorReport {
 		OrcaAvailable:        orcaBin != "",
 		ServiceLoaded:        loaded,
 		ServiceLabel:         config.LaunchdLabel,
-		ConsoleURL:           fmt.Sprintf("http://%s:%d", cfg.Console.Host, cfg.Console.Port),
+		ConsoleURL:           cfg.LocalBaseURL(),
 		NextSteps:            next,
 	}
 }

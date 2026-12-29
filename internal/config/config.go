@@ -2,13 +2,22 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 )
@@ -27,10 +36,11 @@ var (
 		"coral-cloud", "amber-square", "teal-hex", "indigo-pill",
 		"rose-clover", "lime-cloud", "cobalt-square", "peach-hex",
 	}
-	ValidEngines = []string{EngineCodex, EngineAntigravity, EngineClaude}
-	GroupRoles   = []string{"work_mentions", "work_follow", "work_active", "casual_mention", "casual_follow", "casual_active", "ignore"}
-	sanRe        = regexp.MustCompile(`[^a-z0-9_-]+`)
-	ioMu         sync.Mutex
+	ValidEngines       = []string{EngineCodex, EngineAntigravity, EngineClaude}
+	GroupRoles         = []string{"work_mentions", "work_follow", "work_active", "casual_mention", "casual_follow", "casual_active", "ignore"}
+	LocalProxyFallback = []int{7901, 7890, 7897, 1087}
+	sanRe              = regexp.MustCompile(`[^a-z0-9_-]+`)
+	ioMu               sync.Mutex
 )
 
 // Config is the clean, single-architecture configuration for bot-hub.
@@ -80,8 +90,101 @@ type OwnerConfig struct {
 }
 
 type ConsoleConfig struct {
-	Host string `toml:"host" json:"host"`
-	Port int    `toml:"port" json:"port"`
+	Host              string `toml:"host" json:"host"`
+	Port              int    `toml:"port" json:"port"`
+	WebKey            string `toml:"web_key" json:"-"`
+	TunnelEnabled     bool   `toml:"tunnel_enabled" json:"tunnel_enabled"`
+	TunnelMode        string `toml:"tunnel_mode" json:"tunnel_mode"` // "quick" | "token"
+	TunnelToken       string `toml:"tunnel_token" json:"-"`
+	TunnelPublicURL   string `toml:"tunnel_public_url" json:"tunnel_public_url"`
+	TunnelNotifyOwner *bool  `toml:"tunnel_notify_owner,omitempty" json:"tunnel_notify_owner"`
+}
+
+func (cc ConsoleConfig) NotifyOwnerEnabled() bool {
+	return cc.TunnelNotifyOwner == nil || *cc.TunnelNotifyOwner
+}
+
+// LocalHostPort resolves the loopback/LAN target address for local daemon clients and cloudflared.
+// Wildcard bind addresses ("", "0.0.0.0", "::", "[::]") map to 127.0.0.1; specific bind IPs are preserved.
+func (cc ConsoleConfig) LocalHostPort() string {
+	host := strings.Trim(strings.TrimSpace(cc.Host), "[]")
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	port := cc.Port
+	if port <= 0 {
+		port = 8766
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func (cc ConsoleConfig) LocalBaseURL() string {
+	return "http://" + cc.LocalHostPort()
+}
+
+func (c *Config) LocalBaseURL() string {
+	return c.ConsoleSnapshot().LocalBaseURL()
+}
+
+func cloneConsoleConfig(cc ConsoleConfig) ConsoleConfig {
+	if cc.TunnelNotifyOwner != nil {
+		v := *cc.TunnelNotifyOwner
+		cc.TunnelNotifyOwner = &v
+	}
+	return cc
+}
+
+// ConsoleSnapshot returns a thread-safe value copy of ConsoleConfig.
+func (c *Config) ConsoleSnapshot() ConsoleConfig {
+	if c == nil {
+		return ConsoleConfig{Host: "127.0.0.1", Port: 8766, TunnelMode: "quick"}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneConsoleConfig(c.Console)
+}
+
+// ProxySnapshot returns a thread-safe value copy of ProxyConfig.
+func (c *Config) ProxySnapshot() ProxyConfig {
+	if c == nil {
+		return ProxyConfig{NoProxy: DefaultNoProxy}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Proxy
+}
+
+// BinariesSnapshot returns a thread-safe value copy of BinariesConfig.
+func (c *Config) BinariesSnapshot() BinariesConfig {
+	if c == nil {
+		return BinariesConfig{}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Binaries
+}
+
+// TunnelNotifyOwnerEnabled reports whether quick-tunnel URL updates should DM the owner (defaults to true).
+func (c *Config) TunnelNotifyOwnerEnabled() bool {
+	return c.ConsoleSnapshot().NotifyOwnerEnabled()
+}
+
+// CurrentWebKey returns the active Web Console key under read lock.
+func (c *Config) CurrentWebKey() string {
+	return c.ConsoleSnapshot().WebKey
+}
+
+const webKeyAlphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+// GenerateWebKey creates a human-friendly, double-click-selectable random Web Key without ambiguous glyphs.
+func GenerateWebKey() string {
+	buf := make([]byte, 20)
+	_, _ = rand.Read(buf)
+	out := make([]byte, 20)
+	for i, b := range buf {
+		out[i] = webKeyAlphabet[int(b)%len(webKeyAlphabet)]
+	}
+	return "bhk_" + string(out)
 }
 
 type EnginesConfig struct {
@@ -110,14 +213,164 @@ type BinariesConfig struct {
 	Codex       string `toml:"codex" json:"codex"`
 	Antigravity string `toml:"antigravity" json:"antigravity"`
 	Claude      string `toml:"claude" json:"claude"`
-	Orca        string `toml:"orca" json:"orca"` // Optional: only used for on-demand desktop takeover
-	Dws         string `toml:"dws" json:"dws"`   // Optional: official DingTalk Workspace CLI (dws) for personal custody
+	Orca        string `toml:"orca" json:"orca"`               // Optional: only used for on-demand desktop takeover
+	Dws         string `toml:"dws" json:"dws"`                 // Optional: official DingTalk Workspace CLI (dws) for personal custody
+	Cloudflared string `toml:"cloudflared" json:"cloudflared"` // Optional: Cloudflare Tunnel binary for remote HTTPS console access
 }
 
 type ProxyConfig struct {
 	HTTPProxy  string `toml:"http_proxy" json:"http_proxy"`
 	HTTPSProxy string `toml:"https_proxy" json:"https_proxy"`
 	NoProxy    string `toml:"no_proxy" json:"no_proxy"`
+}
+
+// ResolveEffectiveProxy returns the active HTTP/HTTPS proxy URL, whether it came from local port auto-detection,
+// and the effective NO_PROXY list. Shared across executor, updater, and tunnel manager.
+func ResolveEffectiveProxy(c *Config) (proxyURL string, autoDetected bool, noProxy string) {
+	if c != nil {
+		px := c.ProxySnapshot()
+		proxyURL = strings.TrimSpace(px.HTTPSProxy)
+		if proxyURL == "" {
+			proxyURL = strings.TrimSpace(px.HTTPProxy)
+		}
+		noProxy = strings.TrimSpace(px.NoProxy)
+	}
+	if noProxy == "" {
+		for _, k := range []string{"NO_PROXY", "no_proxy"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				noProxy = v
+				break
+			}
+		}
+	}
+	if noProxy == "" {
+		noProxy = DefaultNoProxy
+	}
+	if proxyURL == "" {
+		for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				proxyURL = v
+				break
+			}
+		}
+	}
+	if proxyURL == "" {
+		for _, port := range LocalProxyFallback {
+			addr := fmt.Sprintf("127.0.0.1:%d", port)
+			if conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond); err == nil {
+				_ = conn.Close()
+				proxyURL = "http://" + addr
+				autoDetected = true
+				break
+			}
+		}
+	}
+	if proxyURL != "" && !strings.Contains(proxyURL, "://") {
+		proxyURL = "http://" + proxyURL
+	}
+	return proxyURL, autoDetected, noProxy
+}
+
+// ShouldBypassProxy evaluates whether targetHost (host or host:port) matches a comma-separated NO_PROXY list.
+func ShouldBypassProxy(targetHost, noProxy string) bool {
+	host := strings.TrimSpace(targetHost)
+	port := ""
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		host = h
+		port = p
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	for _, rawRule := range strings.Split(noProxy, ",") {
+		rule := strings.ToLower(strings.TrimSpace(rawRule))
+		if rule == "" {
+			continue
+		}
+		if rule == "*" {
+			return true
+		}
+		if ip != nil && strings.Contains(rule, "/") {
+			if _, cidr, err := net.ParseCIDR(rule); err == nil && cidr.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		ruleHost := rule
+		rulePort := ""
+		if strings.Count(rule, ":") == 1 && !strings.HasPrefix(rule, "[") {
+			if rh, rp, err := net.SplitHostPort(rule); err == nil {
+				ruleHost = rh
+				rulePort = rp
+			}
+		} else if strings.HasPrefix(rule, "[") {
+			if rh, rp, err := net.SplitHostPort(rule); err == nil {
+				ruleHost = strings.Trim(rh, "[]")
+				rulePort = rp
+			}
+		}
+		ruleHost = strings.Trim(ruleHost, "[]")
+		if rulePort != "" && port != "" && rulePort != port {
+			continue
+		}
+		if rulePort != "" && port == "" {
+			continue
+		}
+		if host == ruleHost {
+			return true
+		}
+		trimmed := strings.TrimPrefix(ruleHost, ".")
+		if trimmed != "" && ip == nil {
+			if host == trimmed || strings.HasSuffix(host, "."+trimmed) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// BuildProxyFunc constructs an http.Transport Proxy callback for a pre-resolved proxy URL and NO_PROXY list.
+// Returns (nil, nil) ONLY when proxyURL is empty; returns a non-nil error if proxyURL is malformed so callers never silently fall back to direct egress.
+func BuildProxyFunc(proxyURL, noProxy string) (func(*http.Request) (*url.URL, error), error) {
+	proxyURL = strings.TrimSpace(proxyURL)
+	if proxyURL == "" {
+		return nil, nil
+	}
+	parsed, err := url.Parse(proxyURL)
+	if err != nil || parsed.Host == "" {
+		return nil, fmt.Errorf("无效的网络代理地址 %q", proxyURL)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("不支持的代理协议 %q（仅支持 http/https/socks5）", parsed.Scheme)
+	}
+	if h := parsed.Hostname(); h == "" {
+		return nil, fmt.Errorf("无效的网络代理主机 %q", proxyURL)
+	}
+	return func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return parsed, nil
+		}
+		target := req.URL.Host
+		if _, _, splitErr := net.SplitHostPort(target); splitErr != nil {
+			switch strings.ToLower(req.URL.Scheme) {
+			case "https", "wss":
+				target = net.JoinHostPort(req.URL.Hostname(), "443")
+			case "http", "ws":
+				target = net.JoinHostPort(req.URL.Hostname(), "80")
+			}
+		}
+		if ShouldBypassProxy(target, noProxy) {
+			return nil, nil
+		}
+		return parsed, nil
+	}, nil
 }
 
 type MemesConfig struct {
@@ -134,17 +387,17 @@ type MemesConfig struct {
 }
 
 type PolicyConfig struct {
-	Enabled             bool     `toml:"enabled" json:"enabled"`
-	EnableRead          bool     `toml:"enable_read" json:"enable_read"`
-	EnableWrite         bool     `toml:"enable_write" json:"enable_write"`
-	EnableCasual        bool     `toml:"enable_casual" json:"enable_casual"`
-	DebounceSeconds     float64  `toml:"debounce_seconds" json:"debounce_seconds"`
+	Enabled              bool     `toml:"enabled" json:"enabled"`
+	EnableRead           bool     `toml:"enable_read" json:"enable_read"`
+	EnableWrite          bool     `toml:"enable_write" json:"enable_write"`
+	EnableCasual         bool     `toml:"enable_casual" json:"enable_casual"`
+	DebounceSeconds      float64  `toml:"debounce_seconds" json:"debounce_seconds"`
 	ApprovalTTLSeconds   int      `toml:"approval_ttl_seconds" json:"approval_ttl_seconds"`
 	ApprovalNotifyMode   string   `toml:"approval_notify_mode" json:"approval_notify_mode"` // "card" | "off"
 	TypingAckEnabled     bool     `toml:"typing_ack_enabled" json:"typing_ack_enabled"`
-	TypingAckEmoji      string   `toml:"typing_ack_emoji" json:"typing_ack_emoji"`
-	DefaultGroupRole    string   `toml:"default_group_role" json:"default_group_role"`
-	PrivacyDenyPaths    []string `toml:"privacy_deny_paths" json:"privacy_deny_paths"`
+	TypingAckEmoji       string   `toml:"typing_ack_emoji" json:"typing_ack_emoji"`
+	DefaultGroupRole     string   `toml:"default_group_role" json:"default_group_role"`
+	PrivacyDenyPaths     []string `toml:"privacy_deny_paths" json:"privacy_deny_paths"`
 	WorkTimeoutSeconds   int      `toml:"work_timeout_seconds" json:"work_timeout_seconds"`
 	ReadConcurrency      int      `toml:"read_concurrency" json:"read_concurrency"`
 	WriteConcurrency     int      `toml:"write_concurrency" json:"write_concurrency"`
@@ -289,8 +542,21 @@ func DefaultModelForEngine(engine string) string {
 	}
 }
 
+// IsExecutableFile reports whether path exists as a non-directory file with execute permission bits.
+func IsExecutableFile(p string) bool {
+	p = ExpandPath(p)
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	return info.Mode().Perm()&0o111 != 0
+}
+
 func DetectBinary(name string, extraCandidates ...string) string {
-	if p, err := exec.LookPath(name); err == nil && p != "" {
+	if p, err := exec.LookPath(name); err == nil && IsExecutableFile(p) {
 		return p
 	}
 	home := HomeDir()
@@ -301,7 +567,7 @@ func DetectBinary(name string, extraCandidates ...string) string {
 	}, extraCandidates...)
 	for _, c := range candidates {
 		c = ExpandPath(c)
-		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+		if IsExecutableFile(c) {
 			return c
 		}
 	}
@@ -380,17 +646,17 @@ func DefaultConfig() *Config {
 			NoProxy: DefaultNoProxy,
 		},
 		Policy: PolicyConfig{
-			Enabled:            true,
-			EnableRead:         true,
-			EnableWrite:        true,
-			EnableCasual:       false,
+			Enabled:              true,
+			EnableRead:           true,
+			EnableWrite:          true,
+			EnableCasual:         false,
 			DebounceSeconds:      2.0,
 			ApprovalTTLSeconds:   86400,
 			ApprovalNotifyMode:   "card",
 			TypingAckEnabled:     true,
-			TypingAckEmoji:     "Typing",
-			DefaultGroupRole:   "work_follow",
-			PrivacyDenyPaths:   DefaultPrivacyDenyPaths(),
+			TypingAckEmoji:       "Typing",
+			DefaultGroupRole:     "work_follow",
+			PrivacyDenyPaths:     DefaultPrivacyDenyPaths(),
 			WorkTimeoutSeconds:   1800,
 			ReadConcurrency:      4,
 			WriteConcurrency:     1,
@@ -431,35 +697,351 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
-func (c *Config) Save() error {
-	ioMu.Lock()
-	defer ioMu.Unlock()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func withConfigFileLock(configPath string, fn func() error) error {
+	dir := filepath.Dir(configPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("mkdir config dir: %w", err)
+	}
+	lockPath := filepath.Join(dir, ".config.lock")
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open config lock: %w", err)
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("acquire config lock: %w", err)
+	}
+	defer func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
 
+func writeConfigBytesAtomic(path string, content []byte) error {
+	dir := filepath.Dir(path)
+	tmpFile, err := os.CreateTemp(dir, ".config.toml.*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func (c *Config) saveLocked() error {
 	c.normalizeLocked()
 	path := c.ConfigPath
 	if path == "" {
 		path = DefaultConfigPath()
 		c.ConfigPath = path
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("mkdir config dir: %w", err)
-	}
 	var buf bytes.Buffer
 	enc := toml.NewEncoder(&buf)
 	if err := enc.Encode(c); err != nil {
 		return fmt.Errorf("encode toml: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("write temp config: %w", err)
+	return writeConfigBytesAtomic(path, buf.Bytes())
+}
+
+func cloneBotsSlice(src []BotConfig) []BotConfig {
+	if src == nil {
+		return nil
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	out := make([]BotConfig, len(src))
+	for i, b := range src {
+		out[i] = cloneBot(b)
 	}
-	return os.Rename(tmp, path)
+	return out
+}
+
+func (c *Config) applySelectiveDiffLocked(cand *Config) {
+	c.Console = cloneConsoleConfig(cand.Console)
+	c.Proxy = cand.Proxy
+	c.Binaries = cand.Binaries
+	c.Bots = cloneBotsSlice(cand.Bots)
+	if c.Feishu != cand.Feishu {
+		c.Feishu = cand.Feishu
+	}
+	if c.Owner != cand.Owner {
+		c.Owner = cand.Owner
+	}
+	if c.Engines != cand.Engines {
+		c.Engines = cand.Engines
+	}
+	if c.Memes != cand.Memes {
+		c.Memes = cand.Memes
+	}
+	if c.Service.UpdateRepo != cand.Service.UpdateRepo {
+		c.Service.UpdateRepo = cand.Service.UpdateRepo
+	}
+	if c.Service.DefaultWorkspace != cand.Service.DefaultWorkspace {
+		c.Service.DefaultWorkspace = cand.Service.DefaultWorkspace
+	}
+	if (c.Service.AutoStart == nil) != (cand.Service.AutoStart == nil) ||
+		(cand.Service.AutoStart != nil && *c.Service.AutoStart != *cand.Service.AutoStart) {
+		if cand.Service.AutoStart != nil {
+			v := *cand.Service.AutoStart
+			c.Service.AutoStart = &v
+		} else {
+			c.Service.AutoStart = nil
+		}
+	}
+	if c.Policy.Enabled != cand.Policy.Enabled {
+		c.Policy.Enabled = cand.Policy.Enabled
+	}
+	if c.Policy.ApprovalNotifyMode != cand.Policy.ApprovalNotifyMode {
+		c.Policy.ApprovalNotifyMode = cand.Policy.ApprovalNotifyMode
+	}
+	if c.Policy.TypingAckEnabled != cand.Policy.TypingAckEnabled {
+		c.Policy.TypingAckEnabled = cand.Policy.TypingAckEnabled
+	}
+	if !equalStringSlices(c.Policy.PrivacyDenyPaths, cand.Policy.PrivacyDenyPaths) {
+		cp := make([]string, len(cand.Policy.PrivacyDenyPaths))
+		copy(cp, cand.Policy.PrivacyDenyPaths)
+		c.Policy.PrivacyDenyPaths = cp
+	}
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+func (c *Config) copyDataFromLocked(src *Config) {
+	c.ConfigPath = src.ConfigPath
+	c.Service = src.Service
+	if src.Service.AutoStart != nil {
+		v := *src.Service.AutoStart
+		c.Service.AutoStart = &v
+	}
+	c.Feishu = src.Feishu
+	c.Owner = src.Owner
+	c.Console = cloneConsoleConfig(src.Console)
+	c.Engines = src.Engines
+	c.Binaries = src.Binaries
+	c.Proxy = src.Proxy
+	c.Policy = src.Policy
+	if src.Policy.PrivacyDenyPaths != nil {
+		cp := make([]string, len(src.Policy.PrivacyDenyPaths))
+		copy(cp, src.Policy.PrivacyDenyPaths)
+		c.Policy.PrivacyDenyPaths = cp
+	}
+	c.Memes = src.Memes
+	c.Bots = cloneBotsSlice(src.Bots)
+}
+
+func (c *Config) buildCandidateFromDiskOrMemLocked(path string) (*Config, error) {
+	cand := DefaultConfig()
+	cand.copyDataFromLocked(c)
+	cand.ConfigPath = path
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cand, nil
+		}
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	diskCfg := DefaultConfig()
+	diskCfg.ConfigPath = path
+	diskCfg.Console.WebKey = ""
+	if _, err := toml.Decode(string(data), diskCfg); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if strings.TrimSpace(diskCfg.Console.WebKey) == "" {
+		diskCfg.Console.WebKey = cand.Console.WebKey
+	}
+	diskCfg.ConfigPath = path
+	diskCfg.normalizeLocked()
+	return diskCfg, nil
+}
+
+func (c *Config) Save() error {
+	ioMu.Lock()
+	defer ioMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path := c.ConfigPath
+	if path == "" {
+		path = DefaultConfigPath()
+		c.ConfigPath = path
+	}
+	return withConfigFileLock(path, func() error {
+		return c.saveLocked()
+	})
+}
+
+// EnsurePersisted guarantees config.toml exists on disk with a non-empty persisted web_key,
+// syncing the full latest disk config into memory if another process already initialized it.
+func (c *Config) EnsurePersisted() error {
+	ioMu.Lock()
+	defer ioMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	path := c.ConfigPath
+	if path == "" {
+		path = DefaultConfigPath()
+		c.ConfigPath = path
+	}
+	return withConfigFileLock(path, func() error {
+		if data, err := os.ReadFile(path); err == nil {
+			diskCfg := DefaultConfig()
+			diskCfg.ConfigPath = path
+			diskCfg.Console.WebKey = ""
+			if _, dErr := toml.Decode(string(data), diskCfg); dErr != nil {
+				return fmt.Errorf("parse config %s: %w", path, dErr)
+			}
+			hadKey := strings.TrimSpace(diskCfg.Console.WebKey) != ""
+			if !hadKey {
+				diskCfg.Console.WebKey = c.Console.WebKey
+			}
+			diskCfg.normalizeLocked()
+			if !hadKey {
+				if err := diskCfg.saveLocked(); err != nil {
+					return err
+				}
+			}
+			c.copyDataFromLocked(diskCfg)
+			return nil
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("read config %s: %w", path, err)
+		}
+		return c.saveLocked()
+	})
+}
+
+// UpdateDiskFile acquires the short cross-process lock, reloads the latest config from disk,
+// applies fn incrementally, and atomically writes back so CLI commands never clobber concurrent edits.
+func UpdateDiskFile(path string, fn func(*Config) error) (*Config, error) {
+	if strings.TrimSpace(path) == "" {
+		path = DefaultConfigPath()
+	}
+	path = ExpandPath(path)
+	ioMu.Lock()
+	defer ioMu.Unlock()
+
+	var updated *Config
+	err := withConfigFileLock(path, func() error {
+		cfg, err := Load(path)
+		if err != nil {
+			return err
+		}
+		if err := fn(cfg); err != nil {
+			return err
+		}
+		cfg.mu.Lock()
+		defer cfg.mu.Unlock()
+		if err := cfg.saveLocked(); err != nil {
+			return err
+		}
+		updated = cfg
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+func normalizeAndValidateConsole(cand *ConsoleConfig) error {
+	if strings.TrimSpace(cand.Host) == "" {
+		cand.Host = "127.0.0.1"
+	}
+	if cand.Port <= 0 {
+		cand.Port = 8766
+	}
+	cand.WebKey = strings.TrimSpace(cand.WebKey)
+	if utf8.RuneCountInString(cand.WebKey) < 4 {
+		return errors.New("Web Key 长度至少为 4 个字符")
+	}
+	switch strings.ToLower(strings.TrimSpace(cand.TunnelMode)) {
+	case "quick":
+		cand.TunnelMode = "quick"
+	case "token":
+		cand.TunnelMode = "token"
+	default:
+		return fmt.Errorf("不支持的隧道模式 %q（仅支持 quick 或 token）", cand.TunnelMode)
+	}
+	cand.TunnelToken = strings.TrimSpace(cand.TunnelToken)
+	u := strings.TrimSpace(cand.TunnelPublicURL)
+	if u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "https://" + u
+	}
+	cand.TunnelPublicURL = strings.TrimRight(u, "/")
+
+	if cand.TunnelEnabled && cand.TunnelMode == "token" && cand.TunnelToken == "" {
+		return errors.New("请先填写 Cloudflare Tunnel Token，再启用永久固定域名模式")
+	}
+	return nil
+}
+
+// UpdateConsole reloads latest disk state under file lock, merges only ConsoleConfig changes,
+// validates, persists atomically, and updates in-memory config only after disk write succeeds.
+func (c *Config) UpdateConsole(fn func(*ConsoleConfig) error) (ConsoleConfig, error) {
+	ioMu.Lock()
+	defer ioMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	prev := cloneConsoleConfig(c.Console)
+	path := c.ConfigPath
+	if path == "" {
+		path = DefaultConfigPath()
+		c.ConfigPath = path
+	}
+
+	var result ConsoleConfig
+	err := withConfigFileLock(path, func() error {
+		base, err := c.buildCandidateFromDiskOrMemLocked(path)
+		if err != nil {
+			return err
+		}
+		candCC := cloneConsoleConfig(base.Console)
+		if err := fn(&candCC); err != nil {
+			return err
+		}
+		if err := normalizeAndValidateConsole(&candCC); err != nil {
+			return err
+		}
+		base.Console = cloneConsoleConfig(candCC)
+		if err := base.saveLocked(); err != nil {
+			return err
+		}
+		// Only update Console (and sync any newly CLI-added Bots) without touching unrelated runtime structs.
+		c.Console = cloneConsoleConfig(base.Console)
+		c.Bots = cloneBotsSlice(base.Bots)
+		result = cloneConsoleConfig(c.Console)
+		return nil
+	})
+	if err != nil {
+		return prev, err
+	}
+	return result, nil
 }
 
 func (c *Config) Normalize() {
@@ -490,6 +1072,18 @@ func (c *Config) normalizeLocked() {
 	if c.Console.Port <= 0 {
 		c.Console.Port = 8766
 	}
+	c.Console.WebKey = strings.TrimSpace(c.Console.WebKey)
+	if c.Console.WebKey == "" {
+		c.Console.WebKey = GenerateWebKey()
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Console.TunnelMode)) {
+	case "token":
+		c.Console.TunnelMode = "token"
+	default:
+		c.Console.TunnelMode = "quick"
+	}
+	c.Console.TunnelToken = strings.TrimSpace(c.Console.TunnelToken)
+	c.Console.TunnelPublicURL = strings.TrimRight(strings.TrimSpace(c.Console.TunnelPublicURL), "/")
 	if strings.TrimSpace(c.Proxy.NoProxy) == "" {
 		c.Proxy.NoProxy = DefaultNoProxy
 	}
@@ -597,7 +1191,8 @@ func (c *Config) normalizeLocked() {
 			if b.Brand == "" {
 				b.Brand = c.Feishu.Brand
 			}
-			if b.OwnerOpenID == "" {
+			// Only inherit legacy top-level [owner].open_id when b belongs to the exact same legacy Feishu AppID.
+			if b.OwnerOpenID == "" && b.AppID != "" && b.AppID == c.Feishu.AppID {
 				b.OwnerOpenID = c.Owner.OpenID
 			}
 		}
@@ -833,7 +1428,7 @@ func (c *Config) NewBotDefaults(botID, name string) BotConfig {
 		Platform:         "feishu",
 		Avatar:           c.pickUnusedAvatar(id + ":" + name),
 		Brand:            c.Feishu.Brand,
-		OwnerOpenID:      c.Owner.OpenID,
+		OwnerOpenID:      "",
 		OwnerName:        c.Owner.Name,
 		WorkspaceRoot:    c.Service.DefaultWorkspace,
 		ConsultProject:   filepath.Join(c.Service.BotHubRoot, "bots", id, "consult"),
@@ -918,9 +1513,7 @@ func (c *Config) AllocateBotID(name, appID string) string {
 	return fmt.Sprintf("bot-%d", len(c.Bots)+1)
 }
 
-func (c *Config) UpsertBot(bot BotConfig) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *Config) upsertBotLocked(bot BotConfig) {
 	bot.BotID = SanitizeBotID(bot.BotID)
 	for i := range c.Bots {
 		if c.Bots[i].BotID == bot.BotID {
@@ -967,9 +1560,13 @@ func (c *Config) UpsertBot(bot BotConfig) {
 	c.normalizeLocked()
 }
 
-func (c *Config) DeleteBot(botID string) bool {
+func (c *Config) UpsertBot(bot BotConfig) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.upsertBotLocked(bot)
+}
+
+func (c *Config) deleteBotLocked(botID string) bool {
 	id := SanitizeBotID(botID)
 	for i, b := range c.Bots {
 		if b.BotID == id {
@@ -979,13 +1576,19 @@ func (c *Config) DeleteBot(botID string) bool {
 				c.Feishu.AppID = ""
 				c.Feishu.AppSecret = ""
 				c.Feishu.BotOpenID = ""
+				c.Owner.OpenID = ""
 			} else if wasPrimary {
 				c.Bots[0].IsPrimary = true
+				c.Owner.OpenID = c.Bots[0].OwnerOpenID
 				if c.Bots[0].Platform == "feishu" {
 					c.Feishu.AppID = c.Bots[0].AppID
 					c.Feishu.AppSecret = c.Bots[0].AppSecret
 					c.Feishu.BotOpenID = c.Bots[0].BotOpenID
 					c.Feishu.Brand = c.Bots[0].Brand
+				} else {
+					c.Feishu.AppID = ""
+					c.Feishu.AppSecret = ""
+					c.Feishu.BotOpenID = ""
 				}
 			}
 			return true
@@ -994,13 +1597,128 @@ func (c *Config) DeleteBot(botID string) bool {
 	return false
 }
 
-// Mutate acquires the config write lock, runs fn, normalizes, and atomically persists to disk.
-func (c *Config) Mutate(fn func(*Config)) error {
+func (c *Config) DeleteBot(botID string) bool {
 	c.mu.Lock()
-	fn(c)
-	c.normalizeLocked()
-	c.mu.Unlock()
-	return c.Save()
+	defer c.mu.Unlock()
+	return c.deleteBotLocked(botID)
+}
+
+// SaveBot atomically merges and persists a bot addition/update onto the latest disk config,
+// committing only Bot/primary-mirror fields into memory after disk write succeeds.
+func (c *Config) SaveBot(bot BotConfig, extraFn func(*Config)) (BotConfig, error) {
+	ioMu.Lock()
+	defer ioMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	path := c.ConfigPath
+	if path == "" {
+		path = DefaultConfigPath()
+		c.ConfigPath = path
+	}
+	var saved BotConfig
+	err := withConfigFileLock(path, func() error {
+		cand, err := c.buildCandidateFromDiskOrMemLocked(path)
+		if err != nil {
+			return err
+		}
+		if extraFn != nil {
+			extraFn(cand)
+		}
+		cand.upsertBotLocked(bot)
+		if err := cand.saveLocked(); err != nil {
+			return err
+		}
+		c.Bots = cloneBotsSlice(cand.Bots)
+		if c.Feishu != cand.Feishu {
+			c.Feishu = cand.Feishu
+		}
+		if c.Owner != cand.Owner {
+			c.Owner = cand.Owner
+		}
+		id := SanitizeBotID(bot.BotID)
+		for _, b := range c.Bots {
+			if b.BotID == id {
+				saved = cloneBot(b)
+				break
+			}
+		}
+		return nil
+	})
+	return saved, err
+}
+
+// RemoveBot atomically removes a bot from the latest disk config and updates in-memory Bots only on success.
+func (c *Config) RemoveBot(botID string) (bool, error) {
+	ioMu.Lock()
+	defer ioMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	path := c.ConfigPath
+	if path == "" {
+		path = DefaultConfigPath()
+		c.ConfigPath = path
+	}
+	removed := false
+	err := withConfigFileLock(path, func() error {
+		cand, err := c.buildCandidateFromDiskOrMemLocked(path)
+		if err != nil {
+			return err
+		}
+		if !cand.deleteBotLocked(botID) {
+			return nil
+		}
+		if err := cand.saveLocked(); err != nil {
+			return err
+		}
+		removed = true
+		c.Bots = cloneBotsSlice(cand.Bots)
+		if c.Feishu != cand.Feishu {
+			c.Feishu = cand.Feishu
+		}
+		if c.Owner != cand.Owner {
+			c.Owner = cand.Owner
+		}
+		return nil
+	})
+	return removed, err
+}
+
+// Mutate reloads latest disk config under cross-process lock, applies fn onto a candidate copy,
+// atomically persists to disk, and selectively commits only changed sections into memory.
+func (c *Config) Mutate(fn func(*Config)) error {
+	ioMu.Lock()
+	defer ioMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path := c.ConfigPath
+	if path == "" {
+		path = DefaultConfigPath()
+		c.ConfigPath = path
+	}
+	return withConfigFileLock(path, func() error {
+		cand, err := c.buildCandidateFromDiskOrMemLocked(path)
+		if err != nil {
+			return err
+		}
+		fn(cand)
+		if err := cand.saveLocked(); err != nil {
+			return err
+		}
+		c.applySelectiveDiffLocked(cand)
+		return nil
+	})
+}
+
+func (c *Config) ManagedBinDir() string {
+	c.mu.RLock()
+	root := c.Service.BotHubRoot
+	c.mu.RUnlock()
+	if root == "" {
+		root = DefaultBotHubRoot()
+	}
+	return filepath.Join(root, "bin")
 }
 
 func (c *Config) RuntimeDir() string {

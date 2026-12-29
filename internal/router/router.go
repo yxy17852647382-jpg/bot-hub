@@ -65,7 +65,8 @@ type Router struct {
 
 	inFlightMsgs sync.Map // trigger_message_id -> struct{}
 
-	personalApprover PersonalDraftApprover
+	personalApprover   PersonalDraftApprover
+	remoteInfoProvider func() (publicURL, state, mode string)
 }
 
 type peerBotStreak struct {
@@ -78,6 +79,7 @@ var (
 	dtTextApprRe  = regexp.MustCompile(`(?i)^(批准|同意|通过|approve|拒绝|驳回|reject)\s*([a-zA-Z0-9_-]*)$`)
 	dtApprIDRe    = regexp.MustCompile(`\b([AD]-[A-Za-z0-9]{4,12})\b`)
 	newTopicCmdRe = regexp.MustCompile(`(?i)^(/new|新话题|开启新话题|新建话题)[。！!.\s]*$`)
+	webCmdRe      = regexp.MustCompile(`(?i)^/web[。！!.\s]*$`)
 )
 
 const (
@@ -167,6 +169,9 @@ func (r *Router) isControlMessage(msg feishu.IncomingMessage) bool {
 	}
 	if newTopicCmdRe.MatchString(clean) || executor.IsSlashStopCommand(clean) ||
 		(r.hasChatRunning(botID, msg.ChatID) && executor.IsNaturalStopInterrupt(clean)) {
+		return true
+	}
+	if msg.ChatType == "p2p" && webCmdRe.MatchString(clean) {
 		return true
 	}
 	if msg.Platform == im.PlatformDingTalk && msg.ChatType == "p2p" && dtTextApprRe.MatchString(strings.TrimSpace(msg.Text)) {
@@ -480,6 +485,13 @@ func (r *Router) HandleMessage(ctx context.Context, msg feishu.IncomingMessage) 
 	if !r.store.MarkBatchProcessed(bot.BotID, msg.MessageID, msg.ChatID) {
 		return
 	}
+	// Fast-path owner private DM /web so it responds immediately without waiting behind in-flight debounced batches.
+	if msg.ChatType == "p2p" && bot.OwnerOpenID != "" && msg.SenderOpenID == bot.OwnerOpenID &&
+		webCmdRe.MatchString(strings.TrimSpace(stripBotMention(msg.Text, bot.Name))) {
+		client := r.BotClient(bot.BotID)
+		go r.replyOwnerWebInfo(r.baseCtx, bot, client, msg)
+		return
+	}
 	if !r.cfg.Policy.Enabled {
 		client := r.BotClient(bot.BotID)
 		isP2P := msg.ChatType == "p2p"
@@ -647,8 +659,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		if msg.SenderName != "" && bot.OwnerName == "" {
 			bot.OwnerName = msg.SenderName
 		}
-		r.cfg.UpsertBot(bot)
-		_ = r.cfg.Save()
+		if saved, err := r.cfg.SaveBot(bot, nil); err == nil {
+			bot = saved
+		}
 		if trimmed := strings.TrimSpace(msg.Text); trimmed == "绑定主人" || strings.EqualFold(trimmed, "bind owner") {
 			_, _ = r.replyHelper(ctx, client, msg, fmt.Sprintf("已自动绑定你（%s）为当前钉钉机器人主人，后续私聊与写入审批通知都将直达你的窗口。", msg.SenderOpenID), false)
 			return
@@ -682,8 +695,9 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				Name:   gName,
 				Role:   defRole,
 			})
-			r.cfg.UpsertBot(bot)
-			_ = r.cfg.Save()
+			if saved, err := r.cfg.SaveBot(bot, nil); err == nil {
+				bot = saved
+			}
 		}
 	}
 
@@ -749,6 +763,12 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	if mid := strings.TrimSpace(msg.MessageID); mid != "" && (isP2P || isMentioned) {
 		r.inFlightMsgs.Store(mid, struct{}{})
 		defer r.inFlightMsgs.Delete(mid)
+	}
+
+	// Owner-only private DM /web shortcut: return Web Console URLs and current Web Key (never triggers in groups)
+	if isP2P && isOwner && webCmdRe.MatchString(strings.TrimSpace(cleanText)) {
+		r.replyOwnerWebInfo(ctx, bot, client, msg)
+		return
 	}
 
 	// Handle /new or 新话题 command: cancel in-flight work, clear context/memory, close active sessions
@@ -1794,6 +1814,164 @@ func isRuleIgnoreReason(reason string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// SetRemoteInfoProvider wires live Cloudflare Tunnel state into Router without cyclic package imports.
+func (r *Router) SetRemoteInfoProvider(fn func() (publicURL, state, mode string)) {
+	r.remoteInfoProvider = fn
+}
+
+func (r *Router) buildOwnerWebSummary() string {
+	cc := r.cfg.ConsoleSnapshot()
+	localURL := cc.LocalBaseURL()
+	pubURL, st, mode := "", "stopped", cc.TunnelMode
+	if r.remoteInfoProvider != nil {
+		pubURL, st, mode = r.remoteInfoProvider()
+	}
+	remoteLine := "未开启（可在控制台「系统配置 → 远程 Web 访问」一键开启 Cloudflare 免费域名）"
+	if cc.TunnelEnabled {
+		modeLabel := "免注册临时域名"
+		if mode == "token" {
+			modeLabel = "永久固定域名"
+		}
+		if pubURL != "" && st == "connected" {
+			remoteLine = fmt.Sprintf("%s (%s · 已连接)", pubURL, modeLabel)
+		} else {
+			remoteLine = fmt.Sprintf("连接中 (%s · 状态: %s)", modeLabel, st)
+		}
+	}
+	return fmt.Sprintf("BotHub Web 控制台访问信息：\n本地地址: %s\n远程域名: %s\nWeb Key: %s\n\n提示: 登录后保持 400 天有效并随访问自动续期；可在「系统配置」或终端执行 bot-hub web --set-key <新密码> 自定义修改。", localURL, remoteLine, cc.WebKey)
+}
+
+func sendPlainReplyOrDM(ctx context.Context, client im.Client, msg feishu.IncomingMessage, text string) error {
+	if client == nil {
+		return fmt.Errorf("bot client unavailable")
+	}
+	if msg.MessageID != "" {
+		if _, err := client.ReplyPlainText(ctx, msg.MessageID, text, false); err == nil {
+			return nil
+		}
+	}
+	if client.Platform() == im.PlatformDingTalk {
+		target := strings.TrimSpace(msg.SenderOpenID)
+		if target == "" {
+			target = strings.TrimSpace(msg.ChatID)
+		}
+		_, err := client.SendPlainText(ctx, "open_id", target, text)
+		return err
+	}
+	_, err := client.SendPlainText(ctx, "chat_id", msg.ChatID, text)
+	return err
+}
+
+func (r *Router) replyOwnerWebInfo(ctx context.Context, bot config.BotConfig, client im.Client, msg feishu.IncomingMessage) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	fullReply := r.buildOwnerWebSummary()
+	sendErr := sendPlainReplyOrDM(sendCtx, client, msg, fullReply)
+	senderName, chatName := r.resolveDisplayNames(sendCtx, bot, client, msg, config.GroupRule{}, true, true)
+
+	recStatus := "done"
+	auditReply := "已向主人私聊发送 Web 控制台访问信息"
+	auditNote := formatExecutionNote("command", "", "主人私聊查询 Web 控制台地址与密钥", "")
+	if sendErr != nil {
+		recStatus = "failed"
+		auditReply = "发送 Web 控制台访问信息失败"
+		auditNote = formatExecutionNote("command", "", "发送失败: "+sendErr.Error(), "")
+	}
+	_ = r.store.SaveMessage(store.MessageRecord{
+		BotID:            bot.BotID,
+		ChatID:           msg.ChatID,
+		ChatName:         chatName,
+		ChatType:         msg.ChatType,
+		SenderOpenID:     msg.SenderOpenID,
+		SenderName:       senderName,
+		IsOwner:          true,
+		TriggerMessageID: msg.MessageID,
+		TriggerText:      "/web",
+		Route:            "command",
+		Status:           recStatus,
+		ReplyText:        auditReply,
+		Note:             auditNote,
+	})
+}
+
+// NotifyQuickTunnelReady delivers a plain-text owner DM per bound platform (at most 1 primary/connected bot
+// per platform, never reusing OpenIDs across distinct apps), retrying only platforms still connecting at startup.
+func (r *Router) NotifyQuickTunnelReady(ctx context.Context, pubURL string) {
+	pubURL = strings.TrimSpace(pubURL)
+	if pubURL == "" {
+		return
+	}
+	text := fmt.Sprintf("BotHub 远程控制台临时域名已连接就绪:\n%s\n\n(如需查看登录密钥，可在此私聊发送 /web)", pubURL)
+	sentPlatforms := make(map[string]bool)
+
+	for attempt := 0; attempt < 8; attempt++ {
+		if ctx.Err() != nil || !r.cfg.TunnelNotifyOwnerEnabled() {
+			return
+		}
+		if r.remoteInfoProvider != nil {
+			curURL, curState, curMode := r.remoteInfoProvider()
+			if curMode != "quick" || curState != "connected" || curURL != pubURL {
+				return
+			}
+		}
+
+		bots := r.cfg.BotsSnapshot()
+		wantedPlatforms := make(map[string][]config.BotConfig)
+		for _, b := range bots {
+			if !b.IsEnabled() || strings.TrimSpace(b.OwnerOpenID) == "" {
+				continue
+			}
+			plat := im.NormalizePlatform(b.Platform)
+			if b.IsPrimary {
+				wantedPlatforms[plat] = append([]config.BotConfig{b}, wantedPlatforms[plat]...)
+			} else {
+				wantedPlatforms[plat] = append(wantedPlatforms[plat], b)
+			}
+		}
+		if len(wantedPlatforms) == 0 {
+			return
+		}
+
+		pendingCount := 0
+		for plat, candidates := range wantedPlatforms {
+			if sentPlatforms[plat] {
+				continue
+			}
+			delivered := false
+			for _, bot := range candidates {
+				client := r.BotClient(bot.BotID)
+				if client == nil || !client.IsConnected() {
+					continue
+				}
+				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				_, err := client.SendPlainText(sendCtx, "open_id", strings.TrimSpace(bot.OwnerOpenID), text)
+				cancel()
+				if err == nil {
+					sentPlatforms[plat] = true
+					delivered = true
+					break
+				}
+			}
+			if !delivered {
+				pendingCount++
+			}
+		}
+
+		if pendingCount == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
 	}
 }
 

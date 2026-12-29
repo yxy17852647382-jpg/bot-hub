@@ -70,10 +70,13 @@ var (
 )
 
 func DetectDWSBinary(cfg *config.Config) string {
-	if cfg != nil && strings.TrimSpace(cfg.Binaries.Dws) != "" {
-		p := config.ExpandPath(cfg.Binaries.Dws)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
+	if cfg != nil {
+		bins := cfg.BinariesSnapshot()
+		if strings.TrimSpace(bins.Dws) != "" {
+			p := config.ExpandPath(bins.Dws)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
 		}
 	}
 	home, _ := os.UserHomeDir()
