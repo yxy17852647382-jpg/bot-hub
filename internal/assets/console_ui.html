@@ -1378,6 +1378,7 @@
   .msg-row.active { background:var(--accent-teal-soft); box-shadow:inset 3px 0 0 var(--accent-teal); }
   #work-detail { display:flex; flex-direction:column; padding:0; position:relative; overflow:hidden; }
   #work-heading:not(:empty) { background:white; padding:16px 22px; border-bottom:1px solid var(--border); max-height:47%; overflow:auto; }
+  #work-heading .review-tags { margin:7px 0; }
   #work-heading h3 { margin:0 0 5px; font-size:17px; overflow-wrap:anywhere; }
   #work-heading summary,.turn-info summary { cursor:pointer; color:var(--ink-2); font-size:12px; }
   .work-meta { gap:8px; overflow-wrap:anywhere; }
@@ -1792,7 +1793,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">工作事项</h1>
-          <span class="info-tip tip-left" data-tip="查看同一事项从提问到回复的完整记录，包括模式切换和审批状态。">i</span>
+          <span class="info-tip tip-left" data-tip="展示机器人和个人托管实际执行的读取与写入。只识别意图、闲聊或等待写入审批时不创建事项。">i</span>
         </div>
         <button class="btn" onclick="loadWorks()">刷新</button>
       </div>
@@ -2598,7 +2599,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.25</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.26</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -3436,16 +3437,16 @@ function reviewTitle(m) {
   return `<span class="review-title" title="${group} · ${sender}"><span>${group}</span><span class="sender">· ${sender}</span></span>`;
 }
 
-function messageTags(m) {
+function messageTags(m, meta = STATUS_META) {
   const personal = m.source === "personal";
   const source = personal ? "个人托管" : "机器人";
   const known = m.platform === "feishu" || m.platform === "dingtalk";
   const platform = known ? platformLabel(m.platform) : "未知渠道";
   const icon = known ? `<img src="/avatars/platform-${m.platform}.png" alt="${platform}" width="16" height="16">` : "?";
-  return `<div class="review-tags">
+  return `<span class="review-tags">
     <span class="badge channel ${personal ? "badge-purple" : "badge-teal"}" title="${platform} · ${source}">${icon}${source}</span>
-    ${reviewTags(m.bot_id, m.route, m.status)}
-  </div>`;
+    ${reviewTags(m.bot_id, m.route || m.access, m.status, meta)}
+  </span>`;
 }
 
 const ROUTE_META = {
@@ -3482,11 +3483,6 @@ function reviewBadge(meta, title) {
 
 function reviewTags(botId, route, status, meta = STATUS_META) {
   return `${renderBotBadge("", botId)} ${reviewBadge(ROUTE_META[route], "意图类型")} ${reviewBadge(meta[status], "处理状态")}`;
-}
-
-function workTags(w) {
-  const tags = reviewTags(w.bot_id, w.access, w.status, WORK_STATUS_META);
-  return w.taken_over ? tags + ' <span class="badge badge-purple" title="机器人已暂停自动回复">Orca 接管中</span>' : tags;
 }
 
 function switchTab(tab, push = true) {
@@ -4713,9 +4709,9 @@ async function loadWorks(more = false) {
     }
     box.innerHTML = worksCache.map(w => `
       <button type="button" class="msg-row work-row ${w.work_id===selectedWorkId?'active':''}" data-id="${esc(w.work_id)}" onclick="selectWork(this.dataset.id)">
-        <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><span class="msg-time">${w.turns} 轮 · ${fmtTime(w.updated_at)}</span></span>
+        <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><span class="msg-time">${w.taken_over ? "Orca 接管中" : w.turns+" 轮"} · ${fmtTime(w.updated_at)}</span></span>
         <span class="msg-excerpt" style="display:block">${esc(w.source_chat_name)} · ${esc(stripMarkdownPreview(w.summary,100))}</span>
-        <span class="msg-tags">${workTags(w)}</span>
+        ${messageTags(w, WORK_STATUS_META)}
       </button>`).join("") + (workCursor ? '<button class="btn more-rows" onclick="loadWorks(true)">加载更多</button>' : "");
     if (!more) await loadWorkDetail();
   } catch(e) {
@@ -4746,7 +4742,8 @@ function workHeading(w) {
   if (head.dataset.key===key && head.firstElementChild) return;
   const expanded=head.querySelector("details")?.open;
   head.dataset.key=key;
-  const explanation = w.closed ? "话题已关闭，后续消息不会自动续接此事项。"
+  const personal = w.source === "personal";
+  const explanation = personal ? w.summary : w.closed ? "话题已关闭，后续消息不会自动续接此事项。"
     : w.status === "terminated" ? "本轮已停止，后续消息仍可继续跟进。" : "";
   const copy = `<button class="btn" onclick="copyWorkHandoff('${id}')">复制上下文</button>`;
   const manage = w.taken_over
@@ -4754,10 +4751,12 @@ function workHeading(w) {
     : configCache?.orca_available ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>` : "";
   head.innerHTML=`<button class="btn back-list" onclick="document.getElementById('view-works').classList.remove('reading')">‹ 返回事项</button>
     <h3>${esc(w.title || id)}</h3>
-    <div class="work-meta">${workTags(w)}
+    ${messageTags(w, WORK_STATUS_META)}
+    <div class="work-meta">
+      ${w.taken_over ? '<span class="badge badge-purple">Orca 接管中</span>' : ""}
       <span>${esc(w.source_chat_name)}</span><code>${id}</code><span>${w.turns} 轮</span>
       ${fromReview?'<button class="btn" onclick="switchTab(\'messages\')">返回审查</button>':''}
-      ${w.closed ? copy : `<details ${expanded?'open':''} ontoggle="if(this.open) loadWorkModels('${id}')">
+      ${personal ? "" : w.closed ? copy : `<details ${expanded?'open':''} ontoggle="if(this.open) loadWorkModels('${id}')">
         <summary>事项管理</summary>
         <div class="work-actions"><span>${esc(scopeLabel(w.visibility_scope))}</span>
           <select aria-label="事项引擎" id="wk-eng-${id}" onchange="onWorkSessionModelChange('${id}',true)">${renderEngineOptionsHTML(eng,true)}</select>
@@ -4785,10 +4784,11 @@ function latestTurn() {
 }
 
 function turnHTML(t) {
-  const bot=resolveBotDisplayName("",t.bot_id);
+  const personal=t.source==="personal";
+  const bot=personal?"本人账号代发":resolveBotDisplayName("",t.bot_id);
   const approval={pending:"等待审批",approved:"已批准",rejected:"未批准",expired:"已过期"}[t.approval_state];
   const result=t.status==="running"?"正在处理…":t.status==="taken_over"?"Orca 已接管，机器人暂停回复":t.status==="cancelled"?"本轮已停止":"暂无回复";
-  const label=t.status==="failed" && !t.replied_at?"发送失败，未送达":t.status==="failed"?"执行异常":"";
+  const label=personal || t.status!=="failed" ? "" : t.replied_at ? "执行异常" : "发送失败，未送达";
   const reply=t.replied_at && t.status!=="pending_approval" ? t.reply_text : "";
   return `<section class="turn" data-record="${esc(t.record_id)}">
     <div class="history-label"><b>${esc(displaySenderName(t))}</b><time>${fmtTime(t.created_at)}</time>${reviewBadge(ROUTE_META[t.route], "意图类型")}</div>
@@ -4796,7 +4796,7 @@ function turnHTML(t) {
     ${approval?`<div class="turn-event">${t.decided_at?fmtTime(t.decided_at):""}　${approval} · ${esc(t.approval_id)}</div>`:""}
     ${label?`<div class="turn-event failed">${label}</div>`:""}
     ${reply?`<div class="turn-reply"><div class="history-label">${esc(bot)} ${t.replied_at?fmtTime(t.replied_at):""} ${reviewBadge(STATUS_META[t.status], "处理状态")}</div>
-       <div class="turn-bubble">${esc(reply)}</div></div>`:approval?"":`<div class="turn-event">${result}</div>`}
+       <div class="turn-bubble">${esc(reply)}</div></div>`:(approval||personal)?"":`<div class="turn-event">${result}</div>`}
     ${t.model_label?`<details class="turn-info"><summary>执行信息</summary>${esc(t.model_label)} · ${(t.duration_ms/1000).toFixed(1)} 秒</details>`:""}
   </section>`;
 }
@@ -9127,8 +9127,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.25")
-    : `已暂停 · ${svc.version || "v0.2.25"}`;
+    ? (svc.version || "v0.2.26")
+    : `已暂停 · ${svc.version || "v0.2.26"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

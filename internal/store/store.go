@@ -372,7 +372,7 @@ func (s *Store) initSchema() error {
 			return err
 		}
 	}
-	return nil
+	return s.linkPreviousPersonalWork()
 }
 
 func nowFloat() float64 {

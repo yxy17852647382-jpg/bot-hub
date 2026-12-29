@@ -292,7 +292,7 @@ func (s *Store) QueryMonitorStats(window string, platforms map[string]string) (M
 	out.Statuses = newStatusCounts(reviewStatuses)
 
 	// 直接计数，避免从有条数上限的工作事项列表反推总数。
-	if rows, err := s.db.Query("SELECT bot_id,count(*) FROM work_sessions WHERE " + workStatus + "='running' GROUP BY bot_id"); err == nil {
+	if rows, err := s.db.Query(workList + "SELECT bot_id,count(*) FROM works WHERE state='running' GROUP BY bot_id"); err == nil {
 		for rows.Next() {
 			var id string
 			var n int

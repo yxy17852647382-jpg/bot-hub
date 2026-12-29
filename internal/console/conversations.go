@@ -59,13 +59,10 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	for i := range page.Items {
 		m := &page.Items[i]
 		if f.WorkID == "" {
-			// 钉钉托管草稿带 dt: 前缀，原始接收记录按机器人所属平台识别。
-			m.Platform = platforms[m.BotID]
-			if strings.HasPrefix(m.ChatID, "dt:") {
-				m.Platform = im.PlatformDingTalk
-			} else if m.Platform == "" && (strings.HasPrefix(m.ChatID, "oc_") || strings.HasPrefix(m.TriggerMessageID, "om_")) {
-				m.Platform = im.PlatformFeishu
-			}
+			m.Platform = conversationPlatform(platforms, m.BotID, m.ChatID, m.TriggerMessageID)
+		} else {
+			m.Note = ""
+			m.TriggerMessageID = ""
 		}
 		if m.Source == "personal" {
 			continue
@@ -74,8 +71,6 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 			m.SenderName = s.friendlyOwnerName(m.BotID)
 		}
 		if f.WorkID != "" {
-			m.Note = ""
-			m.TriggerMessageID = ""
 			continue
 		}
 		if m.ChatType == "p2p" {
@@ -86,6 +81,20 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"items": page.Items, "counts": page.Counts, "next_cursor": page.Next, "events": events})
+}
+
+// 钉钉托管草稿带 dt: 前缀，原始接收记录按机器人所属平台识别。
+func conversationPlatform(platforms map[string]string, botID, chatID, messageID string) string {
+	if strings.HasPrefix(chatID, "dt:") {
+		return im.PlatformDingTalk
+	}
+	if platform := platforms[botID]; platform != "" {
+		return platform
+	}
+	if strings.HasPrefix(chatID, "oc_") || strings.HasPrefix(messageID, "om_") {
+		return im.PlatformFeishu
+	}
+	return ""
 }
 
 func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
@@ -101,8 +110,13 @@ func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取事项失败", 500)
 		return
 	}
+	platforms := botPlatformMap(s.cfg.BotsSnapshot())
 	for i := range page.Items {
 		item := &page.Items[i]
+		item.Platform = conversationPlatform(platforms, item.BotID, item.SourceChatID, "")
+		if item.Source == "personal" {
+			continue
+		}
 		ct := "group"
 		if item.VisibilityScope == "owner_only" {
 			ct = "p2p"

@@ -155,6 +155,44 @@ func (s *Store) NextPersonal() (*PersonalDraft, error) {
 	return s.GetPersonalDraft(id)
 }
 
+// 通过权限校验并拿到执行名额后才关联事项。恢复被中断的读取时沿用原编号。
+func (s *Store) StartPersonalWork(d *PersonalDraft) error {
+	id := d.WorkID
+	if id == "" {
+		id = newShortID("P")
+	}
+	res, err := s.db.Exec(`UPDATE personal_drafts SET work_id=?,updated_at=?
+		WHERE draft_id=? AND bot_id=? AND source_ms>0 AND is_external=0 AND work_id=?
+		AND ((route_kind='read' AND status='working') OR (route_kind='write' AND status='writing' AND write_id<>''))`,
+		id, nowFloat(), d.DraftID, d.BotID, d.WorkID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return fmt.Errorf("托管请求已失效，未开始执行")
+	}
+	d.WorkID = id
+	s.Publish("work_item_updated", id)
+	return nil
+}
+
+// 旧记录只补有实际执行结果的内部读写。仅识别意图、拦截提示和未批准写入均不补。
+func (s *Store) linkPreviousPersonalWork() error {
+	_, err := s.db.Exec(`UPDATE personal_drafts AS d SET work_id='P-' || substr(draft_id,3)
+		WHERE source_ms>0 AND work_id='' AND draft_id GLOB 'D-*' AND is_external=0
+		AND draft_text<>'' AND mode!='todo' AND json_valid(plan_json)
+		AND json_extract(plan_json,'$.Decision.Personal')=1
+		AND json_extract(plan_json,'$.Decision.Route')=route_kind
+		AND json_extract(plan_json,'$.Decision.Blocked')=''
+		AND (route_kind='read' OR (route_kind='write' AND EXISTS (
+			SELECT 1 FROM approvals a WHERE a.action_id=d.write_id AND a.bot_id=d.bot_id
+			AND a.trigger_message_id=d.trigger_message_id AND a.chat_id=d.chat_id
+			AND a.action_type='personal_write' AND a.status='approved')))`)
+	return err
+}
+
 func (s *Store) AdvancePersonal(d *PersonalDraft, status string) error {
 	now := nowFloat()
 	res, err := s.db.Exec(`UPDATE personal_drafts SET status=?,route_kind=?,topic_title=?,analysis_summary=?,draft_text=?,error_text=?,

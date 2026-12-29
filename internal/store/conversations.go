@@ -103,7 +103,8 @@ func (s *Store) MergeBotReceipts(botID, anchor, text string, ids []string) error
 // 审查按来源合并，审批只更新原草稿。排查依据、未发送的草稿和个人历史都不作为回复正文。
 const botReview = `SELECT record_id,created_at,bot_id,chat_id,chat_name,chat_type,sender_name,is_owner,
 	trigger_message_id,trigger_text,route,status,
-	reply_text,reaction,note,model_label,work_id,backend,approval_id,duration_ms,replied_at,
+	reply_text,reaction,note,model_label,CASE WHEN route IN ('read','write') THEN work_id ELSE '' END AS work_id,
+	backend,approval_id,duration_ms,replied_at,
 	media_json,'bot' AS source,'' AS mode FROM conversation_turns`
 
 const allReview = botReview + `
@@ -145,7 +146,7 @@ const allReview = botReview + `
 	     WHEN status='sent' THEN '已发送回复'
 	     WHEN json_valid(plan_json) THEN coalesce(json_extract(plan_json,'$.Decision.Reason'),'')
 	     ELSE '' END,
-	'','','local',write_id,0,CASE WHEN status='sent' THEN updated_at ELSE 0 END,'[]','personal',mode
+	'',work_id,'local',write_id,0,CASE WHEN status='sent' THEN updated_at ELSE 0 END,'[]','personal',mode
 	FROM personal_drafts d WHERE source_ms>0 AND NOT EXISTS (
 		SELECT 1 FROM conversation_turns t WHERE t.trigger_message_id=d.trigger_message_id AND d.chat_id IN (t.chat_id,'dt:'||t.chat_id))`
 
@@ -193,7 +194,7 @@ const reviewNote = `CASE
 func reviewCTE(workHistory bool) string {
 	source, outcome, note := allReview, reviewOutcome, reviewNote
 	if workHistory {
-		source, note = botReview, "r.note"
+		source, note = botReview+` WHERE route IN ('read','write') UNION ALL `+personalWorkHistory, "r.note"
 		outcome = `CASE WHEN r.status='pending_approval' AND a.status='expired' THEN 'cancelled' ELSE r.status END`
 	}
 	return `WITH records AS (` + source + `), review AS (
@@ -300,6 +301,8 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 }
 
 type WorkSummary struct {
+	Platform        string  `json:"platform,omitempty"`
+	Source          string  `json:"source"`
 	WorkID          string  `json:"work_id"`
 	BotID           string  `json:"bot_id"`
 	Title           string  `json:"title"`
@@ -333,6 +336,50 @@ const workStatus = `CASE
 	WHEN status='done' THEN 'done'
 	ELSE 'failed' END`
 
+// 托管每次独立执行一轮。工作完成与回复送达分开，不将托管内容混入机器人的续聊或接管上下文。
+const personalWorkFilter = `source_ms>0 AND work_id<>'' AND route_kind IN ('read','write')`
+
+const personalWorkStatus = `CASE
+	WHEN draft_text<>'' OR status='sent' THEN 'done'
+	WHEN status IN ('working','writing','queued','routing') THEN 'running'
+	WHEN status IN ('superseded','cancelled','silent','ignored') THEN 'terminated'
+	ELSE 'failed' END`
+
+const personalWorkSummary = `CASE
+	WHEN status='sent' THEN '已完成并代发回复'
+	WHEN status='todo' THEN '已完成，已收入跟进'
+	WHEN status='sending' THEN '已完成，正在代发回复'
+	WHEN status='processing' THEN '已完成，正在收入跟进'
+	WHEN status='superseded' AND error_text='本人已回复' THEN '本人已回复，停止代发'
+	WHEN status='superseded' THEN '原请求已被新消息替代'
+	WHEN draft_text<>'' AND status IN ('silent','ignored') THEN '已完成，已选择不发送草稿'
+	WHEN draft_text<>'' AND status='failed' AND error_text LIKE '服务中断%' THEN '已完成，回复送达情况待核实'
+	WHEN draft_text<>'' AND status='failed' THEN '已完成，回复未送达'
+	WHEN draft_text<>'' THEN '已完成，等待确认回复'
+	WHEN status='failed' THEN '执行异常，请查看对话审查'
+	WHEN status IN ('cancelled','silent','ignored') THEN '执行已终止'
+	ELSE '正在执行' END`
+
+// 只展示原始请求与实际代发的正文，未发送的草稿和内部依据仍只在审批中心可见。
+const personalWorkHistory = `SELECT draft_id,source_ms/1000.0,bot_id,chat_id,chat_name,chat_type,sender_name,0,
+	trigger_message_id,trigger_text,route_kind,` + personalWorkStatus + `,
+	CASE WHEN status='sent' THEN sent_text ELSE '' END,'','','',work_id,'local',write_id,0,
+	CASE WHEN status='sent' THEN updated_at ELSE 0 END,'[]','personal',mode
+	FROM personal_drafts WHERE ` + personalWorkFilter
+
+// 列表、分页、筛选统计与监控使用同一组事项及执行状态。
+const workList = `WITH works AS (
+	SELECT work_id,bot_id,title,summary,source_chat_name,source_chat_id,visibility_scope,` + workStatus + ` AS state,
+		access,engine,raw_context_json,` + workTakenOver + ` AS managed,status='closed' AS closed,updated_at,'bot' AS source
+	FROM work_sessions WHERE access IN ('read','write')
+	UNION ALL
+	SELECT work_id,bot_id,coalesce(nullif(topic_title,''),substr(trigger_text,1,60)),` + personalWorkSummary + `,
+		CASE WHEN chat_type='p2p' THEN coalesce(nullif(sender_name,''),'私聊对象') ELSE coalesce(nullif(chat_name,''),'群聊') END,
+		chat_id,CASE WHEN chat_type='p2p' THEN 'owner_only' ELSE 'work_internal' END,
+		` + personalWorkStatus + `,route_kind,session_engine,'{}',0,0,updated_at,'personal'
+	FROM personal_drafts WHERE ` + personalWorkFilter + `
+) `
+
 func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 	if f.Limit <= 0 {
 		f.Limit = 80
@@ -364,23 +411,24 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 		where += " AND instr(lower(work_id||' '||title||' '||summary||' '||source_chat_name||' '||source_chat_id),?)>0"
 		args = append(args, strings.ToLower(f.Query))
 	}
-	if err := s.countStatuses(out.Counts, "SELECT "+workStatus+",count(*) FROM work_sessions"+where+" GROUP BY 1", args); err != nil {
+	if err := s.countStatuses(out.Counts, workList+"SELECT state,count(*) FROM works"+where+" GROUP BY 1", args); err != nil {
 		return out, err
 	}
 	if f.Status != "" {
-		where += " AND " + workStatus + "=?"
+		where += " AND state=?"
 		args = append(args, f.Status)
 	}
 	if f.Before != "" {
-		where += " AND (updated_at,work_id)<(SELECT updated_at,work_id FROM work_sessions WHERE work_id=?)"
+		where += " AND (updated_at,work_id)<(SELECT updated_at,work_id FROM works WHERE work_id=?)"
 		args = append(args, f.Before)
 	}
-	rows, err := s.db.Query(`SELECT w.work_id,w.bot_id,w.title,w.summary,w.source_chat_name,w.source_chat_id,w.visibility_scope,`+workStatus+`,w.access,
+	rows, err := s.db.Query(workList+`SELECT w.work_id,w.bot_id,w.title,w.summary,w.source_chat_name,w.source_chat_id,w.visibility_scope,w.state,w.access,
 	coalesce(json_extract(w.raw_context_json,'$.session_override.engine'),w.engine),
 	coalesce(json_extract(w.raw_context_json,'$.session_override.model'),''),
-	`+workTakenOver+`,w.status='closed',w.updated_at,
-	(SELECT count(*) FROM conversation_turns t WHERE t.bot_id=w.bot_id AND t.work_id=w.work_id)
-	FROM work_sessions w`+where+" ORDER BY updated_at DESC,work_id DESC LIMIT ?", append(args, f.Limit+1)...)
+	w.managed,w.closed,w.updated_at,w.source,
+	CASE WHEN w.source='personal' THEN 1 ELSE
+		(SELECT count(*) FROM conversation_turns t WHERE t.bot_id=w.bot_id AND t.work_id=w.work_id AND t.route IN ('read','write')) END
+	FROM works w`+where+" ORDER BY updated_at DESC,work_id DESC LIMIT ?", append(args, f.Limit+1)...)
 	if err != nil {
 		return out, err
 	}
@@ -391,7 +439,7 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 			break
 		}
 		var w WorkSummary
-		if err := rows.Scan(&w.WorkID, &w.BotID, &w.Title, &w.Summary, &w.SourceChatName, &w.SourceChatID, &w.VisibilityScope, &w.Status, &w.Access, &w.Engine, &w.Model, &w.TakenOver, &w.Closed, &w.UpdatedAt, &w.Turns); err != nil {
+		if err := rows.Scan(&w.WorkID, &w.BotID, &w.Title, &w.Summary, &w.SourceChatName, &w.SourceChatID, &w.VisibilityScope, &w.Status, &w.Access, &w.Engine, &w.Model, &w.TakenOver, &w.Closed, &w.UpdatedAt, &w.Source, &w.Turns); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, w)
@@ -406,7 +454,7 @@ type WorkEvent struct {
 
 func (s *Store) WorkEvents(botID, workID string) ([]WorkEvent, error) {
 	var found int
-	if err := s.db.QueryRow("SELECT 1 FROM work_sessions WHERE bot_id=? AND work_id=?", botID, workID).Scan(&found); err != nil {
+	if err := s.db.QueryRow(workList+"SELECT 1 FROM works WHERE bot_id=? AND work_id=?", botID, workID).Scan(&found); err != nil {
 		return nil, fmt.Errorf("事项不可用: %w", err)
 	}
 	rows, err := s.db.Query("SELECT kind,created_at FROM work_session_events WHERE work_id=? ORDER BY id", workID)

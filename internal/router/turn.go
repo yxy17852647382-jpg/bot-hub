@@ -142,7 +142,7 @@ func (r *Router) workTimeout() time.Duration {
 }
 
 // 托管复用执行器和并发限制，交付只返回给托管管理器。
-func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in executor.ClassifyInput, dec executor.RouteDecision, approvalID string, beforeWrite func() error) (string, string, error) {
+func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in executor.ClassifyInput, dec executor.RouteDecision, approvalID string, beforeWork func() error) (string, string, error) {
 	if !dec.Personal || !in.Personal || !bot.IsEnabled() {
 		return "", "", fmt.Errorf("托管配置无效")
 	}
@@ -163,13 +163,11 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in e
 		return "", "", err
 	}
 	defer release()
-	if dec.Route == "write" {
-		if beforeWrite == nil {
-			return "", "", fmt.Errorf("无法核对写入权限")
-		}
-		if err := beforeWrite(); err != nil {
-			return "", "", err
-		}
+	if beforeWork == nil {
+		return "", "", fmt.Errorf("无法核对托管执行条件")
+	}
+	if err := beforeWork(); err != nil {
+		return "", "", err
 	}
 	eng, model, effort, fast := resolveSessionModel(bot, dec.Route, nil)
 	history := in.RecentContext

@@ -464,17 +464,24 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		if e != nil {
 			return e
 		}
-		if !freshBot.EnableWrite {
-			return fmt.Errorf("写入权限已停用")
+		if dec.Route == "write" {
+			if !freshBot.EnableWrite {
+				return fmt.Errorf("写入权限已停用")
+			}
+			if err := m.fresh(ctx, d, p.Owner); err != nil {
+				return err
+			}
+		} else if !freshBot.EnableRead {
+			return fmt.Errorf("读取权限已停用")
 		}
-		return m.fresh(ctx, d, p.Owner)
+		return m.store.StartPersonalWork(d)
 	})
 	if d.WriteID != "" {
 		result := d.DraftText
 		if err != nil {
 			result = err.Error()
 		}
-		_ = m.store.UpdateApprovalResult(d.WriteID, "", result)
+		_ = m.store.UpdateApprovalResult(d.WriteID, d.WorkID, result)
 	}
 	if err != nil {
 		return err
