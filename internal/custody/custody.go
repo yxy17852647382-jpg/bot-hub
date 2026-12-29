@@ -97,7 +97,7 @@ func (m *Manager) effectiveBotGroupRole(bot config.BotConfig, rawChatID string) 
 // shouldYieldToBot reports whether a group @me message should be skipped by personal custody
 // because an enabled bot on the same platform is already handling (or explicitly @mentioned by) it.
 // If the bot is disabled or set to "ignore" in this group, personal custody does NOT yield.
-func (m *Manager) shouldYieldToBot(platform, rawChatID, messageID, text string, mentions []feishu.Mention) bool {
+func (m *Manager) shouldYieldToBot(platform, rawChatID, messageID string, mentions []feishu.Mention) bool {
 	if messageID != "" {
 		if m.router != nil && m.router.IsMessageInFlight(messageID) {
 			return true
@@ -107,7 +107,6 @@ func (m *Manager) shouldYieldToBot(platform, rawChatID, messageID, text string, 
 		}
 	}
 	want := im.NormalizePlatform(platform)
-	lowText := strings.ToLower(text)
 	for _, b := range m.cfg.BotsSnapshot() {
 		if !b.IsEnabled() || im.NormalizePlatform(b.Platform) != want || strings.TrimSpace(b.AppID) == "" {
 			continue
@@ -115,16 +114,7 @@ func (m *Manager) shouldYieldToBot(platform, rawChatID, messageID, text string, 
 		if m.effectiveBotGroupRole(b, rawChatID) == "ignore" {
 			continue
 		}
-		bName := strings.TrimSpace(b.Name)
-		for _, mt := range mentions {
-			if b.BotOpenID != "" && mt.OpenID != "" && mt.OpenID == b.BotOpenID {
-				return true
-			}
-			if bName != "" && strings.EqualFold(strings.TrimSpace(mt.Name), bName) {
-				return true
-			}
-		}
-		if bName != "" && strings.Contains(lowText, "@"+strings.ToLower(bName)) {
+		if im.MentionsID(mentions, b.BotOpenID, b.AppID, b.RobotCode) {
 			return true
 		}
 	}
@@ -527,30 +517,6 @@ func truncateRunesCustody(s string, max int) string {
 	return string(r[:max]) + "…"
 }
 
-func isDingTalkGroupAtAllOnly(text, ownerName string) bool {
-	hasAtAll := strings.Contains(text, "@所有人")
-	if !hasAtAll {
-		low := strings.ToLower(text)
-		if idx := strings.Index(low, "@all"); idx >= 0 {
-			after := idx + len("@all")
-			if after >= len(low) {
-				hasAtAll = true
-			} else {
-				ch := low[after]
-				hasAtAll = !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.')
-			}
-		}
-	}
-	if !hasAtAll {
-		return false
-	}
-	cleanOwner := strings.TrimSpace(ownerName)
-	if cleanOwner != "" && cleanOwner != "我" && strings.Contains(strings.ToLower(text), "@"+strings.ToLower(cleanOwner)) {
-		return false
-	}
-	return true
-}
-
 func formatChatContextPreview(lines []string, maxRunes int) string {
 	if len(lines) == 0 {
 		return ""
@@ -682,7 +648,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		msg := im.IncomingMessage{Platform: im.PlatformFeishu, RootID: item.RootID, ParentID: item.ParentID, ThreadID: item.ThreadID, ChatID: cid, ChatType: item.ChatType, ChatName: item.ChatName,
 			MessageID: item.MessageID, MessageType: item.MessageType, SenderType: item.SenderType, SenderName: item.SenderName,
 			SenderOpenID: item.SenderOpenID, Text: item.Text, CreateTimeMs: item.CreateTimeMs, Mentions: item.Mentions}
-		policy, handle, err := m.receivePersonal(pc, rules, msg, feishuGroupSilence(item, ownerOpenID, pc.IgnoreAtAll))
+		policy, handle, err := m.receivePersonal(pc, rules, msg, groupSilence(msg, false, false, pc.IgnoreAtAll, ownerOpenID))
 		if err != nil {
 			return nil, err
 		}
@@ -933,37 +899,97 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	}()
 
 	pc := m.store.GetPersonalConfigFor("dingtalk")
-	// Fix poll cutoff BEFORE querying & running LLM so messages arriving during LLM runs are never skipped
-	pollCutoff := float64(time.Now().Unix())
-	since := time.Now().Add(-5 * time.Minute)
-	if pc.LastDMCursorTs > 0 {
-		since = time.Unix(int64(pc.LastDMCursorTs)-5, 0)
-	} else if pc.LastPollAt > 0 {
-		since = time.Unix(int64(pc.LastPollAt)-5, 0)
+	// 私聊和群聊共用一次增量查询，但各自保留去重窗口和进度。
+	cutoff := time.Now().Truncate(time.Second)
+	pollCutoff := float64(cutoff.Unix())
+	start := func(enabled bool, cursor float64) time.Time {
+		if !enabled {
+			return cutoff
+		}
+		if cursor <= 0 {
+			cursor = pollCutoff
+		}
+		return time.Unix(max(int64(pc.EnabledAt), int64(cursor)-300), 0)
 	}
-	// Query at least 3 minutes of recent history so bidirectional context and closely preceding
-	// image messages (e.g. screenshot sent 30s before follow-up text) remain available across polls,
-	// while triggerCursorMs ensures older unseen messages before the cursor are never re-triggered.
-	triggerCursorMs := since.UnixMilli()
-	querySince := since
-	if histFloor := time.Now().Add(-3 * time.Minute); histFloor.Before(querySince) {
-		querySince = histFloor
+	dmStart, groupStart := start(pc.DMEnabled, pc.LastDMCursorTs), start(pc.GroupAtEnabled, pc.LastGroupCursorTs)
+	since := time.Unix(min(dmStart.Unix(), groupStart.Unix()), 0)
+	if !since.Before(cutoff) {
+		return map[string]any{"ok": true, "checked": 0}, nil
 	}
-	items, err := dingtalk.DWSPollMessages(ctx, bin, querySince, pc.DMEnabled, pc.GroupAtEnabled)
-	if err != nil {
+	fail := func(err error) (map[string]any, error) {
 		_ = m.store.UpdatePersonalRuntimeState("dingtalk", pollCutoff, nil, nil, err.Error())
 		return map[string]any{"ok": false, "error": err.Error()}, err
+	}
+	items, err := dingtalk.DWSListMessages(ctx, bin, since, cutoff)
+	if err != nil {
+		return fail(err)
+	}
+	var nextDM, nextGroup *float64
+	dmEnd, groupEnd := pollCutoff, pollCutoff
+	if pc.DMEnabled {
+		nextDM = &dmEnd
+	}
+	if pc.GroupAtEnabled {
+		nextGroup = &groupEnd
+	}
+	var openID string
+	if len(items) > 0 {
+		openID, err = dingtalk.DWSOwnerID(ctx, bin, st)
+		if err != nil {
+			return fail(err)
+		}
+	}
+	// 历史保留双向对话，只有本轮未处理的来信需要核对提及和免打扰。
+	chatHistory := make(map[string][]dingtalk.DWSMessage)
+	var incoming []dingtalk.DWSMessage
+	needGroup := false
+	for _, it := range items {
+		if it.ChatType == "p2p" {
+			if nextDM == nil || it.CreateMs < dmStart.UnixMilli() {
+				continue
+			}
+		} else if nextGroup == nil || it.CreateMs < groupStart.UnixMilli() {
+			continue
+		}
+		if it.SenderID == openID {
+			it.SenderID = st.UserID
+		}
+		if it.Text != "" {
+			chatHistory[it.ChatID] = append(chatHistory[it.ChatID], it)
+		}
+		if it.SenderID == st.UserID {
+			m.ownerMessage("dt:"+it.ChatID, it.ChatType, it.RootID, it.ParentID, it.CreateMs)
+			continue
+		}
+		if m.store.IsPersonalMessageSeen("dt:" + it.MessageID) {
+			continue
+		}
+		if it.ChatType == "group" {
+			needGroup = true
+		}
+		incoming = append(incoming, it)
+	}
+	var direct map[string]bool
+	var groupErr error
+	if needGroup {
+		direct, groupErr = dingtalk.DWSAtMe(ctx, bin, groupStart)
+		if groupErr != nil {
+			nextGroup = nil
+		}
+	}
+	muted := map[string]bool{}
+	if pc.ExcludeMuted && len(incoming) > 0 {
+		chats, e := dingtalk.DWSListConversations(ctx, bin)
+		if e != nil {
+			return fail(e)
+		}
+		for _, c := range chats {
+			muted[c.ChatID] = c.Muted
+		}
 	}
 	rules, err := m.store.ListPersonalRulesFor("dingtalk")
 	if err != nil {
 		return nil, err
-	}
-	// Keep bidirectional messages per chat for context & owner-reply detection
-	chatHistory := make(map[string][]dingtalk.DWSMessage)
-	for _, it := range items {
-		if it.ChatID != "" && strings.TrimSpace(it.Text) != "" {
-			chatHistory[it.ChatID] = append(chatHistory[it.ChatID], it)
-		}
 	}
 	for cid := range chatHistory {
 		sort.SliceStable(chatHistory[cid], func(i, j int) bool {
@@ -984,27 +1010,26 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	}
 	batchOrder := make([]string, 0)
 	batches := make(map[string]*dtBatch)
-	for _, it := range items {
-		if it.MessageID == "" || it.ChatID == "" {
+	for _, it := range incoming {
+		if it.ChatType == "group" && groupErr != nil {
 			continue
 		}
-		if st.UserID != "" && it.SenderID == st.UserID {
-			m.ownerMessage("dt:"+it.ChatID, it.ChatType, it.RootID, it.ParentID, it.CreateMs)
-			continue
-		}
-		if it.ChatType == "group" && !it.AtMe {
-			continue
-		}
-		if it.CreateMs > 0 && it.CreateMs < triggerCursorMs {
-			continue
+		if pc.ExcludeMuted {
+			skip, known := muted[it.ChatID]
+			if !known {
+				continue
+			}
+			if skip {
+				if err := m.store.FinishPersonalReceipt(pc.DefaultBotID, "dt:"+it.ChatID, it.ChatType, []string{"dt:" + it.MessageID}, "silent", im.RuleSilence("免打扰", "已过滤此会话")); err != nil {
+					return nil, err
+				}
+				continue
+			}
 		}
 		msg := im.IncomingMessage{Platform: im.PlatformDingTalk, ChatID: it.ChatID, ChatType: it.ChatType, ChatName: it.ChatName,
 			MessageID: it.MessageID, MessageType: it.MessageType, SenderType: it.SenderType, SenderName: it.SenderName,
-			SenderOpenID: it.SenderID, Text: it.Text, CreateTimeMs: it.CreateMs}
-		var silence string
-		if pc.IgnoreAtAll && it.ChatType != "p2p" && isDingTalkGroupAtAllOnly(it.Text, ownerName) {
-			silence = im.RuleSilence("忽略 @所有人", "未单独点名本人")
-		}
+			SenderOpenID: it.SenderID, Text: it.Text, CreateTimeMs: it.CreateMs, RootID: it.RootID, ParentID: it.ParentID, Mentions: it.Mentions}
+		silence := groupSilence(msg, direct[it.MessageID], it.AtAll, pc.IgnoreAtAll, st.UserID, openID)
 		policy, handle, err := m.receivePersonal(pc, rules, msg, silence)
 		if err != nil {
 			return nil, err
@@ -1022,7 +1047,6 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		b.items = append(b.items, it)
 	}
 
-	var deferCursor float64
 	now := time.Now()
 	created := 0
 
@@ -1043,8 +1067,10 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			age := now.Sub(time.UnixMilli(latest.CreateMs))
 			if age >= 0 && age < personalBatchDebounce {
 				ts := float64(earliest.CreateMs)/1000.0 - 3.0
-				if deferCursor == 0 || ts < deferCursor {
-					deferCursor = ts
+				if b.chatType == "p2p" {
+					dmEnd = min(dmEnd, ts)
+				} else {
+					groupEnd = min(groupEnd, ts)
 				}
 				continue
 			}
@@ -1157,7 +1183,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, TopicKey: topicKey, SourceMS: latest.CreateMs}
 		if added, err := m.enqueue(d, ids, personalPlan{
-			Owner: st.UserID, AllowCasual: allowCasual, Attachments: attachments,
+			Owner: st.UserID, RecipientName: ownerName, AllowCasual: allowCasual, Attachments: attachments,
 			SenderIsBot: im.IsBotSender(latest.SenderType, latest.SenderID),
 		}); err != nil {
 			return nil, err
@@ -1165,12 +1191,14 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			created++
 		}
 	}
-	v := pollCutoff
-	if deferCursor > 0 && deferCursor < v {
-		v = deferCursor
+	errStr := ""
+	if groupErr != nil {
+		errStr = groupErr.Error()
 	}
-	_ = m.store.UpdatePersonalRuntimeState("dingtalk", pollCutoff, &v, &v, "")
-	return map[string]any{"ok": true, "platform": "dingtalk", "checked": len(items), "created": created}, nil
+	if err := m.store.UpdatePersonalRuntimeState("dingtalk", pollCutoff, nextDM, nextGroup, errStr); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": groupErr == nil, "error": errStr, "platform": "dingtalk", "checked": len(items), "created": created}, groupErr
 }
 
 // SendPersonalMessage sends a message as the logged-in personal account (Feishu OAuth or DingTalk dws).

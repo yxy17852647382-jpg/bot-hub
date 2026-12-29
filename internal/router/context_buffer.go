@@ -41,8 +41,8 @@ func newGroupContextBuffer(bucketCap int) *groupContextBuffer {
 	}
 }
 
-func contextBucketKey(botID, chatID, threadID, rootID string) string {
-	if strings.TrimSpace(threadID) != "" && strings.TrimSpace(rootID) != "" {
+func contextBucketKey(botID, chatID, rootID string) string {
+	if rootID != "" {
 		return fmt.Sprintf("thread:%s:%s:%s", botID, chatID, rootID)
 	}
 	return fmt.Sprintf("chat:%s:%s", botID, chatID)
@@ -159,21 +159,11 @@ func (b *groupContextBuffer) RemoveByMessageID(botID, chatID, messageID string) 
 	}
 }
 
-func (b *groupContextBuffer) Reset(botID, chatID string) {
-	if b == nil || chatID == "" {
-		return
-	}
-	chatPrefix := fmt.Sprintf("chat:%s:%s", botID, chatID)
-	threadPrefix := fmt.Sprintf("thread:%s:%s:", botID, chatID)
-
+func (b *groupContextBuffer) Reset(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for k := range b.buckets {
-		if k == chatPrefix || strings.HasPrefix(k, threadPrefix) {
-			delete(b.buckets, k)
-			delete(b.touched, k)
-		}
-	}
+	delete(b.buckets, key)
+	delete(b.touched, key)
 }
 
 // formatHistoryContext 将历史消息列表按时间正序格式化为紧凑上下文块，

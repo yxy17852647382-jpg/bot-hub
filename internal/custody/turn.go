@@ -52,6 +52,28 @@ func (m *Manager) policyFor(pc store.PersonalCustodyConfig, rules []store.Person
 	return personalPolicy{bot: bot, mode: mode, allowCasual: casual}
 }
 
+// 只信任平台返回的账号提及和本人提及索引，消息正文不授予执行权限。
+func groupSilence(msg im.IncomingMessage, direct, atAll, ignoreAll bool, ownerIDs ...string) string {
+	if msg.ChatType == "p2p" || im.MentionsID(msg.Mentions, ownerIDs...) {
+		return ""
+	}
+	for _, mt := range msg.Mentions {
+		if mt.OpenID == "all" || mt.Key == "@_all" {
+			atAll = true
+		}
+	}
+	if atAll && ignoreAll {
+		return im.RuleSilence("忽略 @所有人", "未单独点名本人")
+	}
+	if direct && !atAll {
+		return ""
+	}
+	if len(msg.Mentions) > 0 && !atAll {
+		return im.RuleSilence("群聊未点名本人", "消息提及了其他成员，仅记录到对话审查")
+	}
+	return im.RuleSilence("群聊未点名本人", "普通群消息仅记录到对话审查")
+}
+
 func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.PersonalCustodyRule, msg im.IncomingMessage, silence string) (personalPolicy, bool, error) {
 	chat, mid := msg.ChatID, msg.MessageID
 	if msg.Platform == im.PlatformDingTalk {
@@ -76,7 +98,7 @@ func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.
 		note = silence
 	case strings.TrimSpace(msg.Text) == "":
 		note = im.RuleSilence("消息内容检查", "消息没有可处理的正文或附件")
-	case msg.ChatType != "p2p" && m.shouldYieldToBot(msg.Platform, msg.ChatID, msg.MessageID, msg.Text, msg.Mentions):
+	case msg.ChatType != "p2p" && m.shouldYieldToBot(msg.Platform, msg.ChatID, msg.MessageID, msg.Mentions):
 		note = im.RuleSilence("机器人优先", "消息已交由群内机器人处理，个人托管不重复回复")
 	case p.mode == "" || p.mode == "ignore":
 		note = im.RuleSilence("不处理", "当前会话不参与个人托管")
@@ -291,7 +313,7 @@ func (m *Manager) currentBot(d *store.PersonalDraft, p personalPlan) (config.Bot
 	if policy.bot.BotID != d.BotID || (policy.mode != d.Mode && !(policy.mode == "auto_reply" && d.Mode == "approval")) || policy.mode == "ignore" || (p.Workspace != "" && p.Workspace != bot.WorkspaceRoot) {
 		return bot, fmt.Errorf("托管规则或工作区已变化")
 	}
-	if d.ChatType != "p2p" && m.shouldYieldToBot(platform, strings.TrimPrefix(d.ChatID, "dt:"), d.TriggerMessageID, d.TriggerText, nil) {
+	if d.ChatType != "p2p" && m.shouldYieldToBot(platform, strings.TrimPrefix(d.ChatID, "dt:"), d.TriggerMessageID, nil) {
 		return bot, fmt.Errorf("机器人已受理")
 	}
 	return bot, nil
@@ -319,16 +341,25 @@ func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner strin
 		nextMS, byOwner = ms, sender == owner
 	}
 	if strings.HasPrefix(d.ChatID, "dt:") {
-		if st := m.DingTalkAccountStatus(ctx); !st.LoggedIn || st.UserID != owner {
+		st := m.DingTalkAccountStatus(ctx)
+		if !st.LoggedIn || st.UserID != owner {
 			return fmt.Errorf("钉钉账号已变化")
 		}
 		if d.Status == "pending" || d.Status == "writing" {
-			history, err := dingtalk.DWSRecent(ctx, dingtalk.DetectDWSBinary(m.cfg), strings.TrimPrefix(d.ChatID, "dt:"), d.SenderOpenID, d.ChatType == "p2p")
+			bin := dingtalk.DetectDWSBinary(m.cfg)
+			openID, err := dingtalk.DWSOwnerID(ctx, bin, st)
+			if err != nil {
+				return err
+			}
+			history, err := dingtalk.DWSRecent(ctx, bin, strings.TrimPrefix(d.ChatID, "dt:"), d.SenderOpenID, d.ChatType == "p2p")
 			if err != nil {
 				return fmt.Errorf("未能核对钉钉原会话")
 			}
 			found := false
 			for _, h := range history {
+				if h.SenderID == openID {
+					h.SenderID = owner
+				}
 				if h.MessageID == d.TriggerMessageID {
 					found = true
 				}

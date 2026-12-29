@@ -67,7 +67,7 @@ func (s *Store) DueReviewCards() ([]ReviewLink, error) {
 func (s *Store) ReviewCardForRecord(botID, recordID string) (ReviewLink, error) {
 	var link ReviewLink
 	err := s.db.QueryRow(`SELECT c.bot_id,c.chat_id,c.message_id,c.source FROM feishu_review c JOIN (`+allReview+`) r
-		ON r.bot_id=c.bot_id AND r.chat_id=c.chat_id AND r.trigger_message_id=c.message_id
+		ON r.bot_id=c.bot_id AND c.chat_id IN (r.chat_id,'dt:'||r.chat_id) AND r.trigger_message_id=c.message_id
 		WHERE c.bot_id=? AND r.record_id=? AND c.is_card=1`, botID, recordID).Scan(&link.BotID, &link.ChatID, &link.MessageID, &link.Source)
 	return link, err
 }
@@ -94,11 +94,11 @@ func (s *Store) SaveReviewCard(link ReviewLink, text string, updatedMS int64, au
 		}
 		changed = n > 0
 	}
-	if auto || finished {
+	if auto {
 		_, err = tx.Exec(`UPDATE feishu_review SET attempts=attempts+1,
 			next_at=CASE WHEN ? OR attempts>=7 THEN 0 ELSE unixepoch()+
-				CASE attempts WHEN 0 THEN 20 WHEN 1 THEN 40 WHEN 2 THEN 90 WHEN 3 THEN 180 WHEN 4 THEN 300 WHEN 5 THEN 600 ELSE 900 END END
-			WHERE bot_id=? AND chat_id=? AND message_id=? AND is_card=1`, finished, link.BotID, link.ChatID, link.MessageID)
+				CASE WHEN ? OR attempts=0 THEN 20 WHEN attempts=1 THEN 40 WHEN attempts=2 THEN 90 WHEN attempts=3 THEN 180 WHEN attempts=4 THEN 300 WHEN attempts=5 THEN 600 ELSE 900 END END
+			WHERE bot_id=? AND chat_id=? AND message_id=? AND is_card=1`, finished, changed, link.BotID, link.ChatID, link.MessageID)
 		if err != nil {
 			return fmt.Errorf("更新卡片刷新计划: %w", err)
 		}
@@ -109,7 +109,7 @@ func (s *Store) SaveReviewCard(link ReviewLink, text string, updatedMS int64, au
 	return err
 }
 
-// 仅查询对话审查时覆盖卡片的展示正文，同一机器人、同一会话下按飞书根消息聚合。
+// 仅查询对话审查时覆盖卡片的展示正文，同一机器人、同一会话下按根消息聚合。
 const reviewDisplay = `, displayed AS (
 	SELECT r.*,coalesce(nullif(c.card_text,''),r.trigger_text) display_text,coalesce(c.is_card,0) is_card,
 		CASE WHEN c.card_text<>'' AND c.card_text<>r.trigger_text AND c.card_text<>'消息已撤回'
@@ -119,7 +119,7 @@ const reviewDisplay = `, displayed AS (
 		coalesce(c.updated_ms,0)/1000.0 card_updated_at,coalesce(nullif(c.root_id,''),nullif(c.parent_id,''),r.trigger_message_id) topic_root,
 		coalesce(c.thread_id,'') thread_id,
 		(coalesce(c.root_id,'')<>'' OR coalesce(c.parent_id,'')<>'' OR coalesce(c.thread_id,'')<>'' OR EXISTS (
-			SELECT 1 FROM feishu_review f WHERE f.bot_id=r.bot_id AND f.chat_id=r.chat_id
+			SELECT 1 FROM feishu_review f WHERE f.bot_id=r.bot_id AND f.chat_id IN (r.chat_id,'dt:'||r.chat_id)
 			AND f.root_id=r.trigger_message_id AND f.root_id<>'')) has_topic
-	FROM review r LEFT JOIN feishu_review c ON c.bot_id=r.bot_id AND c.chat_id=r.chat_id AND c.message_id=r.trigger_message_id
+	FROM review r LEFT JOIN feishu_review c ON c.bot_id=r.bot_id AND c.chat_id IN (r.chat_id,'dt:'||r.chat_id) AND c.message_id=r.trigger_message_id
 ) `

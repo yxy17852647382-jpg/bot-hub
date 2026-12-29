@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-bridge/bot-hub/internal/dingtalk"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
@@ -27,7 +29,7 @@ func (m *Manager) watchReviewCards(ctx context.Context) {
 		if len(links) > 0 {
 			batch, cancel := context.WithTimeout(ctx, 30*time.Second)
 			if err := m.RefreshReviewCards(batch, links, true); err != nil && ctx.Err() == nil {
-				log.Print("部分飞书审查卡片未更新，保留上次内容")
+				log.Print("部分审查卡片未更新，保留上次内容")
 			}
 			cancel()
 		}
@@ -40,13 +42,15 @@ func (m *Manager) watchReviewCards(ctx context.Context) {
 }
 
 func (m *Manager) RefreshReviewCards(ctx context.Context, links []store.ReviewLink, auto bool) error {
-	var ids []string
+	var ids, dtIDs []string
 	for _, l := range links {
-		if l.Source == "personal" {
+		if strings.HasPrefix(l.ChatID, "dt:") {
+			dtIDs = append(dtIDs, l.MessageID)
+		} else if l.Source == "personal" {
 			ids = append(ids, l.MessageID)
 		}
 	}
-	cards := make(map[string]feishu.ReviewCard)
+	cards := make(map[string]im.ReviewCard)
 	if len(ids) > 0 {
 		if b, ok := m.oauthBot(); ok && m.oauth.Status().LoggedIn && (!auto || m.store.GetPersonalConfig().Enabled) {
 			if tok, brand, err := m.oauth.ValidAccessToken(ctx, b.AppID, b.AppSecret); err == nil {
@@ -55,6 +59,12 @@ func (m *Manager) RefreshReviewCards(ctx context.Context, links []store.ReviewLi
 					cards[item.MessageID] = item
 				}
 			}
+		}
+	}
+	if len(dtIDs) > 0 && (!auto || m.store.GetPersonalConfigFor("dingtalk").Enabled) {
+		items, _ := dingtalk.DWSReviewCards(ctx, dingtalk.DetectDWSBinary(m.cfg), dtIDs)
+		for _, item := range items {
+			cards[item.MessageID] = item
 		}
 	}
 	var failures []error
@@ -67,7 +77,7 @@ func (m *Manager) RefreshReviewCards(ctx context.Context, links []store.ReviewLi
 			if c, ok := m.router.BotClient(l.BotID).(*feishu.BotClient); ok && c != nil {
 				card, _ = c.ReviewCard(ctx, l.MessageID)
 			} else {
-				card = feishu.ReviewCard{}
+				card = im.ReviewCard{}
 			}
 		}
 		if err := m.saveReviewCard(l, card, auto); err != nil {
@@ -77,9 +87,9 @@ func (m *Manager) RefreshReviewCards(ctx context.Context, links []store.ReviewLi
 	return errors.Join(failures...)
 }
 
-func (m *Manager) saveReviewCard(link store.ReviewLink, card feishu.ReviewCard, auto bool) error {
+func (m *Manager) saveReviewCard(link store.ReviewLink, card im.ReviewCard, auto bool) error {
 	if card.MessageID != link.MessageID || card.ChatID != link.ChatID {
-		card = feishu.ReviewCard{}
+		card = im.ReviewCard{}
 	}
 	text := strings.TrimSpace(card.Text)
 	if strings.Contains(text, "请升级至最新版本客户端") || strings.HasPrefix(text, "Please upgrade to the latest version") {
@@ -98,14 +108,7 @@ func (m *Manager) saveReviewCard(link store.ReviewLink, card feishu.ReviewCard, 
 		return fmt.Errorf("没有可用的卡片正文")
 	}
 	link.RootID, link.ParentID, link.ThreadID = card.RootID, card.ParentID, card.ThreadID
-	// 进行中的卡片有限重查。已完成的历史卡片一次补录即可，仍可在详情手动刷新。
-	finished := true
-	lower := strings.ToLower(text)
-	for _, hint := range []string{"思考中", "执行中", "处理中", "排查中", "分析中", "生成中", "加载中", "正在", "请稍候", "请稍等", "进行中", "运行中", "排查进度", "loading", "processing"} {
-		if strings.Contains(lower, hint) {
-			finished = false
-			break
-		}
-	}
+	// 仅依据撤回标记和平台更新时间提前结束轮询。无可靠状态时按变化和次数退避。
+	finished := card.Deleted || (card.UpdatedMS > 0 && time.Since(time.UnixMilli(card.UpdatedMS)) > time.Hour)
 	return m.store.SaveReviewCard(link, m.router.RedactReviewText(text), card.UpdatedMS, auto, finished)
 }

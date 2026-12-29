@@ -62,7 +62,8 @@ type DWSMessage struct {
 	SenderName       string
 	MessageType      string
 	HasMedia         bool
-	AtMe             bool
+	AtAll            bool
+	Mentions         []im.Mention
 	Text             string
 	CreateMs         int64
 }
@@ -287,11 +288,10 @@ func DWSLogout(ctx context.Context, bin string) error {
 }
 
 func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error) {
-	raw, err := runDWS(ctx, bin, "chat", "+chat-list", "--types", "group,p2p", "--page-size", "100", "--page-all", "--page-limit", "10", "--format", "json")
+	items, err := dwsPage(ctx, bin, "chat", "+chat-list", "--types", "group,p2p", "--page-size", "100", "--page-all", "--page-limit", "10")
 	if err != nil {
 		return nil, err
 	}
-	items := extractArrayPayload(raw)
 	out := make([]DWSChatItem, 0, len(items))
 	seen := map[string]bool{}
 	for _, it := range items {
@@ -310,7 +310,7 @@ func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error
 			ChatID:   cid,
 			ChatType: ct,
 			Name:     name,
-			Muted:    boolField(it, "muted") || boolField(it, "isMuted") || boolField(it, "doNotDisturb"),
+			Muted:    it["notificationOff"] == float64(1) || boolField(it, "notificationOff") || boolField(it, "muted") || boolField(it, "isMuted") || boolField(it, "doNotDisturb"),
 		})
 	}
 	return out, nil
@@ -349,82 +349,148 @@ func dwsMessageRef(it map[string]any) DWSMessage {
 		MessageID: firstNonEmpty(strField(it, "openMessageId"), strField(it, "messageId"), strField(it, "msgId"), strField(it, "id")),
 		RootID:    firstNonEmpty(strField(it, "openConvThreadId"), strField(it, "rootMessageId"), strField(it, "threadId")),
 		ParentID:  firstNonEmpty(strField(it, "parentMessageId"), strField(firstMap(it, "quotedMessage"), "messageId")),
-		SenderID:  firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenId")),
+		SenderID:  firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenDingTalkId"), strField(it, "senderOpenId")),
 		CreateMs:  parseDWSCreateMs(it),
 	}
 }
 
-func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM, includeAtMe bool) ([]DWSMessage, error) {
-	var out []DWSMessage
-	seen := map[string]int{}
-	startISO := since.Format(time.RFC3339)
+// 登录信息使用员工 ID，消息可能使用同一账号的开放 ID。仅在当前组织内映射。
+func DWSOwnerID(ctx context.Context, bin string, st DWSAccountStatus) (string, error) {
+	raw, err := runDWS(ctx, bin, "contact", "user", "get-self", "--format", "json")
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		Result []struct {
+			OrgEmployeeModel struct{ CorpID, UserID, OpenDingTalkID string }
+		}
+	}
+	if err = json.Unmarshal(extractJSONPayload(raw), &resp); err != nil {
+		return "", err
+	}
+	for _, user := range resp.Result {
+		u := user.OrgEmployeeModel
+		if u.UserID != "" && u.UserID == st.UserID && u.CorpID == st.CorpID && u.OpenDingTalkID != "" {
+			return u.OpenDingTalkID, nil
+		}
+	}
+	return "", fmt.Errorf("未能核对钉钉当前组织的本人身份")
+}
 
-	parseItems := func(raw []byte, defaultType string) {
-		for _, it := range extractArrayPayload(raw) {
-			msg := dwsMessageRef(it)
-			mid := msg.MessageID
-			if mid == "" {
-				continue
-			}
-			// list-all 也可能包含群消息。只有 +at-me 命中的才是对本人的请求。
-			msg.AtMe = defaultType == "group"
-			if i, ok := seen[mid]; ok {
-				if msg.AtMe {
-					out[i].AtMe = true
-				}
-				continue
-			}
-			msgType, hasMedia := detectDWSMedia(it)
-			txt := firstNonEmpty(strField(it, "text"), strField(it, "content"), strField(it, "summary"), strField(firstMap(it, "content"), "text"))
-			if strings.TrimSpace(txt) == "" && hasMedia {
-				if msgType == "file" {
-					txt = "[文件]"
-				} else {
-					txt = "[图片]"
-				}
-			}
-			seen[mid] = len(out)
-			cid := firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
-			ct := defaultType
-			rawType := strings.ToLower(strField(it, "chatType"))
-			if typ := it["conversationType"]; typ != nil {
-				rawType = strings.ToLower(fmt.Sprint(typ))
-			}
-			if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" || rawType == "direct" {
-				ct = "p2p"
-			} else if rawType == "2" || rawType == "group" {
-				ct = "group"
-			}
-			msg.SenderType = strField(it, "senderType")
-			msg.SenderName = firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), msg.SenderID)
-			msg.ChatName = firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), cid)
-			msg.ChatID, msg.ChatType = cid, ct
-			msg.MessageType, msg.HasMedia, msg.Text = msgType, hasMedia, strings.TrimSpace(txt)
-			out = append(out, msg)
-		}
+// 翻页不完整时不能把缺失的提及当作普通群消息，也不能推进游标。
+func dwsPage(ctx context.Context, bin string, args ...string) ([]map[string]any, error) {
+	raw, err := runDWS(ctx, bin, append(args, "--format", "json")...)
+	if err != nil {
+		return nil, err
 	}
+	var obj map[string]any
+	if err = json.Unmarshal(extractJSONPayload(raw), &obj); err != nil {
+		return nil, err
+	}
+	page := firstMap(obj, "paging")
+	if page == nil {
+		page = obj
+	}
+	if obj["success"] == false || page["complete"] != true || page["messagesComplete"] == false || boolField(page, "truncated") || boolField(page, "partial") || boolField(page, "hasMore") {
+		return nil, fmt.Errorf("钉钉 %s 返回数据不完整", args[1])
+	}
+	return extractArrayPayload(raw), nil
+}
 
-	var firstErr error
-	if includeDM {
-		if raw, err := runDWS(ctx, bin, "chat", "message", "list-all", "--start", startISO, "--page-all", "--no-reactions", "--format", "json"); err != nil {
-			firstErr = err
-		} else {
-			parseItems(raw, "p2p")
-		}
+func DWSListMessages(ctx context.Context, bin string, start, end time.Time) ([]DWSMessage, error) {
+	items, err := dwsPage(ctx, bin, "chat", "message", "list-all", "--start", start.Format(time.DateTime), "--end", end.Format(time.DateTime), "--page-all", "--no-reactions")
+	if err != nil {
+		return nil, err
 	}
-	if includeAtMe {
-		if raw, err := runDWS(ctx, bin, "chat", "+at-me", "--page-all", "--no-reactions", "--format", "json"); err != nil {
-			if firstErr == nil {
-				firstErr = err
+	out := make([]DWSMessage, 0, len(items))
+	seen := map[string]bool{}
+	for _, it := range items {
+		msg := dwsMessageRef(it)
+		msg.ChatID = firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
+		if msg.MessageID == "" || msg.ChatID == "" || msg.CreateMs <= 0 {
+			return nil, fmt.Errorf("钉钉消息缺少标识或时间")
+		}
+		if seen[msg.MessageID] {
+			continue
+		}
+		seen[msg.MessageID] = true
+		if dm, ok := it["singleChat"].(bool); ok {
+			msg.ChatType = "group"
+			if dm {
+				msg.ChatType = "p2p"
 			}
 		} else {
-			parseItems(raw, "group")
+			switch strings.ToLower(fmt.Sprint(it["conversationType"])) {
+			case "1", "single", "direct", "p2p":
+				msg.ChatType = "p2p"
+			case "2", "group":
+				msg.ChatType = "group"
+			default:
+				return nil, fmt.Errorf("钉钉未返回会话类型")
+			}
 		}
-	}
-	if len(out) == 0 && firstErr != nil {
-		return nil, firstErr
+		msg.AtAll = boolField(it, "atAll") || boolField(it, "isAtAll")
+		users, _ := it["atUsers"].([]any)
+		for _, entry := range users {
+			u, _ := entry.(map[string]any)
+			id := firstNonEmpty(strField(u, "staffId"), strField(u, "openDingTalkId"), strField(u, "userId"), strField(u, "dingtalkId"))
+			if id != "" {
+				msg.Mentions = append(msg.Mentions, im.Mention{OpenID: id, Name: strField(u, "name")})
+			}
+		}
+		msg.SenderType = strField(it, "senderType")
+		msg.SenderName = firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), strField(it, "sender"), msg.SenderID)
+		msg.ChatName = firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), strField(it, "title"), msg.ChatID)
+		msg.MessageType, msg.HasMedia = detectDWSMedia(it)
+		msg.Text = firstNonEmpty(strField(it, "text"), strField(it, "content"), strField(it, "summary"), strField(firstMap(it, "content"), "text"))
+		if msg.Text == "" && msg.HasMedia {
+			if msg.MessageType == "file" {
+				msg.Text = "[文件]"
+			} else {
+				msg.Text = "[图片]"
+			}
+		}
+		out = append(out, msg)
 	}
 	return out, nil
+}
+
+func DWSAtMe(ctx context.Context, bin string, start time.Time) (map[string]bool, error) {
+	items, err := dwsPage(ctx, bin, "chat", "+at-me", "--start", start.Format(time.RFC3339), "--page-all", "--no-reactions")
+	if err != nil {
+		return nil, err
+	}
+	direct := make(map[string]bool, len(items))
+	for _, it := range items {
+		id := dwsMessageRef(it).MessageID
+		if id == "" {
+			return nil, fmt.Errorf("钉钉提及缺少消息标识")
+		}
+		direct[id] = !boolField(it, "atAll") && !boolField(it, "isAtAll")
+	}
+	return direct, nil
+}
+
+// 只读取已收录卡片的展示内容，不下载资源或触发交互。
+func DWSReviewCards(ctx context.Context, bin string, ids []string) ([]im.ReviewCard, error) {
+	items, err := dwsPage(ctx, bin, "chat", "+messages-mget", "--msg-ids", strings.Join(ids, ","), "--no-reactions", "--no-threads")
+	if err != nil {
+		return nil, err
+	}
+	var cards []im.ReviewCard
+	for _, it := range items {
+		deleted := boolField(it, "recalled") || boolField(it, "deleted")
+		if !deleted && !strings.EqualFold(strField(it, "messageType"), "interactiveCard") {
+			continue
+		}
+		ref := dwsMessageRef(it)
+		cid := firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"))
+		cards = append(cards, im.ReviewCard{
+			MessageID: ref.MessageID, ChatID: "dt:" + cid, RootID: ref.RootID, ParentID: ref.ParentID,
+			Text: strField(it, "text"), Deleted: deleted, UpdatedMS: parseDWSTime(it["updateTime"]),
+		})
+	}
+	return cards, nil
 }
 
 // 对待审批请求只回看目标会话，防止审批期间本人已回复或原消息撤回。
@@ -768,7 +834,7 @@ func extractArrayPayload(raw []byte) []map[string]any {
 				if !ok {
 					continue
 				}
-				for _, key := range []string{"openConversationId", "conversationId", "conversationType", "conversationTitle", "chatType", "chatId"} {
+				for _, key := range []string{"openConversationId", "conversationId", "conversationType", "conversationTitle", "chatType", "chatId", "singleChat", "title"} {
 					if msg[key] == nil {
 						msg[key] = group[key]
 					}
@@ -778,8 +844,8 @@ func extractArrayPayload(raw []byte) []map[string]any {
 		}
 		return arr
 	}
-	for _, k := range []string{"items", "users", "messages", "conversations", "chats", "data", "list", "results"} {
-		if rawList, ok := obj[k].([]any); ok {
+	for _, k := range []string{"messages", "items", "users", "conversations", "chats", "data", "list", "results"} {
+		if rawList, ok := obj[k].([]any); ok && len(rawList) > 0 {
 			out := make([]map[string]any, 0, len(rawList))
 			for _, elem := range rawList {
 				if m, ok := elem.(map[string]any); ok {
@@ -844,37 +910,37 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func parseDWSCreateMs(m map[string]any) int64 {
-	if m == nil {
-		return 0
-	}
 	for _, k := range []string{"createAt", "createTime", "createdAt", "timestamp", "sendTime"} {
-		v, ok := m[k]
-		if !ok || v == nil {
-			continue
+		if ms := parseDWSTime(m[k]); ms > 0 {
+			return ms
 		}
-		switch x := v.(type) {
-		case float64:
-			n := int64(x)
-			if n > 0 && n < 1e12 {
+	}
+	return 0
+}
+
+func parseDWSTime(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		n := int64(x)
+		if n > 0 && n < 1e12 {
+			return n * 1000
+		}
+		if n > 0 {
+			return n
+		}
+	case string:
+		s := strings.TrimSpace(x)
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+			if n < 1e12 {
 				return n * 1000
 			}
-			if n > 0 {
-				return n
-			}
-		case string:
-			s := strings.TrimSpace(x)
-			if s == "" {
-				continue
-			}
-			if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
-				if n < 1e12 {
-					return n * 1000
-				}
-				return n
-			}
-			if t, err := time.Parse(time.RFC3339, s); err == nil {
-				return t.UnixMilli()
-			}
+			return n
+		}
+		if t, err := time.ParseInLocation(time.DateTime, s, time.Local); err == nil {
+			return t.UnixMilli()
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.UnixMilli()
 		}
 	}
 	return 0

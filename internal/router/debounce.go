@@ -123,9 +123,26 @@ func changesRecipient(pending []feishu.IncomingMessage, next feishu.IncomingMess
 	return false
 }
 
-func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
-	key := msg.BotID + "|" + msg.ChatID + "|" + msg.SenderOpenID + "|" + messageThread(msg)
+func batchKey(msg feishu.IncomingMessage) string {
+	return msg.BotID + "|" + msg.ChatID + "|" + msg.SenderOpenID + "|" + messageThread(msg)
+}
 
+// 显式指令可撤销同一发送人、同一话题内尚未分发的一批消息。
+func (d *messageDebouncer) takePending(msg feishu.IncomingMessage) []feishu.IncomingMessage {
+	key := batchKey(msg)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b := d.batches[key]
+	if b == nil || b.messages[len(b.messages)-1].CreateTimeMs > msg.CreateTimeMs {
+		return nil
+	}
+	b.timer.Stop()
+	delete(d.batches, key)
+	return b.messages
+}
+
+func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
+	key := batchKey(msg)
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -205,7 +222,7 @@ func mergeBatchMessages(msgs []feishu.IncomingMessage, bot config.BotConfig) fei
 	mentioned := false
 	for _, m := range msgs {
 		// 回复、回执和工作事项共用最后一条真正 @ 本机器人的消息。
-		if m.ChatType != "p2p" && len(m.Mentions) > 0 {
+		if m.ChatType != "p2p" && (m.ToBot || len(m.Mentions) > 0) {
 			if isBotMentioned(m, bot) {
 				base, mentioned = m, true
 			} else if !mentioned {

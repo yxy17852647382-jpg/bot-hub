@@ -1937,7 +1937,7 @@
               <div style="display:flex;align-items:center;gap:10px;height:36px">
                 <label class="pc-sw-item" style="cursor:pointer">
                   <span>过滤免打扰</span>
-                  <span class="info-tip tip-right" id="pc-muted-tip" data-tip="开启后，飞书个人托管跳过免打扰会话。机器人独立收信不受影响。">i</span>
+                  <span class="info-tip tip-right" id="pc-muted-tip" data-tip="开启后，个人托管跳过免打扰会话和无法核对免打扰状态的会话。机器人独立收信不受影响。">i</span>
                   <label class="switch"><input id="pc-exclude-muted" type="checkbox" checked onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                 </label>
               </div>
@@ -1983,10 +1983,6 @@
                   <div class="def-casual-wrap" id="pc-def-group-casual-wrap" title="默认开启或关闭群聊 @我 闲聊；指定群聊模式下作为新增时的默认勾选">
                     <span>默认闲聊</span>
                     <label class="switch"><input id="pc-def-group-casual" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
-                  </div>
-                  <div class="def-casual-wrap" title="开启后跳过纯 @所有人 的公告消息，仅响应点名 @你本人 的消息">
-                    <span>忽略 @所有人</span>
-                    <label class="switch"><input id="pc-ignore-at-all" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                   </div>
                 </div>
               </div>
@@ -2645,7 +2641,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.29</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.30</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -8385,15 +8381,7 @@ async function loadPersonalView() {
   if (dmExtTip) dmExtTip.style.display = isDT ? "none" : "inline-flex";
   const gOn = document.getElementById("pc-group-on");
   if (gOn) gOn.checked = cfg.group_at_enabled !== false;
-  const igAll = document.getElementById("pc-ignore-at-all");
-  if (igAll) {
-    igAll.checked = cfg.ignore_at_all !== false;
-    igAll.closest(".def-casual-wrap").style.display = isDT ? "" : "none";
-  }
-  document.getElementById("pc-group-switch-label").textContent = isDT ? "群聊 @我" : "群聊同步";
-  document.getElementById("pc-group-policy-label").textContent = isDT ? "默认策略" : "@我时";
-  document.getElementById("pc-group-sync-note").hidden = isDT || !gOn.checked;
-  document.getElementById("pc-muted-tip").dataset.tip = isDT ? "同步钉钉会话列表时跳过免打扰会话" : "开启后，飞书个人托管跳过免打扰会话。机器人独立收信不受影响。";
+  document.getElementById("pc-group-sync-note").hidden = !gOn.checked;
   const exM = document.getElementById("pc-exclude-muted");
   if (exM) exM.checked = cfg.exclude_muted !== false;
   const ddm = document.getElementById("pc-def-dm-mode");
@@ -8737,7 +8725,7 @@ async function autoSavePersonalConfig() {
       poll_interval_seconds: Number((document.getElementById("pc-interval") || {}).value || 30),
       dm_enabled: !!(document.getElementById("pc-dm-on") && document.getElementById("pc-dm-on").checked),
       group_at_enabled: !!(document.getElementById("pc-group-on") && document.getElementById("pc-group-on").checked),
-      ignore_at_all: !!(document.getElementById("pc-ignore-at-all") && document.getElementById("pc-ignore-at-all").checked),
+      ignore_at_all: personalStateCache?.config?.ignore_at_all !== false,
       exclude_muted: !!(document.getElementById("pc-exclude-muted") && document.getElementById("pc-exclude-muted").checked),
       default_dm_mode: (document.getElementById("pc-def-dm-mode") || {}).value || "ignore",
       dm_allow_casual: !!(document.getElementById("pc-def-dm-casual") && document.getElementById("pc-def-dm-casual").checked),
@@ -9357,8 +9345,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.29")
-    : `已暂停 · ${svc.version || "v0.2.29"}`;
+    ? (svc.version || "v0.2.30")
+    : `已暂停 · ${svc.version || "v0.2.30"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

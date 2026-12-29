@@ -23,6 +23,7 @@ func NormalizePlatform(p string) string {
 }
 
 type IncomingMessage struct {
+	ToBot          bool   // 平台明确投递给当前机器人，与正文中的昵称区分
 	Platform       string // "feishu" | "dingtalk"
 	BotID          string
 	MessageID      string
@@ -42,6 +43,17 @@ type IncomingMessage struct {
 	Mentions       []Mention
 	SessionWebhook string // optional platform reply webhook (e.g. DingTalk sessionWebhook)
 	CreateTimeMs   int64
+}
+
+func MentionsID(mentions []Mention, ids ...string) bool {
+	for _, mt := range mentions {
+		for _, id := range ids {
+			if id != "" && mt.OpenID == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func IsBotSender(senderType, senderID string) bool {
@@ -194,4 +206,12 @@ func (a *TypingReactionAck) Release() {
 		defer cancel()
 		_ = a.client.DeleteReaction(ctx, a.messageID, rid)
 	}()
+}
+
+// 原始卡片仅供审查展示，不把交互回调、附件数据或整份 JSON 传入会话执行链路。
+type ReviewCard struct {
+	MessageID, ChatID, RootID, ParentID, ThreadID string
+	Text                                          string
+	UpdatedMS                                     int64
+	Deleted                                       bool
 }

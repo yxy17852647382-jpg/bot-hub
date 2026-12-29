@@ -8,18 +8,11 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/agent-bridge/bot-hub/internal/im"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
-// 原始卡片仅供审查展示，不把交互回调、附件数据或整份 JSON 传入会话执行链路。
-type ReviewCard struct {
-	MessageID, ChatID, RootID, ParentID, ThreadID string
-	Text                                          string
-	UpdatedMS                                     int64
-	Deleted                                       bool
-}
-
-func (s *UserOAuthStore) ReviewCards(ctx context.Context, token, brand string, ids []string) ([]ReviewCard, error) {
+func (s *UserOAuthStore) ReviewCards(ctx context.Context, token, brand string, ids []string) ([]im.ReviewCard, error) {
 	_, base := oauthDomains(brand)
 	q := url.Values{"user_id_type": {"open_id"}, "card_msg_content_type": {"raw_card_content"}, "message_ids": ids}
 	res, err := s.doUserJSON(ctx, http.MethodGet, base+"/open-apis/im/v1/messages/mget?"+q.Encode(), token, nil)
@@ -28,7 +21,7 @@ func (s *UserOAuthStore) ReviewCards(ctx context.Context, token, brand string, i
 	}
 	data, _ := res["data"].(map[string]any)
 	items, _ := data["items"].([]any)
-	var cards []ReviewCard
+	var cards []im.ReviewCard
 	for _, raw := range items {
 		m, _ := raw.(map[string]any)
 		id, _ := m["message_id"].(string)
@@ -37,7 +30,7 @@ func (s *UserOAuthStore) ReviewCards(ctx context.Context, token, brand string, i
 			continue
 		}
 		if deleted, _ := m["deleted"].(bool); deleted {
-			cards = append(cards, ReviewCard{MessageID: id, ChatID: chat, Deleted: true})
+			cards = append(cards, im.ReviewCard{MessageID: id, ChatID: chat, Deleted: true})
 			continue
 		}
 		if m["msg_type"] != "interactive" {
@@ -47,23 +40,23 @@ func (s *UserOAuthStore) ReviewCards(ctx context.Context, token, brand string, i
 		if err != nil || msg == nil {
 			continue
 		}
-		cards = append(cards, ReviewCard{MessageID: id, ChatID: chat, RootID: msg.RootID, ParentID: msg.ParentID, ThreadID: msg.ThreadID,
+		cards = append(cards, im.ReviewCard{MessageID: id, ChatID: chat, RootID: msg.RootID, ParentID: msg.ParentID, ThreadID: msg.ThreadID,
 			Text: reviewCardText(msg.ContentRaw, msg.Mentions), UpdatedMS: parseFeishuTimestampMs(m["update_time"])})
 	}
 	return cards, nil
 }
 
-func (c *BotClient) ReviewCard(ctx context.Context, id string) (ReviewCard, error) {
+func (c *BotClient) ReviewCard(ctx context.Context, id string) (im.ReviewCard, error) {
 	req := larkim.NewGetMessageReqBuilder().MessageId(id).CardMsgContentType("raw_card_content").UserIdType("open_id").Build()
 	resp, err := c.api.Im.Message.Get(ctx, req)
 	if err != nil {
-		return ReviewCard{}, err
+		return im.ReviewCard{}, err
 	}
 	if !resp.Success() || resp.Data == nil || len(resp.Data.Items) == 0 || resp.Data.Items[0] == nil {
-		return ReviewCard{}, fmt.Errorf("无法读取卡片")
+		return im.ReviewCard{}, fmt.Errorf("无法读取卡片")
 	}
 	m := resp.Data.Items[0]
-	card := ReviewCard{MessageID: strPtr(m.MessageId), ChatID: strPtr(m.ChatId), RootID: strPtr(m.RootId), ParentID: strPtr(m.ParentId), ThreadID: strPtr(m.ThreadId),
+	card := im.ReviewCard{MessageID: strPtr(m.MessageId), ChatID: strPtr(m.ChatId), RootID: strPtr(m.RootId), ParentID: strPtr(m.ParentId), ThreadID: strPtr(m.ThreadId),
 		UpdatedMS: parseFeishuTimestampMs(strPtr(m.UpdateTime)), Deleted: m.Deleted != nil && *m.Deleted}
 	if !card.Deleted && m.Body != nil && strPtr(m.MsgType) == "interactive" {
 		var mentions []Mention

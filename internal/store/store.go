@@ -506,14 +506,6 @@ func (s *Store) CancelPendingWrite(approvalID string) {
 	}
 }
 
-// --- Deduplication & Chat Memory ---
-
-// 重置只改变上下文边界，不删除审查和会话历史。
-func (s *Store) ResetConversationContext(botID, chatID string) error {
-	_, err := s.db.Exec(`UPDATE conversation_turns SET in_context=0 WHERE bot_id=? AND chat_id=? AND in_context=1`, botID, chatID)
-	return err
-}
-
 // --- Work Items ---
 
 type WorkItem struct {
@@ -671,15 +663,32 @@ func (s *Store) FindLatestActiveP2PWorkItem(botID, chatID string, maxAge time.Du
 	return &w, nil
 }
 
-// CloseActiveChatWorkItems 将指定会话（私聊或群聊话题）下未关闭的活跃 WorkItem 标记为 closed（由 /new 触发）。
-func (s *Store) CloseActiveChatWorkItems(botID, chatID string) error {
-	if chatID == "" {
-		return nil
+// 私聊按会话重置，群聊只处理已定位的事项和该话题的记忆。
+func (s *Store) ResetTopic(botID, chatID, thread, workID string, wholeDM bool) error {
+	if chatID == "" || (!wholeDM && workID == "" && thread == "") {
+		return fmt.Errorf("缺少重置目标")
 	}
-	_, err := s.db.Exec(`UPDATE work_sessions SET status='closed',taken_over=0,backend='local',updated_at=?
-		WHERE bot_id = ? AND source_chat_id = ? AND status != 'closed'`,
-		nowFloat(), botID, chatID)
-	if err == nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if wholeDM || workID != "" {
+		res, err := tx.Exec(`UPDATE work_sessions SET status='closed',taken_over=0,backend='local',updated_at=?
+			WHERE bot_id=? AND source_chat_id=? AND status NOT IN ('closed','taken_over') AND taken_over=0 AND ((? AND visibility_scope='owner_only') OR work_id=?)`,
+			nowFloat(), botID, chatID, wholeDM, workID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); !wholeDM && n == 0 {
+			return fmt.Errorf("事项已失效")
+		}
+	}
+	if _, err = tx.Exec(`UPDATE conversation_turns SET in_context=0 WHERE bot_id=? AND chat_id=? AND in_context=1
+		AND (? OR (?<>'' AND work_id=?) OR (?<>'' AND thread_key=? AND work_id=''))`, botID, chatID, wholeDM, workID, workID, thread, thread); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err == nil {
 		s.Publish("work_item_updated", nil)
 	}
 	return err

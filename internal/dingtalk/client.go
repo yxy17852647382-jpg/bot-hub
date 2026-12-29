@@ -490,6 +490,8 @@ func (c *BotClient) isDuplicate(msgID string) bool {
 }
 
 type dingBotPayload struct {
+	IsInAtList                *bool  `json:"isInAtList"`
+	ThreadID                  string `json:"openConvThreadId"`
 	ConversationID            string `json:"conversationId"`
 	ConversationType          string `json:"conversationType"` // "1" = p2p, "2" = group
 	ConversationTitle         string `json:"conversationTitle"`
@@ -583,14 +585,12 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 		}
 	}
 
-	// DingTalk group bot callbacks are delivered when @-mentioned; synthesize Mention so router detects it.
+	// Stream 机器人群回调本身是定向投递；若平台明确提供了提及标记，以标记为准。
+	toBot := chatType == "group" && (p.IsInAtList == nil || *p.IsInAtList)
 	var mentions []im.Mention
-	if chatType == "group" {
-		mentions = append(mentions, im.Mention{
-			Key:    "@bot",
-			OpenID: c.RobotCode,
-			Name:   "bot",
-		})
+	var parentID string
+	if p.Text.IsReplyMsg && p.Text.RepliedMsg != nil {
+		parentID = p.Text.RepliedMsg.MsgID
 	}
 	for _, u := range p.AtUsers {
 		id := u.StaffID
@@ -613,6 +613,9 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 		Platform:       im.PlatformDingTalk,
 		BotID:          c.BotID,
 		MessageID:      p.MsgID,
+		ParentID:       parentID,
+		ThreadID:       p.ThreadID,
+		ToBot:          toBot,
 		ChatID:         p.ConversationID,
 		ChatName:       strings.TrimSpace(p.ConversationTitle),
 		ChatType:       chatType,
@@ -1129,10 +1132,6 @@ func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[s
 				}
 			}
 		}
-	}
-	// 忽略不额外发送私聊回执。
-	if strAny(meta["status"]) == "ignored" {
-		return nil
 	}
 	// Send a lightweight status receipt to owner DM when updated from Web Console.
 	if ownerRaw, ok := c.cardOwner.Load(messageID); ok {

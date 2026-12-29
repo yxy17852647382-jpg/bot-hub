@@ -525,8 +525,8 @@ func (m *SessionManager) HasLiveSession(spec SessionSpec) bool {
 	return !reachedCap
 }
 
-// CloseScopePrefix terminates all active sessions matching a bot + scope prefix (e.g. on /new or stale retry).
-func (m *SessionManager) CloseScopePrefix(botID, prefix string) {
+// 按完整作用域或会话前缀关闭执行器。
+func (m *SessionManager) closeScope(botID, prefix string, exact bool) {
 	id := config.SanitizeBotID(botID)
 	type victim struct {
 		ms      *managedSession
@@ -536,7 +536,7 @@ func (m *SessionManager) CloseScopePrefix(botID, prefix string) {
 
 	m.mu.Lock()
 	for _, ms := range m.sessions {
-		if ms.botID == id && strings.HasPrefix(ms.scopeKey, prefix) {
+		if ms.botID == id && (ms.scopeKey == prefix || (!exact && strings.HasPrefix(ms.scopeKey, prefix))) {
 			cb := m.detachAndRegisterCloseLocked(ms)
 			victims = append(victims, victim{ms: ms, cleanup: cb})
 		}

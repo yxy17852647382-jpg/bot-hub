@@ -88,7 +88,14 @@ func (e *DirectExecutor) CloseBot(botID string) {
 // CloseScopePrefix terminates all active persistent sessions matching a bot + scope prefix (e.g. on /new).
 func (e *DirectExecutor) CloseScopePrefix(botID, prefix string) {
 	if e != nil && e.sessions != nil {
-		e.sessions.CloseScopePrefix(botID, prefix)
+		e.sessions.closeScope(botID, prefix, false)
+	}
+}
+
+// 只关闭完全匹配的会话，避免把编号前缀相同的其他话题一起关闭。
+func (e *DirectExecutor) CloseScope(botID, scope string) {
+	if e != nil && e.sessions != nil {
+		e.sessions.closeScope(botID, scope, true)
 	}
 }
 

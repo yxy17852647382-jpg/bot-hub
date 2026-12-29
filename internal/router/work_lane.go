@@ -17,6 +17,7 @@ import (
 
 func (r *Router) executeWorkTurn(
 	ctx context.Context,
+	turn *activeTurn,
 	bot config.BotConfig,
 	client im.Client,
 	msg feishu.IncomingMessage,
@@ -33,6 +34,19 @@ func (r *Router) executeWorkTurn(
 ) {
 	t0 := time.Now()
 	if access != "write" && access != "read" {
+		return
+	}
+
+	if turn == nil {
+		var finish func()
+		ctx, turn, finish = r.beginTurn(ctx, msg)
+		defer finish()
+		if !r.waitTurn(ctx, turn) {
+			r.store.CancelPendingWrite(approvalID)
+			return
+		}
+	}
+	if ctx.Err() != nil {
 		return
 	}
 
@@ -79,6 +93,7 @@ func (r *Router) executeWorkTurn(
 		item = &created
 	}
 
+	r.bindWork(turn, item.WorkID)
 	lock := r.workLock(item.WorkID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -87,8 +102,6 @@ func (r *Router) executeWorkTurn(
 	turnTimeout := r.workTimeout()
 	turnCtx, turnCancel := context.WithTimeout(ctx, turnTimeout)
 	defer turnCancel()
-	unregRun := r.registerRunningWork(bot.BotID, msg.ChatID, item.WorkID, turnCancel)
-	defer unregRun()
 
 	latest, err := r.store.GetWorkItem(item.WorkID)
 	if err != nil || latest == nil || latest.TakenOver || latest.Status == "closed" {

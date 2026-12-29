@@ -73,29 +73,6 @@ func (m *Manager) pollFeishuChannel(ctx context.Context, token, brand string, pc
 	return items, &next, nil
 }
 
-// 仅信任飞书结构化提及中的账号标识，文本里的同名、引用或 @所有人都不授权执行。
-func feishuGroupSilence(item feishu.UserSearchMessage, ownerID string, ignoreAll bool) string {
-	if item.ChatType == "p2p" {
-		return ""
-	}
-	atAll := false
-	for _, mt := range item.Mentions {
-		if ownerID != "" && mt.OpenID == ownerID {
-			return ""
-		}
-		if mt.OpenID == "all" || mt.Key == "@_all" || mt.Name == "所有人" {
-			atAll = true
-		}
-	}
-	if ignoreAll && atAll {
-		return im.RuleSilence("忽略 @所有人", "未单独点名本人")
-	}
-	if len(item.Mentions) > 0 && !atAll {
-		return im.RuleSilence("群聊未点名本人", "消息提及了其他成员，仅记录到对话审查")
-	}
-	return im.RuleSilence("群聊未点名本人", "普通群消息仅记录到对话审查")
-}
-
 // 收信人的群内显示名可能与个人资料不同。只按账号标识确认身份，不改写消息正文。
 func feishuRecipient(item feishu.UserSearchMessage, ownerID, fallback string) string {
 	if item.ChatType != "group" || ownerID == "" {
