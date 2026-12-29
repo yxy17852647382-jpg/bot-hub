@@ -74,6 +74,14 @@ func (s *Server) computeStorageUsage() map[string]any {
 	}
 }
 
+func botPlatformMap(bots []config.BotConfig) map[string]string {
+	botPlatforms := make(map[string]string, len(bots))
+	for _, b := range bots {
+		botPlatforms[config.SanitizeBotID(b.BotID)] = im.NormalizePlatform(b.Platform)
+	}
+	return botPlatforms
+}
+
 func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	window := strings.TrimSpace(r.URL.Query().Get("window"))
 	if window != "7d" {
@@ -81,10 +89,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bots := s.cfg.BotsSnapshot()
-	botPlatforms := make(map[string]string, len(bots))
-	for _, b := range bots {
-		botPlatforms[config.SanitizeBotID(b.BotID)] = im.NormalizePlatform(b.Platform)
-	}
+	botPlatforms := botPlatformMap(bots)
 	stats, err := s.store.QueryMonitorStats(window, botPlatforms)
 	if err != nil {
 		http.Error(w, "读取消息监控失败", http.StatusInternalServerError)
@@ -311,7 +316,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.24"
+		ver = "v0.2.25"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)

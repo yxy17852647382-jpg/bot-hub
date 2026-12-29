@@ -150,10 +150,11 @@ const allReview = botReview + `
 		SELECT 1 FROM conversation_turns t WHERE t.trigger_message_id=d.trigger_message_id AND d.chat_id IN (t.chat_id,'dt:'||t.chat_id))`
 
 var reviewStatuses = []string{"running", "pending", "handled", "silent", "terminated", "failed"}
+var workStatuses = []string{"running", "done", "terminated", "failed"}
 
-func newReviewCounts() map[string]int {
-	counts := make(map[string]int, len(reviewStatuses))
-	for _, k := range reviewStatuses {
+func newStatusCounts(statuses []string) map[string]int {
+	counts := make(map[string]int, len(statuses))
+	for _, k := range statuses {
 		counts[k] = 0
 	}
 	return counts
@@ -230,7 +231,7 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 	out := ConversationPage{Items: []MessageRecord{}, Counts: map[string]int{}}
 	cte := reviewCTE(f.WorkID != "")
 	if f.WorkID == "" {
-		out.Counts = newReviewCounts()
+		out.Counts = newStatusCounts(reviewStatuses)
 	}
 	where := " WHERE 1=1"
 	var args []any
@@ -266,7 +267,8 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 	}
 	rows, err := s.db.Query(cte+`SELECT t.record_id,t.created_at,t.bot_id,t.chat_id,t.chat_name,t.chat_type,t.sender_name,t.is_owner,
 	t.trigger_message_id,t.trigger_text,t.route,t.outcome,t.reply_text,t.reaction,t.detail,t.model_label,t.work_id,t.backend,t.approval_id,t.duration_ms,t.replied_at,
-	t.approval_state,t.decided_at,t.media_json,t.source
+	t.approval_state,t.decided_at,t.media_json,t.source,
+	EXISTS(SELECT 1 FROM work_sessions w WHERE w.work_id=t.work_id AND w.bot_id=t.bot_id AND w.status!='closed')
 	FROM review t`+where+
 		" ORDER BY t.created_at DESC,t.record_id DESC LIMIT ?", append(args, f.Limit+1)...)
 	if err != nil {
@@ -280,7 +282,7 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		}
 		var m MessageRecord
 		var media string
-		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &media, &m.Source); err != nil {
+		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &media, &m.Source, &m.WorkOpen); err != nil {
 			return out, err
 		}
 		if err := json.Unmarshal([]byte(media), &m.Media); err != nil {
@@ -310,6 +312,7 @@ type WorkSummary struct {
 	Engine          string  `json:"engine"`
 	Model           string  `json:"model"`
 	TakenOver       bool    `json:"taken_over"`
+	Closed          bool    `json:"closed"`
 	UpdatedAt       float64 `json:"updated_at"`
 	Turns           int     `json:"turns"`
 }
@@ -319,11 +322,22 @@ type WorkPage struct {
 	Next   string         `json:"next_cursor"`
 }
 
+func ValidWorkStatus(status string) bool {
+	return status == "" || slices.Contains(workStatuses, status)
+}
+
+// 事项筛选与监控使用相同状态。关闭话题优先于残留的接管标记，历史轮次保留原始执行结果。
+const workStatus = `CASE
+	WHEN status IN ('closed','cancelled') THEN 'terminated'
+	WHEN ` + workTakenOver + ` OR status IN ('running','pending_approval') THEN 'running'
+	WHEN status='done' THEN 'done'
+	ELSE 'failed' END`
+
 func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 	if f.Limit <= 0 {
 		f.Limit = 80
 	}
-	out := WorkPage{Items: []WorkSummary{}, Counts: map[string]int{}}
+	out := WorkPage{Items: []WorkSummary{}, Counts: newStatusCounts(workStatuses)}
 	where := " WHERE 1=1"
 	var args []any
 	if f.BotID != "" {
@@ -350,7 +364,6 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 		where += " AND instr(lower(work_id||' '||title||' '||summary||' '||source_chat_name||' '||source_chat_id),?)>0"
 		args = append(args, strings.ToLower(f.Query))
 	}
-	const workStatus = `CASE WHEN taken_over=1 THEN 'taken_over' ELSE status END`
 	if err := s.countStatuses(out.Counts, "SELECT "+workStatus+",count(*) FROM work_sessions"+where+" GROUP BY 1", args); err != nil {
 		return out, err
 	}
@@ -364,7 +377,8 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 	}
 	rows, err := s.db.Query(`SELECT w.work_id,w.bot_id,w.title,w.summary,w.source_chat_name,w.source_chat_id,w.visibility_scope,`+workStatus+`,w.access,
 	coalesce(json_extract(w.raw_context_json,'$.session_override.engine'),w.engine),
-	coalesce(json_extract(w.raw_context_json,'$.session_override.model'),''),w.taken_over,w.updated_at,
+	coalesce(json_extract(w.raw_context_json,'$.session_override.model'),''),
+	`+workTakenOver+`,w.status='closed',w.updated_at,
 	(SELECT count(*) FROM conversation_turns t WHERE t.bot_id=w.bot_id AND t.work_id=w.work_id)
 	FROM work_sessions w`+where+" ORDER BY updated_at DESC,work_id DESC LIMIT ?", append(args, f.Limit+1)...)
 	if err != nil {
@@ -377,7 +391,7 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 			break
 		}
 		var w WorkSummary
-		if err := rows.Scan(&w.WorkID, &w.BotID, &w.Title, &w.Summary, &w.SourceChatName, &w.SourceChatID, &w.VisibilityScope, &w.Status, &w.Access, &w.Engine, &w.Model, &w.TakenOver, &w.UpdatedAt, &w.Turns); err != nil {
+		if err := rows.Scan(&w.WorkID, &w.BotID, &w.Title, &w.Summary, &w.SourceChatName, &w.SourceChatID, &w.VisibilityScope, &w.Status, &w.Access, &w.Engine, &w.Model, &w.TakenOver, &w.Closed, &w.UpdatedAt, &w.Turns); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, w)

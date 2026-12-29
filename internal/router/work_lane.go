@@ -74,17 +74,22 @@ func (r *Router) executeWorkTurn(
 	lock.Lock()
 	defer lock.Unlock()
 
-	// Refresh latest WorkItem (may have been taken over, closed, or overridden while waiting)
-	if latest, err := r.store.GetWorkItem(item.WorkID); err == nil && latest != nil {
-		item = latest
-	}
-	if item.TakenOver || item.Status == "closed" {
+	// 先登记取消回调，再核对事项，避免新话题关闭旧事项时漏掉刚出队的执行。
+	turnTimeout := r.workTimeout()
+	turnCtx, turnCancel := context.WithTimeout(ctx, turnTimeout)
+	defer turnCancel()
+	unregRun := r.registerRunningWork(bot.BotID, msg.ChatID, item.WorkID, turnCancel)
+	defer unregRun()
+
+	latest, err := r.store.GetWorkItem(item.WorkID)
+	if err != nil || latest == nil || latest.TakenOver || latest.Status == "closed" {
 		if approvalID != "" {
 			r.store.CancelPendingWrite(approvalID)
 		}
 		return
 	}
 
+	item = latest
 	recordID := approvalID
 	if recordID == "" {
 		recordID = store.NewRecordID()
@@ -111,13 +116,6 @@ func (r *Router) executeWorkTurn(
 		running := "running"
 		_, _ = r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{Status: &running})
 	}
-
-	// Establish a single unified turn deadline shared across semaphore wait, run, and stale-session retry
-	turnTimeout := r.workTimeout()
-	turnCtx, turnCancel := context.WithTimeout(ctx, turnTimeout)
-	defer turnCancel()
-	unregRun := r.registerRunningWork(bot.BotID, msg.ChatID, item.WorkID, turnCancel)
-	defer unregRun()
 
 	// Acquire global read/write semaphore only right before invoking CLI (respects cancellation & timeout)
 	releaseLane, laneErr := r.AcquireLane(turnCtx, access)
@@ -359,6 +357,9 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	if err != nil || item == nil {
 		return nil, fmt.Errorf("未找到事项 %s", workID)
 	}
+	if item.Status == "closed" {
+		return nil, fmt.Errorf("话题已关闭，无法接管")
+	}
 	bot, ok := r.cfg.BotByID(item.BotID)
 	if !ok {
 		return nil, fmt.Errorf("事项关联的机器人 %q 已不存在", item.BotID)
@@ -367,7 +368,7 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	if rc == nil {
 		rc = map[string]any{}
 	}
-	if existingSID, _ := rc["takeover_orca_session_id"].(string); (item.TakenOver || item.Status == "taken_over") && strings.TrimSpace(existingSID) != "" {
+	if existingSID, _ := rc["takeover_orca_session_id"].(string); item.TakenOver && strings.TrimSpace(existingSID) != "" {
 		targetDir := bot.WorkspaceRoot
 		if targetDir == "" {
 			targetDir = bot.ConsultProject
@@ -459,6 +460,12 @@ func (r *Router) ReleaseTakeover(ctx context.Context, workID string) (map[string
 	item, err := r.store.GetWorkItem(workID)
 	if err != nil || item == nil {
 		return nil, fmt.Errorf("未找到事项 %s", workID)
+	}
+	if item.Status == "closed" {
+		return nil, fmt.Errorf("话题已关闭，无法交回托管")
+	}
+	if !item.TakenOver {
+		return nil, fmt.Errorf("事项未由 Orca 接管")
 	}
 	rc := item.RawContext
 	if rc == nil {

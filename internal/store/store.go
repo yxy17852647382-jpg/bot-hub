@@ -393,6 +393,7 @@ type TurnMedia struct {
 }
 
 type MessageRecord struct {
+	Platform         string      `json:"platform,omitempty"`
 	Source           string      `json:"source"`
 	Media            []TurnMedia `json:"media,omitempty"`
 	ThreadKey        string      `json:"thread_key"`
@@ -417,6 +418,7 @@ type MessageRecord struct {
 	Note             string      `json:"note"`
 	ModelLabel       string      `json:"model_label"`
 	WorkID           string      `json:"work_id"`
+	WorkOpen         bool        `json:"work_open,omitempty"`
 	Backend          string      `json:"backend"`
 	SessionID        string      `json:"session_id"`
 	ApprovalID       string      `json:"approval_id"`
@@ -593,8 +595,10 @@ func scanWorkItem(scanner interface{ Scan(...any) error }) (WorkItem, error) {
 	return w, nil
 }
 
+const workTakenOver = `(status NOT IN ('closed','cancelled') AND (taken_over=1 OR status='taken_over'))`
+
 const workItemCols = `work_id, title, workspace, project_path, backend, access, session_id,
-	engine, worktree_key, taken_over, source_chat_id, source_chat_name,
+	engine, worktree_key, ` + workTakenOver + `, source_chat_id, source_chat_name,
 	source_thread_key, requester_open_id, sent_message_id, visibility_scope,
 	summary, raw_context_json, status, created_at, updated_at, bot_id`
 
@@ -661,9 +665,12 @@ func (s *Store) CloseActiveChatWorkItems(botID, chatID string) error {
 	if chatID == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE work_sessions SET status = 'closed', updated_at = ?
+	_, err := s.db.Exec(`UPDATE work_sessions SET status='closed',taken_over=0,backend='local',updated_at=?
 		WHERE bot_id = ? AND source_chat_id = ? AND status != 'closed'`,
 		nowFloat(), botID, chatID)
+	if err == nil {
+		s.Publish("work_item_updated", nil)
+	}
 	return err
 }
 
@@ -687,7 +694,7 @@ func (s *Store) UpdateWorkItem(workID string, p WorkItemPatch) (*WorkItem, error
 		if takeoverActive || p.ForceReleaseTakeover {
 			sets = append(sets, "status = ?")
 		} else {
-			sets = append(sets, "status = CASE WHEN taken_over = 1 THEN 'taken_over' WHEN status = 'closed' THEN 'closed' ELSE ? END")
+			sets = append(sets, "status = CASE WHEN taken_over = 1 THEN 'taken_over' ELSE ? END")
 		}
 		args = append(args, *p.Status)
 	}
@@ -732,8 +739,15 @@ func (s *Store) UpdateWorkItem(workID string, p WorkItemPatch) (*WorkItem, error
 		args = append(args, string(b))
 	}
 	args = append(args, workID)
-	if _, err := s.db.Exec(`UPDATE work_sessions SET `+strings.Join(sets, ", ")+` WHERE work_id = ?`, args...); err != nil {
+	// /new 可与执行、接管或交回并发，最终写入时再次检查话题是否关闭。
+	res, err := s.db.Exec(`UPDATE work_sessions SET `+strings.Join(sets, ", ")+` WHERE work_id=? AND status!='closed'`, args...)
+	if err != nil {
 		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 0 {
+		return nil, fmt.Errorf("事项不存在或话题已关闭")
 	}
 	if takeoverActive || p.ForceReleaseTakeover {
 		kind := "takeover"

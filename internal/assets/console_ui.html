@@ -405,6 +405,32 @@
   .msg-time { font-size: 11px; color: var(--ink-3); font-family: var(--font-mono); flex-shrink: 0; }
   .msg-excerpt { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
   .msg-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  #view-messages .list-pane { container: review-list / size; overflow-y:auto; }
+  @container review-list (max-height: 460px) {
+    #msg-list { flex:none; overflow:visible; }
+  }
+  #view-messages .msg-time { white-space: nowrap; }
+  .review-title { display:flex; align-items:center; gap:5px; min-width:0; white-space:nowrap; }
+  .review-title > span, .review-tags .bot-pill > span:last-child {
+    min-width:0; overflow:hidden; text-overflow:ellipsis;
+  }
+  .review-title .sender { color:var(--ink-3); font-weight:400; flex-shrink:0; max-width:55%; }
+  .review-tags { display:flex; align-items:center; gap:5px; min-width:0; container-type:inline-size; white-space:nowrap; }
+  .review-tags .bot-pill { flex-shrink:1; min-width:0; }
+  .review-tags .badge { padding:2px 6px; font-size:11px; }
+  .review-tags .channel { padding-left:4px; gap:3px; }
+  .review-header { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; padding-bottom:14px; border-bottom:1px solid var(--border-soft); }
+  .review-header .review-title { font-size:15px; font-weight:700; }
+  .review-meta { font:12px var(--font-mono); color:var(--ink-3); overflow-wrap:anywhere; }
+  .review-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; overflow-wrap:anywhere; }
+  @container (max-width: 295px) {
+    .review-tags .badge, .review-tags .bot-pill { gap:3px; padding-inline:4px; }
+    .review-tags .review-badge::before { display:none; }
+  }
+  @container (max-width: 242px) {
+    .review-tags .bot-av-wrap { display:none; }
+    .review-tags .badge, .review-tags .bot-pill { padding-inline:3px; font-size:10.5px; }
+  }
 
   .detail-pane {
     overflow-y: auto;
@@ -1371,11 +1397,11 @@
   #work-new { position:absolute; bottom:12px; align-self:center; }
   #work-new[hidden],.back-list { display:none; }
   @media (min-width: 761px) and (max-width: 960px) {
-    #view-messages .messages-split { grid-template-columns: 340px minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+    .messages-split { grid-template-columns: 340px minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
   }
   @media (max-height: 570px) {
-    #view-messages .list-pane { overflow-y: auto; }
-    #msg-list { flex: none; overflow: visible; }
+    .messages-split .list-pane { overflow-y: auto; }
+    #msg-list, #works-box { flex: none; overflow: visible; }
   }
   @media(max-width:760px){
     #view-works .messages-split,#view-messages .messages-split { display:flex; flex-direction:column; }
@@ -2572,7 +2598,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.24</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.25</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -3402,14 +3428,24 @@ function displaySenderName(m) {
   return (m && m.chat_type === "p2p") ? "私聊对象" : "群成员";
 }
 
-function displayChatName(m) {
-  if (m?.source==="personal" && m.chat_type==="p2p") return "个人私聊";
-  if (m && m.chat_type === "p2p") {
-    return resolveBotDisplayName(m.bot_name, m.bot_id) || "私聊";
-  }
-  const raw = String((m && m.chat_name) || "").trim();
-  if (raw && !isRawIdText(raw)) return raw;
-  return "群聊";
+function reviewTitle(m) {
+  const sender = esc(displaySenderName(m));
+  if (m.chat_type === "p2p") return `<span class="review-title" title="${sender}"><span>${sender}</span></span>`;
+  const raw = String(m.chat_name || "").trim();
+  const group = raw && !isRawIdText(raw) ? esc(raw) : "群聊";
+  return `<span class="review-title" title="${group} · ${sender}"><span>${group}</span><span class="sender">· ${sender}</span></span>`;
+}
+
+function messageTags(m) {
+  const personal = m.source === "personal";
+  const source = personal ? "个人托管" : "机器人";
+  const known = m.platform === "feishu" || m.platform === "dingtalk";
+  const platform = known ? platformLabel(m.platform) : "未知渠道";
+  const icon = known ? `<img src="/avatars/platform-${m.platform}.png" alt="${platform}" width="16" height="16">` : "?";
+  return `<div class="review-tags">
+    <span class="badge channel ${personal ? "badge-purple" : "badge-teal"}" title="${platform} · ${source}">${icon}${source}</span>
+    ${reviewTags(m.bot_id, m.route, m.status)}
+  </div>`;
 }
 
 const ROUTE_META = {
@@ -3433,12 +3469,24 @@ const STATUS_META = {
   closed:           { label: "已结束",    cls: "badge-gray" },
 };
 
+const WORK_STATUS_META = {
+  running: { label: "进行中", cls: "badge-blue" },
+  done: STATUS_META.done,
+  terminated: STATUS_META.terminated,
+  failed: STATUS_META.failed,
+};
+
 function reviewBadge(meta, title) {
   return meta ? `<span class="badge review-badge ${meta.cls}" title="${title}">${esc(meta.label)}</span>` : "";
 }
 
-function reviewTags(botId, route, status) {
-  return `${renderBotBadge("", botId)} ${reviewBadge(ROUTE_META[route], "意图类型")} ${reviewBadge(STATUS_META[status], "处理状态")}`;
+function reviewTags(botId, route, status, meta = STATUS_META) {
+  return `${renderBotBadge("", botId)} ${reviewBadge(ROUTE_META[route], "意图类型")} ${reviewBadge(meta[status], "处理状态")}`;
+}
+
+function workTags(w) {
+  const tags = reviewTags(w.bot_id, w.access, w.status, WORK_STATUS_META);
+  return w.taken_over ? tags + ' <span class="badge badge-purple" title="机器人已暂停自动回复">Orca 接管中</span>' : tags;
 }
 
 function switchTab(tab, push = true) {
@@ -3570,10 +3618,10 @@ async function toggleGlobal(enabled) {
   loadStatus();
 }
 
-function setupListFilters(id, statuses, reload) {
+function setupListFilters(id, statuses, reload, meta = STATUS_META) {
   const toolbar = document.getElementById(id + "-filters");
   const options = toolbar.querySelector("select");
-  for (const status of statuses) options.append(new Option(STATUS_META[status].label, status));
+  for (const status of statuses) options.append(new Option(meta[status].label, status));
   toolbar.addEventListener("click", event => {
     const button = event.target.closest("button.seg-btn");
     if (!button || button.classList.contains("active")) return;
@@ -3602,9 +3650,7 @@ function listFilterParams(toolbar) {
 }
 
 const msgFilters = setupListFilters("msg", REVIEW_STATUSES, loadMessages);
-const workFilters = setupListFilters("work", [
-  "running", "done", "failed", "cancelled", "taken_over", "closed"
-], loadWorks);
+const workFilters = setupListFilters("work", Object.keys(WORK_STATUS_META), loadWorks, WORK_STATUS_META);
 
 function searchWorks() {
   clearTimeout(workSearchTimer);
@@ -3713,11 +3759,11 @@ async function loadMessages(more = false) {
   box.innerHTML = messagesCache.map(m => `
     <div class="msg-row ${m.record_id === selectedRecordId ? 'active' : ''}" onclick="selectMessage('${esc(m.record_id)}')">
       <div class="msg-top">
-        <span class="msg-who">${esc(displayChatName(m))} · <span style="font-weight:400;color:var(--ink-3)">${esc(displaySenderName(m))}</span></span>
+        <span class="msg-who">${reviewTitle(m)}</span>
         <span class="msg-time">${fmtTime(m.created_at)}</span>
       </div>
       <div class="msg-excerpt">${esc(cleanMessagePreview(m.trigger_text))}</div>
-      <div class="msg-tags">${reviewTags(m.bot_id, m.route, m.status)}</div>
+      ${messageTags(m)}
     </div>
   `).join("");
   if (messageCursor) box.insertAdjacentHTML("beforeend",'<button class="btn more-rows" onclick="loadMessages(true)">加载更多</button>');
@@ -3739,7 +3785,7 @@ function renderDetail(m) {
   if (!m) return;
   const hasOrca = !!(configCache && configCache.orca_available);
   const historyBtn = m.work_id ? `<button class="btn" onclick="openWorkHistory('${esc(m.work_id)}','${esc(m.record_id)}')">查看所属事项 ↗</button>` : "";
-  const actionBtn = (m.work_id && hasOrca)
+  const actionBtn = (m.work_open && hasOrca)
     ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(m.work_id)}', this)">在 Orca 中接管 ↗</button>`
     : "";
   // 草稿、审批提示与失败回执不能冒充已发送的回复。
@@ -3748,15 +3794,11 @@ function renderDetail(m) {
   box.innerHTML = `
     <button class="btn back-list" onclick="document.getElementById('view-messages').classList.remove('reading')">‹ 返回记录</button>
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--border-soft)">
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span style="font-weight:700;font-size:15px">${esc(displayChatName(m))} <span style="font-weight:400;color:var(--ink-3)">· ${esc(displaySenderName(m))}</span></span>
-            ${m.work_id ? `<span class="badge badge-gray" style="font-family:var(--font-mono)">${esc(m.work_id)}</span>` : ""}
-          </div>
-          <div style="font-size:12px;color:var(--ink-3);margin-top:3px;font-family:var(--font-mono)">${esc(metaParts.join(" · "))}</div>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${reviewTags(m.bot_id, m.route, m.status)} ${historyBtn} ${actionBtn}</div>
+      <div class="review-header">
+        ${reviewTitle(m)}
+        <div class="review-meta">${esc(metaParts.join(" · "))}</div>
+        ${messageTags(m)}
+        ${m.work_id ? `<div class="review-actions"><code>${esc(m.work_id)}</code> ${historyBtn} ${actionBtn}</div>` : ""}
       </div>
       <div class="section-kicker">收到消息</div>
       <div class="text-box">${turnBody(m)}</div>
@@ -4673,7 +4715,7 @@ async function loadWorks(more = false) {
       <button type="button" class="msg-row work-row ${w.work_id===selectedWorkId?'active':''}" data-id="${esc(w.work_id)}" onclick="selectWork(this.dataset.id)">
         <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><span class="msg-time">${w.turns} 轮 · ${fmtTime(w.updated_at)}</span></span>
         <span class="msg-excerpt" style="display:block">${esc(w.source_chat_name)} · ${esc(stripMarkdownPreview(w.summary,100))}</span>
-        <span class="msg-tags">${reviewTags(w.bot_id, w.access, w.status)}</span>
+        <span class="msg-tags">${workTags(w)}</span>
       </button>`).join("") + (workCursor ? '<button class="btn more-rows" onclick="loadWorks(true)">加载更多</button>' : "");
     if (!more) await loadWorkDetail();
   } catch(e) {
@@ -4702,26 +4744,29 @@ function workHeading(w) {
   const eng=w.engine||"codex";
   const key=JSON.stringify([w,fromReview,!!configCache?.orca_available]);
   if (head.dataset.key===key && head.firstElementChild) return;
-  if (head.contains(document.activeElement) && head.querySelector("select")) return;
   const expanded=head.querySelector("details")?.open;
   head.dataset.key=key;
+  const explanation = w.closed ? "话题已关闭，后续消息不会自动续接此事项。"
+    : w.status === "terminated" ? "本轮已停止，后续消息仍可继续跟进。" : "";
+  const copy = `<button class="btn" onclick="copyWorkHandoff('${id}')">复制上下文</button>`;
   const manage = w.taken_over
     ? `<button class="btn" onclick="releaseWorkTakeover('${id}')">交回 Bot</button>`
     : configCache?.orca_available ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>` : "";
   head.innerHTML=`<button class="btn back-list" onclick="document.getElementById('view-works').classList.remove('reading')">‹ 返回事项</button>
     <h3>${esc(w.title || id)}</h3>
-    <div class="work-meta">${reviewTags(w.bot_id, w.access, w.status)}
+    <div class="work-meta">${workTags(w)}
       <span>${esc(w.source_chat_name)}</span><code>${id}</code><span>${w.turns} 轮</span>
       ${fromReview?'<button class="btn" onclick="switchTab(\'messages\')">返回审查</button>':''}
-      <details ${expanded?'open':''} ontoggle="if(this.open) loadWorkModels('${id}')">
+      ${w.closed ? copy : `<details ${expanded?'open':''} ontoggle="if(this.open) loadWorkModels('${id}')">
         <summary>事项管理</summary>
         <div class="work-actions"><span>${esc(scopeLabel(w.visibility_scope))}</span>
           <select aria-label="事项引擎" id="wk-eng-${id}" onchange="onWorkSessionModelChange('${id}',true)">${renderEngineOptionsHTML(eng,true)}</select>
           <select aria-label="事项模型" id="wk-mdl-${id}" onchange="onWorkSessionModelChange('${id}',false)"></select>
-          <button class="btn" onclick="copyWorkHandoff('${id}')">复制上下文</button>${manage}
+          ${copy}${manage}
         </div>
-      </details>
-    </div>`;
+      </details>`}
+    </div>
+    ${explanation ? `<div class="work-meta">${explanation}</div>` : ""}`;
 }
 
 async function loadWorkModels(id) {
@@ -4744,7 +4789,7 @@ function turnHTML(t) {
   const approval={pending:"等待审批",approved:"已批准",rejected:"未批准",expired:"已过期"}[t.approval_state];
   const result=t.status==="running"?"正在处理…":t.status==="taken_over"?"Orca 已接管，机器人暂停回复":t.status==="cancelled"?"本轮已停止":"暂无回复";
   const label=t.status==="failed" && !t.replied_at?"发送失败，未送达":t.status==="failed"?"执行异常":"";
-  const reply=t.status==="pending_approval"||t.approval_state==="rejected"||t.approval_state==="expired"?"":t.reply_text;
+  const reply=t.replied_at && t.status!=="pending_approval" ? t.reply_text : "";
   return `<section class="turn" data-record="${esc(t.record_id)}">
     <div class="history-label"><b>${esc(displaySenderName(t))}</b><time>${fmtTime(t.created_at)}</time>${reviewBadge(ROUTE_META[t.route], "意图类型")}</div>
     <div class="turn-bubble">${turnBody(t)}</div>
@@ -9082,8 +9127,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.24")
-    : `已暂停 · ${svc.version || "v0.2.24"}`;
+    ? (svc.version || "v0.2.25")
+    : `已暂停 · ${svc.version || "v0.2.25"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

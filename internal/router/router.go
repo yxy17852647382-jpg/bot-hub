@@ -881,11 +881,15 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		}
 	}
 	if newTopic {
+		if err := r.store.CloseActiveChatWorkItems(bot.BotID, msg.ChatID); err != nil {
+			controlReply("关闭原话题失败，请稍后重试。", !isP2P)
+			review.Status, review.Note = "failed", "关闭原话题失败"
+			return
+		}
 		r.cancelChatRunning(bot.BotID, msg.ChatID)
 		r.exec.CloseScopePrefix(bot.BotID, "chat:"+msg.ChatID+":")
 		r.ctxBuf.Reset(bot.BotID, msg.ChatID)
 		_ = r.store.ResetConversationContext(bot.BotID, msg.ChatID)
-		_ = r.store.CloseActiveChatWorkItems(bot.BotID, msg.ChatID)
 		r.resetMu.Lock()
 		r.chatReset[bot.BotID+"|"+msg.ChatID] = time.Now()
 		r.resetMu.Unlock()

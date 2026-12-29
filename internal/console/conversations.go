@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
@@ -51,8 +52,21 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取对话失败", 500)
 		return
 	}
+	var platforms map[string]string
+	if f.WorkID == "" {
+		platforms = botPlatformMap(s.cfg.BotsSnapshot())
+	}
 	for i := range page.Items {
 		m := &page.Items[i]
+		if f.WorkID == "" {
+			// 钉钉托管草稿带 dt: 前缀，原始接收记录按机器人所属平台识别。
+			m.Platform = platforms[m.BotID]
+			if strings.HasPrefix(m.ChatID, "dt:") {
+				m.Platform = im.PlatformDingTalk
+			} else if m.Platform == "" && (strings.HasPrefix(m.ChatID, "oc_") || strings.HasPrefix(m.TriggerMessageID, "om_")) {
+				m.Platform = im.PlatformFeishu
+			}
+		}
 		if m.Source == "personal" {
 			continue
 		}
@@ -74,19 +88,11 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": page.Items, "counts": page.Counts, "next_cursor": page.Next, "events": events})
 }
 
-func validWorkStatus(status string) bool {
-	switch status {
-	case "", "running", "done", "failed", "cancelled", "taken_over", "closed":
-		return true
-	}
-	return false
-}
-
 func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 	f := conversationFilter(r)
 	f.Route = r.URL.Query().Get("access")
 	f.WorkID = r.URL.Query().Get("work_id")
-	if (f.Route != "" && f.Route != "read" && f.Route != "write") || !validWorkStatus(f.Status) {
+	if (f.Route != "" && f.Route != "read" && f.Route != "write") || !store.ValidWorkStatus(f.Status) {
 		http.Error(w, "无效的事项筛选条件", 400)
 		return
 	}

@@ -31,7 +31,7 @@ type messageCounts struct {
 
 func (m *messageCounts) add(outcome string) {
 	if m.Statuses == nil {
-		m.Statuses = newReviewCounts()
+		m.Statuses = newStatusCounts(reviewStatuses)
 	}
 	m.Total++
 	m.Statuses[outcome]++
@@ -176,7 +176,7 @@ func (s *Store) collectMessages(out *MonitorStats, since time.Time, platforms ma
 		}
 		starts[i] = start.Unix()
 		out.Timeline[i].Label = start.Format(format)
-		out.Timeline[i].Statuses = newReviewCounts()
+		out.Timeline[i].Statuses = newStatusCounts(reviewStatuses)
 	}
 
 	rows, err := s.db.Query(reviewCTE(false)+`SELECT created_at,bot_id,chat_id,chat_type,
@@ -289,10 +289,10 @@ func (s *Store) QueryMonitorStats(window string, platforms map[string]string) (M
 		RecentErrors: []MonitorAlert{},
 	}
 
-	out.Statuses = newReviewCounts()
+	out.Statuses = newStatusCounts(reviewStatuses)
 
 	// 直接计数，避免从有条数上限的工作事项列表反推总数。
-	if rows, err := s.db.Query("SELECT bot_id,count(*) FROM work_sessions WHERE status IN ('running','pending_approval','taken_over') OR taken_over=1 GROUP BY bot_id"); err == nil {
+	if rows, err := s.db.Query("SELECT bot_id,count(*) FROM work_sessions WHERE " + workStatus + "='running' GROUP BY bot_id"); err == nil {
 		for rows.Next() {
 			var id string
 			var n int
