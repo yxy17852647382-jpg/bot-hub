@@ -137,7 +137,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.28"
+	return "v0.2.29"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -369,8 +369,10 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleGetConfig(w, r)
 	case path == "/api/models" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, executor.DiscoverModels(s.cfg, r.URL.Query().Get("refresh") == "1"))
-	case path == "/api/messages" && r.Method == http.MethodGet:
+	case (path == "/api/messages" || path == "/api/messages/topic") && r.Method == http.MethodGet:
 		s.handleListMessages(w, r)
+	case path == "/api/messages/card/refresh" && r.Method == http.MethodPost:
+		s.handleRefreshReviewCard(w, r)
 	case path == "/api/approvals/target" && r.Method == http.MethodGet:
 		s.handleWorkApproval(w, r)
 	case path == "/api/approvals" && r.Method == http.MethodGet:

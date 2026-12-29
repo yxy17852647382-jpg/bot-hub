@@ -289,6 +289,7 @@ func (m *Manager) GetOAuthSession(id string) (*feishu.UserDeviceAuthSession, boo
 
 func (m *Manager) Start(ctx context.Context) {
 	m.startWorkers(ctx)
+	go m.watchReviewCards(ctx)
 	// Independent polling loop for Feishu personal custody
 	go func() {
 		for {
@@ -678,7 +679,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 				item.Text = "[文件]"
 			}
 		}
-		msg := im.IncomingMessage{Platform: im.PlatformFeishu, ChatID: cid, ChatType: item.ChatType, ChatName: item.ChatName,
+		msg := im.IncomingMessage{Platform: im.PlatformFeishu, RootID: item.RootID, ParentID: item.ParentID, ThreadID: item.ThreadID, ChatID: cid, ChatType: item.ChatType, ChatName: item.ChatName,
 			MessageID: item.MessageID, MessageType: item.MessageType, SenderType: item.SenderType, SenderName: item.SenderName,
 			SenderOpenID: item.SenderOpenID, Text: item.Text, CreateTimeMs: item.CreateTimeMs, Mentions: item.Mentions}
 		policy, handle, err := m.receivePersonal(pc, rules, msg, feishuGroupSilence(item, ownerOpenID, pc.IgnoreAtAll))

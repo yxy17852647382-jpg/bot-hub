@@ -469,7 +469,7 @@ func (r *Router) workLock(workID string) *sync.Mutex {
 }
 
 // 不保存回调原文、会话凭据和控制台密钥。
-func (r *Router) reviewText(text string) string {
+func (r *Router) RedactReviewText(text string) string {
 	if key := r.cfg.ConsoleSnapshot().WebKey; key != "" {
 		text = strings.ReplaceAll(text, key, "[已隐藏]")
 	}
@@ -494,8 +494,15 @@ func (r *Router) Receive(msg im.IncomingMessage, bot config.BotConfig, source st
 	}
 	m := store.MessageRecord{Source: source, BotID: bot.BotID, ChatID: msg.ChatID, ChatType: msg.ChatType, ChatName: msg.ChatName,
 		SenderName: name, IsOwner: !im.IsBotSender(msg.SenderType, msg.SenderOpenID) && bot.OwnerOpenID != "" && msg.SenderOpenID == bot.OwnerOpenID,
-		TriggerMessageID: msg.MessageID, TriggerText: r.reviewText(text), CreatedAt: messageTime(msg)}
+		TriggerMessageID: msg.MessageID, TriggerText: r.RedactReviewText(text), CreatedAt: messageTime(msg)}
 	fresh, err := r.store.ReceiveMessage(m)
+	if err == nil && fresh && im.NormalizePlatform(msg.Platform) == im.PlatformFeishu {
+		link := store.ReviewLink{BotID: bot.BotID, ChatID: msg.ChatID, MessageID: msg.MessageID, Source: source,
+			RootID: msg.RootID, ParentID: msg.ParentID, ThreadID: msg.ThreadID, Card: msg.MessageType == "interactive"}
+		if linkErr := r.store.TrackReview(link); linkErr != nil {
+			log.Printf("记录飞书审查话题失败：%v", linkErr)
+		}
+	}
 	return m, fresh, err
 }
 
@@ -987,7 +994,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		for _, bm := range batch {
 			ids = append(ids, bm.MessageID)
 		}
-		if err := r.store.MergeBotReceipts(bot.BotID, msg.MessageID, r.reviewText(msg.Text), ids); err != nil {
+		if err := r.store.MergeBotReceipts(bot.BotID, msg.MessageID, r.RedactReviewText(msg.Text), ids); err != nil {
 			log.Printf("合并接收记录失败：%v", err)
 			return
 		}
@@ -1091,7 +1098,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			SenderName:       senderName,
 			IsOwner:          isOwner,
 			TriggerMessageID: msg.MessageID,
-			TriggerText:      r.reviewText(cleanText),
+			TriggerText:      r.RedactReviewText(cleanText),
 			Route:            existingRoute,
 			CreatedAt:        messageTime(msg),
 			ThreadKey:        memoryThread,
@@ -1315,7 +1322,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			SenderName:       senderName,
 			IsOwner:          isOwner,
 			TriggerMessageID: msg.MessageID,
-			TriggerText:      r.reviewText(cleanText),
+			TriggerText:      r.RedactReviewText(cleanText),
 			Route:            "casual",
 			WorkID:           workID,
 			ThreadKey:        memoryThread,
@@ -1394,7 +1401,7 @@ func (r *Router) requestWriteApproval(
 		SenderOpenID:     msg.SenderOpenID,
 		SenderName:       senderName,
 		TriggerMessageID: msg.MessageID,
-		TriggerText:      r.reviewText(cleanText),
+		TriggerText:      r.RedactReviewText(cleanText),
 		Route:            "write",
 		RecordID:         appr.ActionID,
 		CreatedAt:        messageTime(msg),

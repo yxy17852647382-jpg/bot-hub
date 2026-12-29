@@ -28,7 +28,13 @@ func conversationFilter(r *http.Request) store.ConversationFilter {
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	f := conversationFilter(r)
 	var events []store.WorkEvent
-	if r.URL.Path == "/api/works/history" {
+	if r.URL.Path == "/api/messages/topic" {
+		f = store.ConversationFilter{BotID: f.BotID, TopicRecordID: r.URL.Query().Get("record_id"), Before: f.Before, Limit: 100}
+		if f.BotID == "" || f.TopicRecordID == "" {
+			http.Error(w, "缺少话题定位信息", http.StatusBadRequest)
+			return
+		}
+	} else if r.URL.Path == "/api/works/history" {
 		q := r.URL.Query()
 		f = store.ConversationFilter{BotID: f.BotID, WorkID: q.Get("work_id"), Limit: 30, Before: q.Get("before")}
 		if f.BotID == "" || f.WorkID == "" {
@@ -202,4 +208,18 @@ func (s *Server) handleTurnImage(w http.ResponseWriter, r *http.Request) {
 	if _, err = file.Seek(0, io.SeekStart); err == nil {
 		_, _ = io.Copy(w, file)
 	}
+}
+
+func (s *Server) handleRefreshReviewCard(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	link, err := s.store.ReviewCardForRecord(q.Get("bot_id"), q.Get("record_id"))
+	if err != nil {
+		http.Error(w, "未找到审查卡片", http.StatusNotFound)
+		return
+	}
+	if s.custody == nil || s.custody.RefreshReviewCards(r.Context(), []store.ReviewLink{link}, false) != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "暂时无法刷新卡片，已保留上次内容"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

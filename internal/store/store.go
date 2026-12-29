@@ -89,6 +89,9 @@ func (s *Store) Publish(eventType string, data any) {
 
 func (s *Store) initSchema() error {
 	stmts := []string{
+		reviewCardSchema,
+		`CREATE INDEX IF NOT EXISTS idx_feishu_review_due ON feishu_review(next_at) WHERE next_at>0`,
+		`CREATE INDEX IF NOT EXISTS idx_feishu_review_root ON feishu_review(bot_id,chat_id,root_id)`,
 		`CREATE TABLE IF NOT EXISTS intent_events (
 			record_id TEXT PRIMARY KEY,
 			source TEXT NOT NULL DEFAULT 'bot',
@@ -394,6 +397,10 @@ type TurnMedia struct {
 }
 
 type MessageRecord struct {
+	InitialText      string      `json:"initial_text,omitempty"`
+	IsCard           bool        `json:"is_card,omitempty"`
+	CardUpdatedAt    float64     `json:"card_updated_at,omitempty"`
+	HasTopic         bool        `json:"has_topic,omitempty"`
 	Platform         string      `json:"platform,omitempty"`
 	Source           string      `json:"source"`
 	Media            []TurnMedia `json:"media,omitempty"`

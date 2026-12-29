@@ -111,7 +111,7 @@ func (r *Router) executeWorkTurn(
 		RecordID: recordID, CreatedAt: messageTime(msg), BotID: bot.BotID,
 		ChatID: msg.ChatID, ChatType: msg.ChatType, ChatName: chatName,
 		SenderOpenID: msg.SenderOpenID, SenderName: senderName, IsOwner: isOwner,
-		TriggerMessageID: msg.MessageID, TriggerText: r.reviewText(cleanText), ThreadKey: thread,
+		TriggerMessageID: msg.MessageID, TriggerText: r.RedactReviewText(cleanText), ThreadKey: thread,
 		Route: access, WorkID: item.WorkID, ApprovalID: approvalID,
 		Status: "running", Backend: "local",
 	}

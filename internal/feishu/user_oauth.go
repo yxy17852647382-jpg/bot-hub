@@ -522,6 +522,7 @@ func (s *UserOAuthStore) SearchUsers(ctx context.Context, token, brand, query st
 
 type UserSearchMessage struct {
 	RootID, ParentID string
+	ThreadID         string
 	MessageID        string
 	ChatID           string
 	ChatType         string
@@ -607,7 +608,9 @@ func parseUserMessage(m map[string]any, messageID, fallbackChatType string) (*Us
 	}
 	root, _ := m["root_id"].(string)
 	parent, _ := m["parent_id"].(string)
+	thread, _ := m["thread_id"].(string)
 	return &UserSearchMessage{
+		ThreadID:  thread,
 		MessageID: messageID,
 		RootID:    root, ParentID: parent,
 		ChatID:       chatID,

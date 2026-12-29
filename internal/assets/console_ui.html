@@ -1040,6 +1040,17 @@
     padding: 12px 14px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; color: var(--ink);
   }
 
+  .topic-entry { margin:12px 0; padding:13px 15px; border:1px solid var(--border-soft); border-radius:10px; background:var(--surface-subtle); }
+  .topic-entry.current { background:#f6fcfb; border-color:#a2d7ce; }
+  .topic-line { display:flex; align-items:center; flex-wrap:wrap; gap:5px 9px; color:var(--ink-3); font-size:11.5px; overflow-wrap:anywhere; }
+  .topic-line b { font-size:13px; color:var(--ink); }
+  .topic-content { margin-top:9px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13.5px; line-height:1.75; }
+  .topic-original { margin-top:8px; color:var(--ink-2); }
+  .topic-original summary { width:fit-content; cursor:pointer; font-size:12px; }
+  .topic-content a, .card-refresh { color:var(--sky-ink); }
+  .card-refresh { margin-left:auto; font:inherit; cursor:pointer; padding:3px 0; background:none; border:none; }
+  .card-refresh:hover { text-decoration:underline; }
+  .card-refresh:disabled { opacity:.6; }
   .msg-media-grid {
     display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px;
   }
@@ -2634,7 +2645,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.28</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.29</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -3813,9 +3824,89 @@ function selectMessage(id) {
   renderDetail(messagesCache.find(x => x.record_id === id));
 }
 
+// 卡片保留可见文字与网页链接，不插入原始 HTML 或执行卡片动作。
+function reviewCardBody(text) {
+  const chunks = [];
+  for (const line of String(text || "").split("\n")) {
+    let html = "", pos = 0;
+    for (const m of line.matchAll(/\[([^\]\n]{1,300})\]\((https?:\/\/[^\s<>"]+)\)|(https?:\/\/[^\s<>"，。；、）]+)/gi)) {
+      const href = safeHref(m[2] || m[3]);
+      html += esc(line.slice(pos,m.index));
+      html += href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${esc(m[1] || m[3])}</a>` : esc(m[0]);
+      pos = m.index + m[0].length;
+    }
+    chunks.push(html + esc(line.slice(pos)));
+  }
+  return chunks.join("\n");
+}
+
+function reviewEntry(m, current, topic) {
+  const updated = m.card_updated_at && Math.floor(m.card_updated_at)>Math.floor(m.created_at)
+    ? `<span>已更新 ${fmtTime(m.card_updated_at)}</span>` : "";
+  const refresh = m.is_card ? `<button class="card-refresh" data-record="${esc(m.record_id)}" data-bot="${esc(m.bot_id)}" onclick="refreshReviewCard(this)">刷新卡片</button>` : "";
+  const body = m.is_card ? reviewCardBody(m.trigger_text) : turnBody(m);
+  if (!topic && !m.is_card) return `<div class="section-kicker">收到消息</div><div class="text-box">${body}</div>`;
+  return `<article class="topic-entry ${topic && current ? 'current' : ''}">
+    <div class="topic-line"><b>${esc(displaySenderName(m))}</b><time>${fmtTime(m.created_at)}</time>
+      ${m.is_card?'<span class="badge badge-blue">卡片</span>':""}
+      ${topic && current?'<span class="badge badge-teal">当前消息</span>':""}${updated}${refresh}
+    </div><div class="topic-content">${body}</div>
+    ${m.initial_text ? `<details class="topic-original"><summary>首次收到的内容</summary><div class="topic-content">${esc(m.initial_text)}</div></details>` : ""}
+  </article>`;
+}
+
+async function refreshReviewCard(btn) {
+  const params = new URLSearchParams({record_id:btn.dataset.record,bot_id:btn.dataset.bot});
+  btn.disabled=true;
+  btn.textContent="刷新中…";
+  try {
+    await api("/api/messages/card/refresh?"+params,{method:"POST"});
+    toast("已获取最新卡片");
+    if (currentTab==="messages") await loadMessages();
+  } catch (e) {
+    toast("刷新失败，已保留上次内容");
+  } finally {
+    btn.disabled=false;
+    btn.textContent="刷新卡片";
+  }
+}
+
+async function loadReviewTopic(m,host) {
+  const params = new URLSearchParams({record_id:m.record_id,bot_id:m.bot_id});
+  const request = ++host.request;
+  try {
+    const rows=[];
+    let cursor="";
+    do {
+      params.set("cursor",cursor);
+      const res=await api("/api/messages/topic?"+params);
+      if (!host.isConnected || request!==host.request) return;
+      rows.push(...res.items);
+      cursor=res.next_cursor;
+    } while (cursor && (rows.length<host.limit || !rows.some(x=>x.record_id===m.record_id)));
+    if (rows.length<2) return;
+    const html=`<div class="section-kicker">话题消息 · ${rows.length} 条</div>`+
+      (cursor?'<button class="btn more-rows">加载更早消息</button>':"")+
+      rows.reverse().map(row=>reviewEntry(row,row.record_id===m.record_id,true)).join("");
+    if (host.rendered===html) return;
+    host.innerHTML=html;
+    host.rendered=html;
+    if (cursor) host.querySelector(".more-rows").onclick=()=>{host.limit+=100;loadReviewTopic(m,host)};
+  } catch (e) {
+    if (host.isConnected && request===host.request && !host.rendered) {
+      host.innerHTML=reviewEntry(m,true,false)+'<div class="section-kicker">话题读取失败，已显示当前消息</div>';
+    }
+  }
+}
+
 function renderDetail(m) {
   const box = document.getElementById("msg-detail");
   if (!m) return;
+  const previousTopic=box.querySelector(".review-body");
+  if (m.has_topic && previousTopic?.record===m.record_id && previousTopic.snapshot===JSON.stringify(m)) {
+    loadReviewTopic(m,previousTopic);
+    return;
+  }
   const hasOrca = !!(configCache && configCache.orca_available);
   const historyBtn = m.work_id ? `<button class="btn" onclick="openWorkHistory('${esc(m.work_id)}','${esc(m.record_id)}')">查看所属事项 ↗</button>` : "";
   const actionBtn = (m.work_open && hasOrca && m.approval_state!=="pending")
@@ -3833,13 +3924,20 @@ function renderDetail(m) {
         ${messageTags(m)}
         ${m.work_id ? `<div class="review-actions"><code>${esc(m.work_id)}</code> ${historyBtn} ${actionBtn}</div>` : ""}
       </div>
-      <div class="section-kicker">收到消息</div>
-      <div class="text-box">${turnBody(m)}</div>
+      <div class="review-body">${reviewEntry(m,true,false)}</div>
       ${reply ? `<div class="section-kicker">已发送回复</div><div class="text-box">${esc(reply)}</div>` : ""}
       <div class="section-kicker">${m.status==="silent" ? "静默原因" : "分流与执行说明"}</div>
       <div class="text-box">${esc(m.note || "-")}</div>
     </div>
   `;
+  if (m.has_topic) {
+    const host=box.querySelector(".review-body");
+    host.record=m.record_id;
+    host.snapshot=JSON.stringify(m);
+    host.limit=100;
+    host.request=0;
+    loadReviewTopic(m,host);
+  }
 }
 
 function stripMarkdownPreview(text, maxLen = 160) {
@@ -9248,8 +9346,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.28")
-    : `已暂停 · ${svc.version || "v0.2.28"}`;
+    ? (svc.version || "v0.2.29")
+    : `已暂停 · ${svc.version || "v0.2.29"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

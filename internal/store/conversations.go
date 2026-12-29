@@ -10,6 +10,7 @@ import (
 
 // 对话审查和事项历史共用同一轮收发。翻页定位在时间和唯一编号上。
 type ConversationFilter struct {
+	TopicRecordID                                                 string
 	BotID, WorkID, Route, Status, ChatType, Source, Query, Before string
 	ChatID, Window                                                string
 	Limit                                                         int
@@ -247,9 +248,17 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 	cte := reviewCTE(f.WorkID != "")
 	if f.WorkID == "" {
 		out.Counts = newStatusCounts(reviewStatuses)
+		cte += reviewDisplay
+	} else {
+		cte += `, displayed AS (SELECT *,trigger_text display_text,'' initial_text,0 is_card,0 card_updated_at,0 has_topic FROM review) `
 	}
 	where := " WHERE 1=1"
 	var args []any
+	if f.TopicRecordID != "" && f.WorkID == "" {
+		where += ` AND EXISTS (SELECT 1 FROM displayed anchor WHERE anchor.record_id=? AND anchor.bot_id=t.bot_id
+			AND anchor.chat_id=t.chat_id AND (anchor.topic_root=t.topic_root OR (anchor.thread_id<>'' AND anchor.thread_id=t.thread_id)))`
+		args = append(args, f.TopicRecordID)
+	}
 	for _, p := range []struct{ key, value string }{{"source", f.Source}, {"bot_id", f.BotID}, {"work_id", f.WorkID}, {"chat_type", f.ChatType}, {"route", f.Route}} {
 		if p.value != "" || (p.key == "bot_id" && f.ChatID != "") {
 			where += " AND t." + p.key + "=?"
@@ -266,10 +275,10 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		args = append(args, monitorSince(time.Now(), f.Window).Unix())
 	}
 	if f.Query != "" {
-		where += " AND instr(lower(t.sender_name||' '||t.chat_name||' '||t.trigger_text||' '||t.reply_text||' '||t.work_id||' '||t.approval_id||' '||t.record_id||' '||t.detail),?)>0"
+		where += " AND instr(lower(t.sender_name||' '||t.chat_name||' '||t.display_text||' '||t.initial_text||' '||t.reply_text||' '||t.work_id||' '||t.approval_id||' '||t.record_id||' '||t.detail),?)>0"
 		args = append(args, strings.ToLower(f.Query))
 	}
-	if err := s.countStatuses(out.Counts, cte+"SELECT t.outcome,count(*) FROM review t"+where+" GROUP BY 1", args); err != nil {
+	if err := s.countStatuses(out.Counts, cte+"SELECT t.outcome,count(*) FROM displayed t"+where+" GROUP BY 1", args); err != nil {
 		return out, err
 	}
 	if f.Status != "" {
@@ -281,10 +290,10 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		args = append(args, f.Before)
 	}
 	rows, err := s.db.Query(cte+`SELECT t.record_id,t.created_at,t.bot_id,t.chat_id,t.chat_name,t.chat_type,t.sender_name,t.is_owner,
-	t.trigger_message_id,t.trigger_text,t.route,t.outcome,t.reply_text,t.reaction,t.detail,t.model_label,t.work_id,t.backend,t.approval_id,t.duration_ms,t.replied_at,
-	t.approval_state,t.decided_at,t.approval_expires,t.approval_scope,t.approval_actor,t.media_json,t.source,
+	t.trigger_message_id,t.display_text,t.initial_text,t.route,t.outcome,t.reply_text,t.reaction,t.detail,t.model_label,t.work_id,t.backend,t.approval_id,t.duration_ms,t.replied_at,
+	t.approval_state,t.decided_at,t.approval_expires,t.approval_scope,t.approval_actor,t.media_json,t.source,t.is_card,t.card_updated_at,t.has_topic,
 	EXISTS(SELECT 1 FROM work_sessions w WHERE w.work_id=t.work_id AND w.bot_id=t.bot_id AND w.status!='closed')
-	FROM review t`+where+
+	FROM displayed t`+where+
 		" ORDER BY t.created_at DESC,t.record_id DESC LIMIT ?", append(args, f.Limit+1)...)
 	if err != nil {
 		return out, err
@@ -297,7 +306,7 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		}
 		var m MessageRecord
 		var media string
-		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &m.ApprovalExpires, &m.ApprovalScope, &m.ApprovalActor, &media, &m.Source, &m.WorkOpen); err != nil {
+		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.InitialText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &m.ApprovalExpires, &m.ApprovalScope, &m.ApprovalActor, &media, &m.Source, &m.IsCard, &m.CardUpdatedAt, &m.HasTopic, &m.WorkOpen); err != nil {
 			return out, err
 		}
 		if err := json.Unmarshal([]byte(media), &m.Media); err != nil {
