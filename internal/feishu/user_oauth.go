@@ -536,42 +536,6 @@ type UserSearchMessage struct {
 	CreateTimeMs     int64
 }
 
-func (s *UserOAuthStore) SearchPersonalMessages(ctx context.Context, token, brand, chatType, ownerOpenID string, isAtMe bool, since time.Time) ([]UserSearchMessage, error) {
-	_, openBase := oauthDomains(brand)
-	u := openBase + "/open-apis/search/v2/message?user_id_type=open_id&page_size=25"
-	reqBody := map[string]any{
-		"query":      "",
-		"start_time": strconv.FormatInt(since.Unix(), 10),
-		"end_time":   strconv.FormatInt(time.Now().Unix()+5, 10),
-	}
-	if chatType == "p2p" {
-		reqBody["chat_type"] = "p2p_chat"
-	} else {
-		reqBody["chat_type"] = "group_chat"
-	}
-	if isAtMe && ownerOpenID != "" {
-		reqBody["at_chatter_ids"] = []string{ownerOpenID}
-	}
-	res, err := s.doUserJSON(ctx, http.MethodPost, u, token, reqBody)
-	if err != nil {
-		return nil, err
-	}
-	data, _ := res["data"].(map[string]any)
-	rawIDs, _ := data["items"].([]any)
-	out := make([]UserSearchMessage, 0, len(rawIDs))
-	for _, rawID := range rawIDs {
-		mid, _ := rawID.(string)
-		if strings.TrimSpace(mid) == "" {
-			continue
-		}
-		detail, err := s.getMessageDetailAsUser(ctx, token, openBase, mid, chatType)
-		if err == nil && detail != nil {
-			out = append(out, *detail)
-		}
-	}
-	return out, nil
-}
-
 func (s *UserOAuthStore) MessageSender(ctx context.Context, token, brand, chatID, mid, uid string) string {
 	_, base := oauthDomains(brand)
 	msg, err := s.getMessageDetailAsUser(ctx, token, base, mid, "")
@@ -602,6 +566,10 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 	if !ok {
 		return nil, fmt.Errorf("invalid message item")
 	}
+	return parseUserMessage(m, messageID, fallbackChatType)
+}
+
+func parseUserMessage(m map[string]any, messageID, fallbackChatType string) (*UserSearchMessage, error) {
 	if deleted, _ := m["deleted"].(bool); deleted {
 		return nil, nil
 	}
@@ -634,6 +602,9 @@ func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, open
 	senderType, _ := senderMap["sender_type"].(string)
 	senderName, _ := senderMap["sender_name"].(string)
 	createMs := parseFeishuTimestampMs(m["create_time"])
+	if chatID == "" || createMs <= 0 {
+		return nil, fmt.Errorf("消息详情缺少会话或创建时间")
+	}
 	root, _ := m["root_id"].(string)
 	parent, _ := m["parent_id"].(string)
 	return &UserSearchMessage{

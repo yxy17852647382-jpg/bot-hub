@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -525,40 +526,6 @@ func truncateRunesCustody(s string, max int) string {
 	return string(r[:max]) + "…"
 }
 
-func isFeishuGroupAtAllOnly(item feishu.UserSearchMessage, ownerOpenID, ownerDisplayName string) bool {
-	hasAtAll := false
-	hasDirectOwner := false
-	cleanOwnerName := strings.TrimSpace(ownerDisplayName)
-	for _, mt := range item.Mentions {
-		key := strings.TrimSpace(mt.Key)
-		oid := strings.TrimSpace(mt.OpenID)
-		name := strings.TrimSpace(mt.Name)
-		if key == "@_all" || strings.EqualFold(oid, "all") || name == "所有人" || strings.EqualFold(name, "all") {
-			hasAtAll = true
-			continue
-		}
-		if ownerOpenID != "" && oid != "" && oid == ownerOpenID {
-			hasDirectOwner = true
-		} else if cleanOwnerName != "" && cleanOwnerName != "我" && name != "" && strings.EqualFold(name, cleanOwnerName) {
-			hasDirectOwner = true
-		}
-	}
-	if hasDirectOwner {
-		return false
-	}
-	if hasAtAll {
-		return true
-	}
-	if strings.Contains(item.ContentRaw, `"@_all"`) || strings.Contains(item.ContentRaw, `"user_id":"all"`) ||
-		strings.Contains(item.Text, "@所有人") || strings.Contains(item.Text, "@_all") {
-		if cleanOwnerName != "" && cleanOwnerName != "我" && strings.Contains(strings.ToLower(item.Text), "@"+strings.ToLower(cleanOwnerName)) {
-			return false
-		}
-		return true
-	}
-	return false
-}
-
 func isDingTalkGroupAtAllOnly(text, ownerName string) bool {
 	hasAtAll := strings.Contains(text, "@所有人")
 	if !hasAtAll {
@@ -608,7 +575,7 @@ func formatChatContextPreview(lines []string, maxRunes int) string {
 	return strings.Join(kept, "\n")
 }
 
-// PollOnce runs one incremental check for personal DMs & @me group mentions via pure-Go Feishu OpenAPI.
+// PollOnce 同步飞书私聊和群聊，普通群消息只做规则审查。
 func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	if !m.hasBoundBot() {
 		return map[string]any{"ok": false, "error": "请先绑定至少一个飞书机器人"}, nil
@@ -648,7 +615,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		ownerOpenID = bot.OwnerOpenID
 	}
 
-	// 群聊搜索只返回提及本人消息，重启前后已由本人处理的待审卡需按会话回看。
+	// 核对重启前后已由本人处理的待审卡。
 	m.reconcileDrafts(ctx, tok, brand, ownerOpenID)
 	rules, err := m.store.ListPersonalRulesFor("feishu")
 	if err != nil {
@@ -658,39 +625,13 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	var lastErr error
 
 	if pc.DMEnabled {
-		since := time.Now().Add(-5 * time.Minute)
-		if pc.LastDMCursorTs > 0 {
-			since = time.Unix(int64(pc.LastDMCursorTs)-5, 0)
-		}
-		items, err := m.oauth.SearchPersonalMessages(ctx, tok, brand, "p2p", ownerOpenID, false, since)
-		if err != nil {
-			lastErr = err
-		} else {
-			allItems = append(allItems, items...)
-			v := pollCutoff
-			nextDMCursor = &v
-		}
+		allItems, nextDMCursor, lastErr = m.pollFeishuChannel(ctx, tok, brand, pc, "p2p", pc.LastDMCursorTs, pollCutoff)
 	}
-
 	if pc.GroupAtEnabled {
-		since := time.Now().Add(-5 * time.Minute)
-		if pc.LastGroupCursorTs > 0 {
-			since = time.Unix(int64(pc.LastGroupCursorTs)-5, 0)
-		}
-		items, err := m.oauth.SearchPersonalMessages(ctx, tok, brand, "group", ownerOpenID, true, since)
-		if err != nil {
-			lastErr = err
-		} else {
-			allItems = append(allItems, items...)
-			v := pollCutoff
-			nextGroupCursor = &v
-		}
-	}
-
-	if lastErr != nil && len(allItems) == 0 {
-		errMsg := fmt.Sprintf("拉取个人消息失败: %v", lastErr)
-		_ = m.store.UpdatePersonalRuntimeState("feishu", pollCutoff, nextDMCursor, nextGroupCursor, errMsg)
-		return map[string]any{"ok": false, "error": errMsg}, lastErr
+		items, next, err := m.pollFeishuChannel(ctx, tok, brand, pc, "group", pc.LastGroupCursorTs, pollCutoff)
+		allItems = append(allItems, items...)
+		nextGroupCursor = next
+		lastErr = errors.Join(lastErr, err)
 	}
 
 	clientForNames := m.router.BotClient(bot.BotID)
@@ -740,7 +681,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		msg := im.IncomingMessage{Platform: im.PlatformFeishu, ChatID: cid, ChatType: item.ChatType, ChatName: item.ChatName,
 			MessageID: item.MessageID, MessageType: item.MessageType, SenderType: item.SenderType, SenderName: item.SenderName,
 			SenderOpenID: item.SenderOpenID, Text: item.Text, CreateTimeMs: item.CreateTimeMs, Mentions: item.Mentions}
-		policy, handle, err := m.receivePersonal(pc, rules, msg, isFeishuGroupAtAllOnly(item, ownerOpenID, ownerDisplayName))
+		policy, handle, err := m.receivePersonal(pc, rules, msg, feishuGroupSilence(item, ownerOpenID, pc.IgnoreAtAll))
 		if err != nil {
 			return nil, err
 		}
@@ -820,6 +761,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		// Pull recent bidirectional conversation history for accurate context and owner-reply detection
 		history, histErr := m.oauth.ListChatMessagesAsUser(ctx, tok, brand, cid, 15)
 		if histErr != nil {
+			lastErr = errors.Join(lastErr, fmt.Errorf("读取会话历史失败: %w", histErr))
 			markDefer(b.chatType, earliest.CreateTimeMs)
 			continue
 		}
@@ -948,11 +890,11 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	}
 
 	// Never advance cursor past any debounced chat so the next poll picks up the full burst
-	if deferDMCursor > 0 && (nextDMCursor == nil || deferDMCursor < *nextDMCursor) {
+	if deferDMCursor > 0 && nextDMCursor != nil && deferDMCursor < *nextDMCursor {
 		v := deferDMCursor
 		nextDMCursor = &v
 	}
-	if deferGroupCursor > 0 && (nextGroupCursor == nil || deferGroupCursor < *nextGroupCursor) {
+	if deferGroupCursor > 0 && nextGroupCursor != nil && deferGroupCursor < *nextGroupCursor {
 		v := deferGroupCursor
 		nextGroupCursor = &v
 	}
@@ -961,8 +903,10 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	if lastErr != nil {
 		errStr = lastErr.Error()
 	}
-	_ = m.store.UpdatePersonalRuntimeState("feishu", pollCutoff, nextDMCursor, nextGroupCursor, errStr)
-	return map[string]any{"ok": true, "checked": len(allItems), "created": created}, nil
+	if err := m.store.UpdatePersonalRuntimeState("feishu", pollCutoff, nextDMCursor, nextGroupCursor, errStr); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": lastErr == nil, "error": errStr, "checked": len(allItems), "created": created}, lastErr
 }
 
 // PollDingTalkOnce performs incremental personal DingTalk custody polling via official dws CLI.
@@ -1055,7 +999,11 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		msg := im.IncomingMessage{Platform: im.PlatformDingTalk, ChatID: it.ChatID, ChatType: it.ChatType, ChatName: it.ChatName,
 			MessageID: it.MessageID, MessageType: it.MessageType, SenderType: it.SenderType, SenderName: it.SenderName,
 			SenderOpenID: it.SenderID, Text: it.Text, CreateTimeMs: it.CreateMs}
-		policy, handle, err := m.receivePersonal(pc, rules, msg, isDingTalkGroupAtAllOnly(it.Text, ownerName))
+		var silence string
+		if pc.IgnoreAtAll && it.ChatType != "p2p" && isDingTalkGroupAtAllOnly(it.Text, ownerName) {
+			silence = im.RuleSilence("忽略 @所有人", "未单独点名本人")
+		}
+		policy, handle, err := m.receivePersonal(pc, rules, msg, silence)
 		if err != nil {
 			return nil, err
 		}

@@ -52,7 +52,7 @@ func (m *Manager) policyFor(pc store.PersonalCustodyConfig, rules []store.Person
 	return personalPolicy{bot: bot, mode: mode, allowCasual: casual}
 }
 
-func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.PersonalCustodyRule, msg im.IncomingMessage, atAllOnly bool) (personalPolicy, bool, error) {
+func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.PersonalCustodyRule, msg im.IncomingMessage, silence string) (personalPolicy, bool, error) {
 	chat, mid := msg.ChatID, msg.MessageID
 	if msg.Platform == im.PlatformDingTalk {
 		chat = "dt:" + chat
@@ -72,8 +72,8 @@ func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.
 	switch {
 	case strings.EqualFold(msg.SenderType, "system"):
 		note = im.RuleSilence("系统通知", "当前消息无需回复")
-	case pc.IgnoreAtAll && msg.ChatType != "p2p" && atAllOnly:
-		note = im.RuleSilence("忽略 @所有人", "未单独点名本人")
+	case silence != "":
+		note = silence
 	case strings.TrimSpace(msg.Text) == "":
 		note = im.RuleSilence("消息内容检查", "消息没有可处理的正文或附件")
 	case msg.ChatType != "p2p" && m.shouldYieldToBot(msg.Platform, msg.ChatID, msg.MessageID, msg.Text, msg.Mentions):

@@ -543,6 +543,28 @@ func (r *Router) HandleMessage(ctx context.Context, msg feishu.IncomingMessage) 
 	case !r.cfg.Policy.Enabled:
 		review.Note = im.RuleSilence("全局开关", "已暂停接收处理")
 	default:
+		// 群聊同步开启时，未点名机器人的普通消息不与相邻的指令合并，也不进入模型。
+		if msg.ChatType == "group" && im.NormalizePlatform(msg.Platform) == im.PlatformFeishu && !isBotMentioned(msg, bot) {
+			if pc := r.store.GetPersonalConfig(); pc.Enabled && pc.GroupAtEnabled {
+				rule := r.resolveGroupRule(bot, msg.ChatID)
+				client := r.BotClient(bot.BotID)
+				review.SenderName, review.ChatName = r.resolveDisplayNames(ctx, bot, client, msg, rule, false, review.IsOwner)
+				switch {
+				case rule.Role == "ignore":
+					review.Note = im.RuleSilence("屏蔽", "当前群已关闭响应")
+				case isOwnerMentioned(msg, bot):
+					review.Note = im.RuleSilence("个人托管优先", "消息点名了本人，机器人不重复回复")
+				default:
+					review.Note = im.RuleSilence("群聊未点名机器人", "未 @ 当前机器人，按规则静默")
+				}
+				r.finishReview(review)
+				if rule.Role != "ignore" {
+					msg.SenderName = review.SenderName
+					r.rememberGroupBatch(ctx, bot, client, []feishu.IncomingMessage{msg})
+				}
+				return
+			}
+		}
 		r.debouncer.Enqueue(msg)
 		return
 	}

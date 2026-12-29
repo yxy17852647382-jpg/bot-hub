@@ -27,6 +27,7 @@ var DefaultBotScopes = []string{
 	"im:message:update",
 	"im:message:recall",
 	"im:message.group_msg",
+	"im:message.group_msg.include_bot:read",
 	"im:message.group_at_msg:readonly",
 	"im:message.group_at_msg.include_bot:readonly",
 	"im:message.p2p_msg:readonly",
@@ -104,10 +105,10 @@ type QRRegistrationParams struct {
 }
 
 type QRReadyInfo struct {
-	URL         string `json:"url"`
-	ExpireIn    int    `json:"expire_in"`
-	ASCII       string `json:"ascii"`
-	PNGDataURI  string `json:"png_data_uri"`
+	URL        string `json:"url"`
+	ExpireIn   int    `json:"expire_in"`
+	ASCII      string `json:"ascii"`
+	PNGDataURI string `json:"png_data_uri"`
 }
 
 type QRRegistrationResult struct {
