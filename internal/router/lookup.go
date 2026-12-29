@@ -19,7 +19,7 @@ type lookup struct{ Kind, Project, Term, Revision string }
 
 const lookupInstructions = `
 本次只能由宿主代查。需要证据时先返回 {"lookups":[{"kind":"log","project":"仓库目录名","term":"提交关键词","revision":""}]}。每轮最多三项，共三轮，结果会返回本轮。可选 kind：
-projects 列出工作区直接子仓库；log 查询提交（term 可空）；grep 查代码字面量；show 查某提交的改动（revision 为提交短哈希）；deploy 查同名应用主站生产发布列表；errors 查近一天主站生产错误日志数量。project 只能为工作区内现有仓库名。默认使用本地 origin/HEAD，缺失时用 HEAD，不能将本地代码视作线上事实。其它资料无权限时明确缺口。最终结果 source 只填实际支持结论的资料编号，例如“资料1”。`
+projects 列出工作区直接子仓库；log 查询提交（term 可空）；grep 查代码字面量；show 查某提交的改动（revision 为提交短哈希）；deploy 查同名应用主站生产发布列表；errors 查近一天主站生产错误日志数量。project 只能为工作区内现有仓库名。默认使用本地 origin/HEAD，缺失时用 HEAD，不能将本地代码视作线上事实。其它资料无权限时明确缺口。最终结果 source 为字符串，只填实际支持结论的资料编号。单份示例“资料1”，多份示例“资料1, 资料2”，每个编号必须来自本轮成功查询。`
 
 var repoName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$")
 var commitID = regexp.MustCompile("^[a-fA-F0-9]{7,40}$")

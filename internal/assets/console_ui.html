@@ -3959,6 +3959,7 @@ function approvalStatusBadge(st) {
   if (st === "pending") return '<span class="badge badge-amber">待审批</span>';
   if (st === "approved") return '<span class="badge badge-blue">已批准</span>';
   if (st === "executed") return '<span class="badge badge-green">已执行</span>';
+  if (st === "ignored") return '<span class="badge badge-gray">已忽略</span>';
   if (st === "rejected") return '<span class="badge badge-rose">已拒绝</span>';
   if (st === "expired") return '<span class="badge badge-gray">已过期</span>';
   if (st === "cancelled") return '<span class="badge badge-gray">已取消</span>';
@@ -3991,6 +3992,14 @@ function jumpToPersonalDraftsInApprovals() {
   switchTab("approvals");
 }
 
+function writeApprovalActions(actionId, focused=false) {
+  const id = esc(actionId);
+  const agree = `<button class="btn btn-blue" onclick="decideApproval('${id}', 'approve', this)">${focused ? "同意写入" : "同意"}</button>`;
+  const reject = `<button class="btn btn-danger" onclick="decideApproval('${id}', 'reject', this)">拒绝</button>`;
+  const ignore = `<button class="btn" title="结束申请，不执行写入，也不通知发起人" onclick="decideApproval('${id}', 'ignore', this)">忽略</button>`;
+  return focused ? ignore + reject + agree : agree + reject + ignore;
+}
+
 function renderCodeApprovalCard(a) {
   return `
     <div class="card card-flush">
@@ -4018,8 +4027,7 @@ function renderCodeApprovalCard(a) {
         </div>
         <div class="item-actions">
           ${a.status === "pending"
-            ? `<button class="btn btn-blue" onclick="decideApproval('${esc(a.action_id)}', true)">同意</button>
-               <button class="btn btn-danger" onclick="decideApproval('${esc(a.action_id)}', false)">拒绝</button>`
+            ? writeApprovalActions(a.action_id)
             : `<span style="font-size:12px;color:var(--ink-3)">${esc(a.decided_by || "-")}${a.work_id ? " · " + esc(a.work_id) : ""}</span>`}
         </div>
       </div>
@@ -4157,8 +4165,7 @@ function renderFocusedApproval(a) {
     <dl>${fields.filter(([,v])=>v).map(([label,value])=>`<dt>${label}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
     <div class="item-actions">
       ${personal ? '<span>本次只批准写入，代发回复需要另行确认。</span>' : ""}
-      <button class="btn btn-danger" onclick="decideApproval('${esc(a.action_id)}',false)">拒绝</button>
-      <button class="btn btn-blue" onclick="decideApproval('${esc(a.action_id)}',true)">同意写入</button>
+      ${writeApprovalActions(a.action_id, true)}
     </div>
   </div>`;
 }
@@ -4265,15 +4272,19 @@ async function loadApprovals() {
   }
 }
 
-async function decideApproval(id, approve) {
+async function decideApproval(id, decision, button) {
+  const buttons = button.closest(".item-actions").querySelectorAll("button");
+  buttons.forEach(b => b.disabled = true);
   try {
-    const res = await api("/api/approvals/decide", { method: "POST", body: JSON.stringify({ action_id: id, approve }) });
+    const res = await api("/api/approvals/decide", { method: "POST", body: JSON.stringify({ action_id: id, decision }) });
     const st = (res && (res.status || (res.approval && res.approval.status))) || "";
     if (res && res.ok && st === "approved") toast("已批准并提交执行");
+    else if (res && res.ok && st === "ignored") toast("已忽略，未执行也未通知发起人");
     else if (res && res.ok && st === "rejected") toast("已拒绝该请求");
     else toast("审批未执行：" + ((res && (res.error || res.reason)) || st || "该审批单已处理或已过期"));
   } catch (e) {
     toast("操作失败：" + e.message);
+    buttons.forEach(b => b.disabled = false);
     if (currentTab === "approvals") loadApprovals();
     return;
   }
@@ -4960,7 +4971,7 @@ function latestTurn() {
 function workApproval(t) {
   if (!t.approval_id) return "";
   const state=t.approval_state;
-  const title={pending:"等待本人批准",approved:"写入已批准",rejected:"已拒绝，未写入",expired:"已过期，未写入",cancelled:"已取消，未写入"}[state] || "写入审批";
+  const title={pending:"等待本人批准",approved:"写入已批准",rejected:"已拒绝，未写入",ignored:"已忽略，未写入",expired:"已过期，未写入",cancelled:"已取消，未写入"}[state] || "写入审批";
   const when=state==="pending" && t.approval_expires ? fmtTime(t.approval_expires)+" 到期" : fmtTime(t.decided_at || (state==="expired"?t.approval_expires:0));
   return `<details class="work-approval"><summary><b class="${state==="approved"?"approved":state==="pending"?"waiting":""}">${title}</b>
       <span>${esc(t.approval_id)}</span>${when==="-"?"":`<span>${when}</span>`}</summary>
@@ -4993,7 +5004,7 @@ function workFooter(w) {
   const last=workHistory.at(-1);
   let note="";
   if (w.closed) note="话题已关闭，后续消息不会自动续接此事项。";
-  else if(w.source==="personal" && !w.pending_id && !["expired","rejected","cancelled"].includes(last?.approval_state)) note=w.summary;
+  else if(w.source==="personal" && !w.pending_id && !["expired","rejected","cancelled","ignored"].includes(last?.approval_state)) note=w.summary;
   else if(w.status==="done" && last?.status==="failed" && last.route==="write") note="写入已完成，回复未送达，请勿重复执行。";
   else if(w.status==="terminated" && !last?.approval_id) note="本轮已停止，后续消息仍可继续跟进。";
   const info = [

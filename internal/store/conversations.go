@@ -141,6 +141,7 @@ const allReview = botReview + `
 	     WHEN status='failed' AND error_text LIKE '服务中断%' THEN '服务中断，操作结果待核实，请勿重复执行'
 	     WHEN status='failed' AND draft_text<>'' THEN '回复发送失败'
 	     WHEN status='failed' AND route_kind='' AND analysis_summary<>'' THEN analysis_summary
+	     WHEN status='failed' AND route_kind='read' AND analysis_summary LIKE '证据校验未通过：%' THEN analysis_summary
 	     WHEN status='failed' AND route_kind='read' THEN '只读调查未完成，暂时无法核实'
 	     WHEN status='failed' THEN '托管处理失败，请在审批中心查看详情'
 	     WHEN status='superseded' THEN coalesce(nullif(error_text,''),'原会话已更新')
@@ -180,7 +181,7 @@ func ValidReviewStatus(status string) bool {
 // 审查与监控共享处置结果，工作历史展示本轮实际执行状态。
 const reviewOutcome = `CASE
 	WHEN r.status='failed' THEN 'failed'
-	WHEN r.status='pending_approval' AND a.status IN ('expired','cancelled','rejected') THEN 'terminated'
+	WHEN r.status='pending_approval' AND a.status IN ('expired','cancelled','rejected','ignored') THEN 'terminated'
 	WHEN r.status='pending_approval' AND a.status='approved' THEN 'running'
 	WHEN r.status IN ('pending_approval','pending_reply') THEN 'pending'
 	WHEN r.status='running' THEN 'running'
@@ -191,6 +192,7 @@ const reviewOutcome = `CASE
 
 // 详情和关键词检索使用同一份说明，避免审批结束后仍能搜到旧的待审批提示。
 const reviewNote = `CASE
+	WHEN r.status IN ('pending_approval','cancelled') AND a.status='ignored' THEN '本人已忽略写入申请，未执行，也未通知发起人'
 	WHEN r.status IN ('pending_approval','cancelled') AND a.status='rejected' THEN '本人拒绝执行，本次未写入'
 	WHEN r.status IN ('pending_approval','cancelled') AND a.status='expired' THEN '审批已过期，本次未写入'
 	WHEN r.status='pending_approval' AND a.status='cancelled' THEN '写入申请已取消'
@@ -207,7 +209,7 @@ func reviewCTE(workHistory bool) string {
 	source, outcome, note := allReview, reviewOutcome, reviewNote
 	if workHistory {
 		source, note = botReview+` WHERE route IN ('read','write') UNION ALL `+personalWorkHistory, "r.note"
-		outcome = `CASE WHEN r.status='pending_approval' AND a.status IN ('expired','rejected','cancelled') THEN 'cancelled'
+		outcome = `CASE WHEN r.status='pending_approval' AND a.status IN ('expired','rejected','cancelled','ignored') THEN 'cancelled'
 			WHEN r.status='pending_approval' AND a.status='approved' THEN 'running' ELSE r.status END`
 	}
 	return `WITH records AS (` + source + `), review AS (
@@ -381,6 +383,7 @@ const personalWorkStatus = `CASE
 	ELSE 'failed' END`
 
 const personalWorkSummary = `CASE
+	WHEN decision='ignored' THEN '写入申请已忽略，未执行'
 	WHEN decision='rejected' THEN '写入申请已拒绝，未执行'
 	WHEN decision='expired' THEN '写入审批已过期，未执行'
 	WHEN decision='cancelled' THEN '写入申请已取消，未执行'
@@ -396,6 +399,7 @@ const personalWorkSummary = `CASE
 	WHEN draft_text<>'' AND status='failed' AND error_text LIKE '服务中断%' THEN '已完成，回复送达情况待核实'
 	WHEN draft_text<>'' AND status='failed' THEN '已完成，回复未送达'
 	WHEN draft_text<>'' THEN '已完成，等待确认回复'
+	WHEN status='failed' AND route_kind='read' AND analysis_summary LIKE '证据校验未通过：%' THEN analysis_summary
 	WHEN status='failed' THEN '执行异常，请查看对话审查'
 	WHEN status IN ('cancelled','silent','ignored') THEN '执行已终止'
 	ELSE '正在执行' END`
@@ -413,7 +417,7 @@ const workList = `WITH requests AS (
 	SELECT t.bot_id,t.chat_id,t.chat_name,t.chat_type,t.sender_name,t.approval_id,t.work_id='' AS unbound,
 		coalesce(nullif(t.work_id,''),'` + writeWorkPrefix + `'||t.approval_id) AS work_id,
 		a.summary AS title, a.decision,
-		CASE WHEN t.status='cancelled' OR a.decision IN ('rejected','expired','cancelled') THEN 'terminated'
+		CASE WHEN t.status='cancelled' OR a.decision IN ('rejected','expired','cancelled','ignored') THEN 'terminated'
 			WHEN t.status='failed' THEN 'failed'
 			WHEN a.decision='pending' THEN 'pending_approval' ELSE 'running' END AS state,
 		max(t.created_at,a.created_at,coalesce(a.decided_at,0),CASE WHEN a.decision='expired' THEN a.expires_at ELSE 0 END) AS stamp

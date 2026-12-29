@@ -1130,6 +1130,10 @@ func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[s
 			}
 		}
 	}
+	// 忽略不额外发送私聊回执。
+	if strAny(meta["status"]) == "ignored" {
+		return nil
+	}
 	// Send a lightweight status receipt to owner DM when updated from Web Console.
 	if ownerRaw, ok := c.cardOwner.Load(messageID); ok {
 		ownerID, _ := ownerRaw.(string)

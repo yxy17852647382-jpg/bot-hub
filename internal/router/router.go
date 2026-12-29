@@ -1512,11 +1512,14 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 	if appr.ActionType != "work_write" && appr.ActionType != "personal_write" {
 		return nil, false, fmt.Errorf("不是写入审批单")
 	}
-	newStatus := "rejected"
+	var newStatus string
 	switch decision {
 	case "approve", "approved":
 		newStatus = "approved"
 	case "reject", "rejected":
+		newStatus = "rejected"
+	case "ignore", "ignored":
+		newStatus = "ignored"
 	default:
 		return nil, false, fmt.Errorf("无效的审批操作")
 	}
@@ -1528,7 +1531,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		if err := r.store.ResumePersonalWrites(); err != nil {
 			return updated, true, err
 		}
-		if r.personalApprover != nil {
+		if newStatus == "approved" && r.personalApprover != nil {
 			r.personalApprover.WakePersonal()
 		}
 	}
@@ -1549,6 +1552,10 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		}
 	}
 
+	// 忽略只结束本次申请并更新原审批卡，不执行、不通知发起人。
+	if newStatus == "ignored" {
+		return updated, true, nil
+	}
 	// 托管写入只恢复原计划，机器人写入才在原会话回发结果。
 	if appr.ActionType == "work_write" {
 		bot, ok := r.cfg.BotByID(appr.BotID)
@@ -1602,7 +1609,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 				notice := fmt.Sprintf("%s审批单 `%s` 未获批准，本次写入请求已取消。", mention, appr.ActionID)
 				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
 			}()
-		} else {
+		} else if newStatus == "approved" {
 			ownerLabel := strings.TrimSpace(bot.OwnerName)
 			if ownerLabel == "" {
 				ownerLabel = "主人"

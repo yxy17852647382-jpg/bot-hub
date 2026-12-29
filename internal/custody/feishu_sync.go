@@ -95,3 +95,16 @@ func feishuGroupSilence(item feishu.UserSearchMessage, ownerID string, ignoreAll
 	}
 	return im.RuleSilence("群聊未点名本人", "普通群消息仅记录到对话审查")
 }
+
+// 收信人的群内显示名可能与个人资料不同。只按账号标识确认身份，不改写消息正文。
+func feishuRecipient(item feishu.UserSearchMessage, ownerID, fallback string) string {
+	if item.ChatType != "group" || ownerID == "" {
+		return ""
+	}
+	for _, mt := range item.Mentions {
+		if mt.OpenID == ownerID && mt.Name != "" {
+			return mt.Name
+		}
+	}
+	return fallback
+}

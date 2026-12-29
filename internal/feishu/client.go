@@ -295,6 +295,23 @@ func parseCreateTimeMs(raw string) int64 {
 	return v
 }
 
+// 富文本的 @ 是独立节点。按节点的占位符或账号匹配，保留它在原句中的位置。
+func postMention(node map[string]any, mentions []Mention) string {
+	id, _ := node["user_id"].(string)
+	if id == "all" || id == "@_all" {
+		return "@所有人"
+	}
+	for _, m := range mentions {
+		if id != "" && (id == m.Key || id == m.OpenID) && m.Name != "" {
+			return "@" + m.Name
+		}
+	}
+	if name, _ := node["user_name"].(string); name != "" {
+		return "@" + name
+	}
+	return "@群成员"
+}
+
 func extractMessageText(msgType, raw string, mentions []Mention) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -339,7 +356,9 @@ func extractMessageText(msgType, raw string, mentions []Mention) string {
 					var line []string
 					for _, elem := range arr {
 						if em, ok := elem.(map[string]any); ok {
-							if t, ok := em["text"].(string); ok {
+							if em["tag"] == "at" {
+								line = append(line, postMention(em, mentions))
+							} else if t, ok := em["text"].(string); ok {
 								line = append(line, t)
 							}
 						}

@@ -91,12 +91,13 @@ func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.
 }
 
 type personalPlan struct {
-	SenderIsBot bool
-	Owner       string
-	AllowCasual bool
-	Attachments []im.Attachment
-	Decision    executor.RouteDecision
-	Workspace   string
+	RecipientName string `json:",omitempty"`
+	SenderIsBot   bool
+	Owner         string
+	AllowCasual   bool
+	Attachments   []im.Attachment
+	Decision      executor.RouteDecision
+	Workspace     string
 }
 
 func topic(chatType, sender, root, parent string) string {
@@ -398,6 +399,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		SenderIsBot: p.SenderIsBot, SenderID: d.SenderOpenID,
 		SenderName: d.SenderName, IsP2P: d.ChatType == "p2p", Text: d.TriggerText, RecentContext: d.ContextPreview, Attachments: p.Attachments}
 	if d.RouteKind == "" {
+		in.RecipientName = p.RecipientName
 		p.Decision = m.router.RouteTurn(ctx, bot, in)
 		if ctx.Err() != nil {
 			return ctx.Err()

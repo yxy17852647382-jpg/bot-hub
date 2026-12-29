@@ -881,7 +881,8 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, ChatAppLink: feishu.ChatAppLink(brand, cid), IsExternal: isExternal, TopicKey: topicKey, SourceMS: latest.CreateTimeMs}
 		if added, err := m.enqueue(d, ids, personalPlan{
 			Owner: ownerOpenID, AllowCasual: allowCasual, Attachments: attachments,
-			SenderIsBot: im.IsBotSender(latest.SenderType, senderOpenID),
+			RecipientName: feishuRecipient(latest, ownerOpenID, ownerDisplayName),
+			SenderIsBot:   im.IsBotSender(latest.SenderType, senderOpenID),
 		}); err != nil {
 			markDefer(b.chatType, earliest.CreateTimeMs)
 			lastErr = err

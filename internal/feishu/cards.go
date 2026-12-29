@@ -42,6 +42,9 @@ func BuildApprovalCard(
 	case "silent":
 		statusText = "静默"
 		headerColor = "grey"
+	case "ignored":
+		statusText = "已忽略"
+		headerColor = "grey"
 	case "rejected":
 		statusText = "已拒绝"
 		headerColor = "red"

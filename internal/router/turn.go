@@ -3,7 +3,9 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,45 +43,73 @@ type finding struct {
 	Finding, Conclusion, Source, Evidence, Gap, Reply string
 }
 
-func (f finding) validated(sources []string) (reply, summary string, ok bool) {
-	if strings.TrimSpace(f.Conclusion) == "" || strings.TrimSpace(f.Reply) == "" {
-		return
+// 托管查询只认可本轮成功返回的完整资料编号。普通工具回执可能含逗号，不按编号拆分。
+func validateSource(ref string, sources []string, restricted bool) error {
+	if ref == "" {
+		return errors.New("缺少证据来源")
 	}
-	switch f.Finding {
-	case "blocked":
-		if strings.TrimSpace(f.Gap) == "" {
-			return
-		}
-		return "目前无法确定。" + f.Gap, "未核实 · " + f.Gap, true
-	case "partial":
-		if strings.TrimSpace(f.Gap) == "" {
-			return
-		}
-	case "confirmed":
-		if strings.TrimSpace(f.Gap) != "" {
-			return
-		}
-	default:
-		return
+	if len(sources) == 0 {
+		return errors.New("本轮没有成功的查询回执")
 	}
-	ref := strings.TrimSpace(f.Source)
-	if strings.TrimSpace(f.Evidence) == "" || len([]rune(ref)) < 3 {
-		return
+	if restricted {
+		refs := strings.Split(strings.NewReplacer("，", ",", "、", ",").Replace(ref), ",")
+		for i, value := range refs {
+			id := strings.TrimSpace(value)
+			if id == "" {
+				return fmt.Errorf("第 %d 个资料编号为空", i+1)
+			}
+			if !slices.Contains(sources, id) {
+				return fmt.Errorf("第 %d 个资料编号未匹配本轮查询回执", i+1)
+			}
+		}
+		return nil
+	}
+	if len([]rune(ref)) < 3 {
+		return errors.New("证据来源片段过短")
 	}
 	for _, src := range sources {
 		if src == ref || (!strings.HasPrefix(src, "资料") && strings.Contains(src, ref)) {
-			label := "已核实"
-			if f.Finding == "partial" {
-				label = "部分核实"
-			}
-			summary = label + " · " + f.Conclusion + "\n" + ref + " · " + f.Evidence
-			if f.Gap != "" {
-				summary += "\n待核实 · " + f.Gap
-			}
-			return f.Reply, summary, true
+			return nil
 		}
 	}
-	return
+	return errors.New("证据来源未匹配本轮工具回执")
+}
+
+func (f finding) validated(sources []string, restricted bool) (string, string, error) {
+	if strings.TrimSpace(f.Conclusion) == "" || strings.TrimSpace(f.Reply) == "" {
+		return "", "", errors.New("缺少调查结论或回复正文")
+	}
+	label := "已核实"
+	switch f.Finding {
+	case "blocked":
+		if strings.TrimSpace(f.Gap) == "" {
+			return "", "", errors.New("未说明无法核实的原因")
+		}
+		return "目前无法确定。" + f.Gap, "未核实 · " + f.Gap, nil
+	case "partial":
+		if strings.TrimSpace(f.Gap) == "" {
+			return "", "", errors.New("部分核实未说明剩余缺口")
+		}
+		label = "部分核实"
+	case "confirmed":
+		if strings.TrimSpace(f.Gap) != "" {
+			return "", "", errors.New("已核实结论仍有未确认的缺口")
+		}
+	default:
+		return "", "", errors.New("无法识别调查结论类型")
+	}
+	if strings.TrimSpace(f.Evidence) == "" {
+		return "", "", errors.New("缺少核查依据")
+	}
+	ref := strings.TrimSpace(f.Source)
+	if err := validateSource(ref, sources, restricted); err != nil {
+		return "", "", err
+	}
+	summary := label + " · " + f.Conclusion + "\n" + ref + " · " + f.Evidence
+	if strings.TrimSpace(f.Gap) != "" {
+		summary += "\n待核实 · " + f.Gap
+	}
+	return f.Reply, summary, nil
 }
 
 // 只处理执行结果。模型没有更改本轮路由、直接代发或批准动作的出口。
@@ -123,14 +153,23 @@ func (r *Router) runWork(ctx context.Context, req executor.RunRequest) (executor
 		if !req.Restricted {
 			sources = res.Sources
 		}
-		if reply, note, ok := data.validated(sources); err == nil && ok {
-			res.ReplyText = reply
-			return res, note
+		// 仅保留可解释的校验原因，不记录模型原文、个人资料或工具输出。
+		if err != nil {
+			err = errors.New("调查结果不是约定的 JSON 格式")
+		} else if req.Restricted && len(data.Lookups) > 0 && data.Finding == "" {
+			err = errors.New("查询轮次已用完，未返回最终结论")
+		} else {
+			var reply, note string
+			reply, note, err = data.validated(sources, req.Restricted)
+			if err == nil {
+				res.ReplyText = reply
+				return res, note
+			}
 		}
 		res.OK = false
-		res.ErrorText = "调查缺少可匹配的成功回执或有效结论"
+		res.ErrorText = "证据校验未通过：" + err.Error()
 		res.ReplyText = "这次没有取得可核验的调查依据，暂时无法确认。"
-		return res, "证据待复核"
+		return res, res.ErrorText
 	}
 }
 

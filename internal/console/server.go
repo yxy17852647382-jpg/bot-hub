@@ -1060,7 +1060,7 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch dec {
-	case "approve", "approved", "reject", "rejected":
+	case "approve", "approved", "reject", "rejected", "ignore", "ignored":
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_decision"})
 		return
