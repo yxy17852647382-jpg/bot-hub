@@ -819,7 +819,7 @@
   .mon-table tr:last-child td { border-bottom: none; }
   .mon-alert-item { padding: 9px 12px; border-radius: 9px; background: var(--canvas-bg); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 3px; }
   .mon-alert-detail { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
-  .mon-funnel-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+  .mon-funnel-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
   .mon-chats-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
   @media (max-width: 1120px) { .mon-chats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .mon-funnel-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   @media (max-width: 600px) { .mon-funnel-grid, .mon-chats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -1289,6 +1289,44 @@
     #qr-bot-brand-wrap, #new-todo-priority { width: 100% !important; }
     .drawer-header, .drawer-body, .drawer-footer { padding-left: 16px; padding-right: 16px; }
   }
+
+  .work-toolbar > div,.work-meta,.history-label,.work-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .work-toolbar > div > span { width:26px; font-size:11.5px; color:var(--ink-3); }
+  .work-toolbar .seg-group,.work-toolbar select { flex:1; min-width:0; }
+  .work-toolbar .seg-btn { flex:1; padding:5px 2px; justify-content:center; font-size:12px; }
+  .work-toolbar select { height:31px; font-size:12px; }
+  .work-toolbar .seg-btn span,.turn-count,.work-meta,.history-label { font-size:11.5px; color:var(--ink-3); font-weight:400; }
+  .messages-split > * { min-width:0; min-height:0; }
+  .work-row { display:block; text-align:left; width:100%; border:0; border-bottom:1px solid var(--border-soft); background:none; font:inherit; }
+  .msg-row.active { background:var(--accent-teal-soft); box-shadow:inset 3px 0 0 var(--accent-teal); }
+  #work-detail { display:flex; flex-direction:column; padding:0; position:relative; overflow:hidden; }
+  #work-heading:not(:empty) { background:white; padding:16px 22px; border-bottom:1px solid var(--border); max-height:47%; overflow:auto; }
+  #work-heading h3 { margin:0 0 5px; font-size:17px; overflow-wrap:anywhere; }
+  #work-heading summary,.turn-info summary { cursor:pointer; color:var(--ink-2); font-size:12px; }
+  .work-meta { gap:8px; overflow-wrap:anywhere; }
+  .work-actions { padding:10px 0 2px; }
+  .work-actions select { width:auto; max-width:100%; height:31px; font-size:12px; }
+  #work-flow { padding:18px clamp(12px,3vw,44px) 36px; overscroll-behavior:contain; }
+  #work-flow .turn { max-width:850px; margin:0 auto 18px; padding:6px; border-radius:12px; scroll-margin:16px; }
+  #work-flow .highlight { outline:2px solid #70c4b9; background:#f0faf6; }
+  .history-label { gap:6px; line-height:1.5; }
+  .turn-reply .history-label { justify-content:flex-end; }
+  .turn-bubble { width:fit-content; max-width:92%; padding:11px 15px; margin:7px 0 13px; color:var(--ink); border-radius:3px 12px 12px 12px; background:var(--surface); border:1px solid var(--border); white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; font-size:13.5px; }
+  .turn-reply .turn-bubble { margin-left:auto; border-radius:12px 3px 12px 12px; background:var(--accent-teal-soft); border-color:#d5ede6; }
+  .turn-event,.turn-info { font-size:12px; color:var(--ink-2); text-align:center; padding:8px 0 12px; overflow-wrap:anywhere; }
+  .turn-event.failed { color:var(--rose-ink); }
+  .turn-info { text-align:right; padding:0; }
+  .more-rows { display:block; margin:10px auto; }
+  #work-new { position:absolute; bottom:12px; align-self:center; }
+  #work-new[hidden],.back-list { display:none; }
+  @media(max-width:760px){
+    #view-works .messages-split,#view-messages .messages-split { display:flex; flex-direction:column; }
+    .messages-split .list-pane,.messages-split .detail-pane { flex:1; min-height:0; }
+    .view-body:not(.reading) .messages-split .detail-pane,.view-body.reading .messages-split .list-pane { display:none!important; }
+    .back-list { display:inline-flex; margin-bottom:9px; }
+    #work-heading:not(:empty) { padding:12px; }
+    .turn-bubble { max-width:100%; }
+  }
 </style>
 </head>
 <body>
@@ -1545,7 +1583,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">对话审查</h1>
-          <span class="info-tip tip-left" data-tip="查看飞书全量收发记录与分流结果；支持按机器人分 Tab 筛选，工作排查事项可一键带上下文转入 Orca 接管">i</span>
+          <span class="info-tip tip-left" data-tip="按轮查看机器人收到的请求和回复，支持按机器人、来源和对话类型筛选。">i</span>
         </div>
         <button class="btn" onclick="loadMessages()">刷新</button>
       </div>
@@ -1577,16 +1615,13 @@
                 <option value="read">读取排查</option>
                 <option value="write">写入修改</option>
                 <option value="casual">日常闲聊</option>
-                <option value="personal">个人托管</option>
-                <option value="todo">待办指令</option>
-                <option value="ignored">已忽略</option>
               </select>
             </div>
           </div>
-          <div id="msg-list" class="list-scroll"><div class="empty">暂无飞书记录</div></div>
+          <div id="msg-list" class="list-scroll"><div class="empty">暂无对话记录</div></div>
         </div>
         <div id="msg-detail" class="detail-pane">
-          <div class="empty">点击左侧记录查看收发详情；工作群排查事项支持一键带完整上下文转入本机 Orca 接管。</div>
+          <div class="empty">选择一条对话查看收发详情。</div>
         </div>
       </div>
     </section>
@@ -1683,34 +1718,36 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">工作事项</h1>
-          <span class="info-tip tip-left" data-tip="飞书工作事项统一落在 ~/.bot-hub/bots/<id>/ 内核沙箱；Orca 模式下可一键定位原会话，手动接手后自动封口">i</span>
+          <span class="info-tip tip-left" data-tip="查看同一事项从提问到回复的完整记录，包括模式切换和审批状态。">i</span>
         </div>
         <button class="btn" onclick="loadWorks()">刷新</button>
       </div>
       <div class="bot-filter-bar" id="bot-tabs-works"></div>
-      <div class="scroll-pane">
-        <div class="container-narrow">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-              <div class="seg-group" id="work-status-filters">
-                <button type="button" class="seg-btn active" data-st="" onclick="setWorkStatusFilter('')">全部 <span id="work-cnt-all" style="color:var(--ink-3);font-weight:500"></span></button>
-                <button type="button" class="seg-btn" data-st="active" onclick="setWorkStatusFilter('active')">进行中 <span id="work-cnt-active" style="color:var(--ink-3);font-weight:500"></span></button>
-                <button type="button" class="seg-btn" data-st="done" onclick="setWorkStatusFilter('done')">已完成 <span id="work-cnt-done" style="color:var(--ink-3);font-weight:500"></span></button>
-                <button type="button" class="seg-btn" data-st="failed" onclick="setWorkStatusFilter('failed')">异常 <span id="work-cnt-failed" style="color:var(--ink-3);font-weight:500"></span></button>
-              </div>
-              <span style="width:1px;height:18px;background:var(--border);flex-shrink:0"></span>
-              <div style="display:inline-flex;align-items:center;gap:6px">
-                <span style="font-size:12px;color:var(--ink-3)">类型</span>
-                <div class="seg-group" id="work-access-filters">
-                  <button type="button" class="seg-btn active" data-acc="" onclick="setWorkAccessFilter('')">全部</button>
-                  <button type="button" class="seg-btn" data-acc="read" onclick="setWorkAccessFilter('read')">读取排查</button>
-                  <button type="button" class="seg-btn" data-acc="write" onclick="setWorkAccessFilter('write')">写入修改</button>
-                </div>
-              </div>
-            </div>
-            <input id="work-search" type="search" placeholder="搜索事项编号、标题、摘要或来源群..." style="width:min(280px,100%);height:32px;font-size:12.5px" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';renderWorksList()" oninput="if(!this.dataset.ime)renderWorksList()">
+      <div class="messages-split">
+        <div class="list-pane">
+          <div class="list-toolbar work-toolbar">
+            <input id="work-search" type="search" placeholder="搜索事项编号、标题、摘要或来源…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
+            <div><span>状态</span><div class="seg-group" id="work-status-filters">
+              <button class="seg-btn active" data-st="" onclick="setWorkStatusFilter('')">全部 <span id="work-cnt-all"></span></button>
+              <button class="seg-btn" data-st="active" onclick="setWorkStatusFilter('active')">进行中 <span id="work-cnt-active"></span></button>
+              <button class="seg-btn" data-st="done" onclick="setWorkStatusFilter('done')">已完成 <span id="work-cnt-done"></span></button>
+              <button class="seg-btn" data-st="failed" onclick="setWorkStatusFilter('failed')">异常 <span id="work-cnt-failed"></span></button>
+            </div></div>
+            <div><span>来源</span><div class="seg-group" id="work-source">
+              <button class="seg-btn active" data-ct="" onclick="setWorkChatType('')">全部</button>
+              <button class="seg-btn" data-ct="group" onclick="setWorkChatType('group')">群聊</button>
+              <button class="seg-btn" data-ct="p2p" onclick="setWorkChatType('p2p')">私聊</button>
+            </div></div>
+            <div><span>类型</span><select class="select-compact" id="work-access" onchange="workAccessFilter=this.value;loadWorks()">
+              <option value="">全部类型</option><option value="read">读取排查</option><option value="write">写入修改</option>
+            </select></div>
           </div>
-          <div class="card card-flush" id="works-box"></div>
+          <div id="works-box" class="list-scroll"></div>
+        </div>
+        <div id="work-detail" class="detail-pane">
+          <div id="work-heading"></div>
+          <div id="work-flow" class="list-scroll" aria-label="只读会话历史"></div>
+          <button class="btn" id="work-new" hidden onclick="latestTurn()">查看最新回复 ↓</button>
         </div>
       </div>
     </section>
@@ -2035,7 +2072,7 @@
                         <span style="display:inline-flex;align-items:center;gap:6px">
                           <span>互动卡片模板 ID</span>
                           <span id="dt-card-mode-badge" class="badge badge-gray" style="font-size:10.5px;padding:1px 7px">免模板</span>
-                          <span id="dt-card-mode-tip" class="info-tip tip-right" data-tip="留空走免模板审批：私聊直接回复「批准 / 拒绝」（多条时引用对应消息回复）或控制台操作；填入模板 ID 后发钉钉原生按钮卡片，发卡异常自动降级免模板">i</span>
+                          <span id="dt-card-mode-tip" class="info-tip tip-right" data-tip="留空走免模板审批：私聊直接回复「同意 / 拒绝」（多条时引用对应消息回复）或控制台操作；填入模板 ID 后发钉钉原生按钮卡片，发卡异常自动降级免模板">i</span>
                         </span>
                         <button type="button" style="border:none;background:transparent;color:var(--accent);font-size:11.5px;font-weight:500;cursor:pointer;padding:0" onclick="openDingTalkCardGuide()">配置引导 ↗</button>
                       </div>
@@ -2179,7 +2216,7 @@
                 <div class="lane-top">
                   <div class="lane-title-row">
                     <div class="lane-title"><span>日常闲聊</span><span class="badge badge-green">轻量模式</span></div>
-                    <span class="info-tip tip-right" data-tip="私聊寒暄、开启闲聊的群接梗与吐槽使用；单轮答完即销毁，物理屏蔽一切代码库与个人隐私">i</span>
+                    <span class="info-tip tip-right" data-tip="支持自然交流、详细问答和公开信息咨询。按话题保留上下文，遇到明确工作请求可切换到读取或写入。">i</span>
                   </div>
                 </div>
                 <div class="lane-controls">
@@ -2488,7 +2525,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.22</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.23</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -3033,7 +3070,10 @@ let routeFilter = "";
 let msgStatusFilter = "";
 let msgChatTypeFilter = "";
 let workStatusFilter = "";
-let workAccessFilter = "";
+let workChatType = "", workAccessFilter = "", selectedWorkId = "", workFocus = "";
+let workRequest = 0, historyRequest = 0, messageRequest = 0, workSearchTimer;
+let messageCursor = "", workCursor = "", olderCursor = "", workFilterKey = "", messageFilterKey = "";
+let workHistory = [], historyEvents = [], fromReview = false;
 let worksCache = [];
 let selectedRecordId = "";
 let messagesCache = [];
@@ -3315,11 +3355,6 @@ function displaySenderName(m) {
 
 function displayChatName(m) {
   if (m && m.chat_type === "p2p") {
-    if (m.route === "personal") {
-      const raw = String(m.chat_name || "").trim();
-      if (raw && !isRawIdText(raw)) return raw;
-      return displaySenderName(m);
-    }
     return resolveBotDisplayName(m.bot_name, m.bot_id) || "私聊";
   }
   const raw = String((m && m.chat_name) || "").trim();
@@ -3331,10 +3366,6 @@ const ROUTE_META = {
   read:     { label: "读取排查", cls: "badge-blue" },
   write:    { label: "写入修改", cls: "badge-amber" },
   casual:   { label: "日常闲聊", cls: "badge-green" },
-  personal: { label: "个人托管", cls: "badge-teal" },
-  todo:     { label: "待跟进",   cls: "badge-purple" },
-  command:  { label: "控制指令", cls: "badge-gray" },
-  ignored:  { label: "已忽略",   cls: "badge-gray" },
 };
 
 const STATUS_META = {
@@ -3508,34 +3539,22 @@ function setMsgChatTypeFilter(ct) {
 function setWorkStatusFilter(st) {
   workStatusFilter = st || "";
   document.querySelectorAll("#work-status-filters button").forEach(b => b.classList.toggle("active", b.dataset.st === workStatusFilter));
-  renderWorksList();
+  loadWorks();
 }
 
-function setWorkAccessFilter(acc) {
-  workAccessFilter = acc || "";
-  document.querySelectorAll("#work-access-filters button").forEach(b => b.classList.toggle("active", b.dataset.acc === workAccessFilter));
-  renderWorksList();
+function setWorkChatType(ct) {
+  workChatType = ct;
+  document.querySelectorAll("#work-source button").forEach(b => b.classList.toggle("active", b.dataset.ct === ct));
+  loadWorks();
 }
 
-let searchTimer = null;
+function searchWorks() {
+  clearTimeout(workSearchTimer);
+  workSearchTimer = setTimeout(() => loadWorks(), 250);
+}
+
+let searchTimer;
 function debouncedLoadMessages() { clearTimeout(searchTimer); searchTimer = setTimeout(loadMessages, 250); }
-
-function extractImageKeys(text) {
-  const raw = String(text || "");
-  if (!raw) return [];
-  const re = /\[Image:\s*(img_[A-Za-z0-9_-]+)\]|!\[Image\]\((img_[A-Za-z0-9_-]+)\)|cover_image_key="(img_[A-Za-z0-9_-]+)"/gi;
-  const seen = new Set();
-  const out = [];
-  let match;
-  while ((match = re.exec(raw)) !== null) {
-    const k = (match[1] || match[2] || match[3] || "").trim();
-    if (k && !seen.has(k)) {
-      seen.add(k);
-      out.push(k);
-    }
-  }
-  return out;
-}
 
 function cleanMessagePreview(text) {
   const s = String(text || "")
@@ -3547,23 +3566,16 @@ function cleanMessagePreview(text) {
   return s || "(空消息)";
 }
 
-function stripImagePlaceholdersForDetail(text) {
-  const lines = String(text || "").split("\n").map(line =>
-    line
-      .replace(/!\[Image\]\(img_[A-Za-z0-9_-]+\)/gi, "")
-      .replace(/\[Image:\s*img_[A-Za-z0-9_-]+\]/gi, "")
-      .trimEnd()
-  );
-  return lines.filter((ln, idx, arr) => ln.trim() !== "" || (idx > 0 && idx < arr.length - 1 && arr[idx - 1].trim() !== "")).join("\n").trim();
-}
-
-function buildMessageImageUrl(chatId, messageId, imageKey) {
-  const p = new URLSearchParams({
-    chat_id: String(chatId || ""),
-    message_id: String(messageId || ""),
-    key: String(imageKey || ""),
-  });
-  return "/api/message-image?" + p.toString();
+function turnBody(m) {
+  const text=esc(m.trigger_text||"（附件消息）");
+  if (!m.media?.length) return text;
+  const media=m.media.map((item,index)=>{
+    if (!item.image) return `<span class="badge badge-gray">附件 · ${esc(item.name)}</span>`;
+    const url="/api/message-image?"+new URLSearchParams({bot_id:m.bot_id,record_id:m.record_id,index});
+    return `<a class="msg-media-card" href="${esc(url)}" target="_blank" rel="noopener" data-caption="${esc(item.name)}" onclick="return openLightbox(event,this)">
+      <img loading="lazy" src="${esc(url)}" alt="${esc(item.name)}" onerror="onMediaImgError(this,'图片已失效')"><div class="msg-media-cap">${esc(item.name)}</div></a>`;
+  }).join("");
+  return text+`<div class="msg-media-grid">${media}</div>`;
 }
 
 function onMediaImgError(imgEl, fallbackText) {
@@ -3599,7 +3611,8 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") { closeLightbox(); closeDingTalkCardGuide(); }
 });
 
-async function loadMessages() {
+async function loadMessages(more = false) {
+  const req = ++messageRequest;
   await ensureBotsLoaded();
   const q = document.getElementById("msg-search").value.trim();
   const params = new URLSearchParams({ limit: "80" });
@@ -3608,15 +3621,37 @@ async function loadMessages() {
   if (msgChatTypeFilter) params.set("chat_type", msgChatTypeFilter);
   if (q) params.set("q", q);
   if (botTabFilter.messages) params.set("bot_id", botTabFilter.messages);
-  const res = await api("/api/messages?" + params.toString());
-  messagesCache = res.items || [];
+  const key = params.toString();
+  if (key !== messageFilterKey) {
+    selectedRecordId = null;
+    messagesCache = [];
+    document.getElementById("view-messages").classList.remove("reading");
+    document.getElementById("msg-detail").innerHTML = "";
+    messageFilterKey = key;
+  }
+  if (more && messageCursor) params.set("cursor",messageCursor);
+  else params.set("limit",Math.max(80,messagesCache.length));
+  let res;
+  try {
+    res = await api("/api/messages?" + params.toString());
+  } catch (e) {
+    if (req !== messageRequest) return;
+    document.getElementById("msg-list").innerHTML='<div class="empty">读取对话失败 <button class="btn" onclick="loadMessages()">重试</button></div>';
+    document.getElementById("msg-detail").innerHTML="";
+    document.getElementById("view-messages").classList.remove("reading");
+    return;
+  }
+  if (req !== messageRequest) return;
+  messageCursor = res.next_cursor;
+  messagesCache = more ? messagesCache.concat(res.items) : res.items;
+  if (!messagesCache.some(m => m.record_id === selectedRecordId)) selectedRecordId = messagesCache[0]?.record_id;
   const cnts = res.counts || {};
   const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = (typeof n === "number" && n > 0) ? String(n) : ""; };
   setCnt("msg-cnt-all", cnts.all);
   setCnt("msg-cnt-responded", cnts.responded);
   setCnt("msg-cnt-failed", cnts.failed);
   const box = document.getElementById("msg-list");
-  if (!messagesCache.length) { box.innerHTML = '<div class="empty">暂无匹配记录</div>'; return; }
+  if (!messagesCache.length) { document.getElementById('msg-detail').innerHTML='';document.getElementById('view-messages').classList.remove('reading'); box.innerHTML = '<div class="empty">暂无匹配记录</div>'; return; }
   box.innerHTML = messagesCache.map(m => `
     <div class="msg-row ${m.record_id === selectedRecordId ? 'active' : ''}" onclick="selectMessage('${esc(m.record_id)}')">
       <div class="msg-top">
@@ -3632,10 +3667,12 @@ async function loadMessages() {
       </div>
     </div>
   `).join("");
+  if (messageCursor) box.insertAdjacentHTML("beforeend",'<button class="btn more-rows" onclick="loadMessages(true)">加载更多</button>');
   if (selectedRecordId) renderDetail(messagesCache.find(x => x.record_id === selectedRecordId));
 }
 
 function selectMessage(id) {
+  document.getElementById("view-messages").classList.add("reading");
   selectedRecordId = id;
   document.querySelectorAll("#msg-list .msg-row").forEach((el, i) => {
     const item = messagesCache[i];
@@ -3648,38 +3685,25 @@ function renderDetail(m) {
   const box = document.getElementById("msg-detail");
   if (!m) return;
   const hasOrca = !!(configCache && configCache.orca_available);
+  const historyBtn = m.work_id ? `<button class="btn" onclick="openWorkHistory('${esc(m.work_id)}','${esc(m.record_id)}')">查看所属事项 ↗</button>` : "";
   const actionBtn = (m.work_id && hasOrca)
     ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(m.work_id)}', this)">在 Orca 中接管 ↗</button>`
     : "";
-  const imgKeys = extractImageKeys(m.trigger_text);
-  const cleanedText = imgKeys.length ? stripImagePlaceholdersForDetail(m.trigger_text) : String(m.trigger_text || "").trim();
-  const mediaHtml = imgKeys.length ? `
-    <div class="msg-media-grid ${cleanedText ? '' : 'only-media'}">
-      ${imgKeys.map((k, idx) => {
-        const url = buildMessageImageUrl(m.chat_id, m.trigger_message_id, k);
-        const cap = (imgKeys.length > 1 ? `图片 ${idx + 1} · ` : "群聊图片 · ") + k.slice(0, 22);
-        return `
-          <a class="msg-media-card" href="${esc(url)}" target="_blank" rel="noopener" data-caption="${esc(m.sender_name + ' · ' + m.chat_name + ' (' + k + ')')}" onclick="return openLightbox(event, this)">
-            <img loading="lazy" src="${esc(url)}" alt="${esc(k)}" onerror="onMediaImgError(this, '图片未缓存 (${esc(k.slice(0, 16))}…)')">
-            <div class="msg-media-cap" title="${esc(k)}">${esc(cap)}</div>
-          </a>`;
-      }).join("")}
-    </div>` : "";
-  const triggerBodyHtml = (cleanedText || !mediaHtml)
-    ? `${esc(cleanedText || "(无正文)")}${mediaHtml}`
-    : mediaHtml;
-
   const hasTextReply = Boolean(String(m.reply_text || "").trim());
   let replyInnerHtml = "";
   if (!hasTextReply) {
-    const fullNote = String(m.note || "").trim().replace(/^(已忽略|保持静默|规则跳过)\s*[·:：]\s*/, "");
+    const fullNote = String(m.note || "").trim();
     replyInnerHtml = `<span style="color:var(--ink-3)">未回复${fullNote ? "：" + esc(fullNote) : ""}</span>`;
   } else {
     replyInnerHtml = `<div>${esc(m.reply_text)}</div>`;
   }
 
+  if (m.status==="running") replyInnerHtml="正在处理…";
+  if (m.status==="failed" && !m.replied_at) replyInnerHtml='<div class="turn-event failed">未送达</div>'+replyInnerHtml;
+  if (m.approval_state==="rejected"||m.approval_state==="expired") replyInnerHtml=m.approval_state==="rejected"?"审批未通过，未执行写入":"审批已过期，未执行写入";
   const metaParts = [fmtTime(m.created_at), m.model_label, m.approval_id].filter(Boolean);
   box.innerHTML = `
+    <button class="btn back-list" onclick="document.getElementById('view-messages').classList.remove('reading')">‹ 返回记录</button>
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--border-soft)">
         <div>
@@ -3689,10 +3713,10 @@ function renderDetail(m) {
           </div>
           <div style="font-size:12px;color:var(--ink-3);margin-top:3px;font-family:var(--font-mono)">${esc(metaParts.join(" · "))}</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${renderBotBadge(m.bot_name, m.bot_id)} ${routeBadge(m.route, m.status)} ${actionBtn}</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${renderBotBadge(m.bot_name, m.bot_id)} ${routeBadge(m.route, m.status)} ${historyBtn} ${actionBtn}</div>
       </div>
       <div class="section-kicker">收到消息</div>
-      <div class="text-box">${triggerBodyHtml}</div>
+      <div class="text-box">${turnBody(m)}</div>
       <div class="section-kicker">回复内容与动作</div>
       <div class="text-box">${replyInnerHtml}</div>
       <div class="section-kicker">分流与执行说明</div>
@@ -3738,6 +3762,7 @@ function approvalStatusBadge(st) {
   return `<span class="badge badge-gray">${esc(st || "-")}</span>`;
 }
 
+let copyTarget = /^#copy=(D-[A-Z0-9]+)$/.exec(location.hash)?.[1];
 let approvalTypeFilter = "";
 let approvalStatusFilter = "pending";
 
@@ -3773,6 +3798,7 @@ function renderCodeApprovalCard(a) {
             <code>${esc(a.action_id)}</code>
             <span class="item-title">${esc(a.summary)}</span>
           </div>
+          ${a.payload?.clean_text ? `<div class="pc-draft-quote">${esc(a.payload.clean_text)}</div>` : ""}
           ${a.risk_reason ? `<div class="item-summary" style="color:var(--amber-ink)">原因：${esc(a.risk_reason)}</div>` : ""}
           ${(a.payload && a.payload.owner_approval_note) ? `<div class="item-summary" style="color:var(--ink)">附加说明：${esc(a.payload.owner_approval_note)}</div>` : ""}
           <div class="item-meta">
@@ -3785,7 +3811,7 @@ function renderCodeApprovalCard(a) {
         </div>
         <div class="item-actions">
           ${a.status === "pending"
-            ? `<button class="btn btn-blue" onclick="decideApproval('${esc(a.action_id)}', true)">同意并执行</button>
+            ? `<button class="btn btn-blue" onclick="decideApproval('${esc(a.action_id)}', true)">同意</button>
                <button class="btn btn-danger" onclick="decideApproval('${esc(a.action_id)}', false)">拒绝</button>`
             : `<span style="font-size:12px;color:var(--ink-3)">${esc(a.decided_by || "-")}${a.work_id ? " · " + esc(a.work_id) : ""}</span>`}
         </div>
@@ -3817,16 +3843,16 @@ function renderPersonalDraftApprovalCard(d) {
     ? `${d.sender_name || d.chat_name || "私聊对象"}`
     : `${d.chat_name || d.chat_id}（${d.sender_name || "同事"}）`;
   const linkHtml = d.chat_app_link
-    ? `<a class="btn" href="${esc(safeHref(d.chat_app_link))}" target="_blank" rel="noopener" style="padding:4px 10px;font-size:12px">打开飞书会话 ↗</a>`
+    ? `<a class="btn" href="${esc(safeHref(d.chat_app_link))}" target="_blank" rel="noopener" style="padding:4px 10px;font-size:12px">打开原会话 ↗</a>`
     : "";
   const anaHtml = d.analysis_summary ? `
     <details ${isPending ? "open" : ""} style="font-size:12.5px;color:var(--ink-2)">
-      <summary style="cursor:pointer;color:var(--ink-3);user-select:none">排查与分流结论${d.session_id ? "（已绑定可续接会话）" : ""}</summary>
+      <summary style="cursor:pointer;color:var(--ink-3);user-select:none">内部核查依据（不会发送）${d.session_id ? "（已绑定可续接会话）" : ""}</summary>
       <div class="pc-draft-quote" style="margin-top:6px;background:#faf9f6">${esc(d.analysis_summary)}</div>
     </details>` : "";
   const ctxHtml = d.context_preview ? `
     <details style="font-size:12px;color:var(--ink-3)">
-      <summary style="cursor:pointer;user-select:none">展开近期飞书双向对话上下文</summary>
+      <summary style="cursor:pointer;user-select:none">展开近期对话</summary>
       <div class="pc-draft-quote" style="margin-top:6px;font-family:var(--font-mono);font-size:11.5px">${esc(d.context_preview)}</div>
     </details>` : "";
 
@@ -3843,32 +3869,15 @@ function renderPersonalDraftApprovalCard(d) {
     ? `<textarea id="pc-draft-ta-${esc(d.draft_id)}" class="pc-draft-textarea" placeholder="${taPlaceholder}">${esc(d.draft_text || "")}</textarea>`
     : `<div id="pc-draft-text-${esc(d.draft_id)}" class="pc-draft-quote" style="background:var(--surface-subtle);color:var(--ink)">${esc(d.sent_text || d.draft_text || "(无回复正文)")}</div>`;
 
-  let actionHtml = "";
-  if (isPending && isExtLimited) {
-    actionHtml = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-         <button class="btn btn-primary" onclick="copyPersonalDraft('${esc(d.draft_id)}', this)">复制草稿</button>
-         <button class="btn" onclick="markPersonalDraftManualSent('${esc(d.draft_id)}')">已手动回复</button>
-         <button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入待跟进</button>
-         <button class="btn btn-danger" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
-       </div>`;
-  } else if (isPending) {
-    actionHtml = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-         <button class="btn btn-blue" onclick="sendPersonalDraft('${esc(d.draft_id)}')">以我身份发送</button>
-         <button class="btn" onclick="copyPersonalDraft('${esc(d.draft_id)}', this)">复制草稿</button>
-         <button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入待跟进</button>
-         <button class="btn btn-danger" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
-       </div>`;
-  } else if (isExtLimited && d.status === "failed") {
-    actionHtml = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-         <button class="btn btn-primary" onclick="copyPersonalDraft('${esc(d.draft_id)}', this)">复制草稿</button>
-         <button class="btn" onclick="markPersonalDraftManualSent('${esc(d.draft_id)}')">已手动回复</button>
-         <span style="font-size:12px;color:var(--ink-3)">${fmtTime(d.decided_at || d.updated_at)}</span>
-       </div>`;
-  } else {
-    actionHtml = `<span style="font-size:12px;color:var(--ink-3)">${d.todo_id ? ("已入待办 " + esc(d.todo_id)) : (d.superseded_by ? ("已由 " + esc(d.superseded_by) + " 替代") : fmtTime(d.decided_at || d.updated_at))}</span>`;
-  }
+  const actionHtml = isPending ? `
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      ${isExtLimited ? "" : `<button class="btn btn-blue" onclick="sendPersonalDraft('${esc(d.draft_id)}')">同意</button>`}
+      <button class="btn" onclick="copyPersonalDraft('${esc(d.draft_id)}',this)">复制草稿</button>
+      <button class="btn" onclick="ignorePersonalDraft('${esc(d.draft_id)}')">忽略</button>
+      ${d.todo_id ? '<span class="badge badge-gray">已收入跟进</span>' : `<button class="btn" onclick="todoPersonalDraft('${esc(d.draft_id)}')">收入跟进</button>`}
+    </div>` : `<span style="font-size:12px;color:var(--ink-3)">${d.todo_id ? "已收入跟进 "+esc(d.todo_id) : fmtTime(d.decided_at||d.updated_at)}</span>`;
 
-  const showRawError = d.error_text && !(isExtLimited && /230027|230038|no permission to operate external chats|cross tenant p2p/i.test(String(d.error_text)));
+  const showRawError = d.status==="failed" && d.error_text && !(isExtLimited && /230027|230038|no permission to operate external chats|cross tenant p2p/i.test(String(d.error_text)));
 
   return `
     <div class="pc-draft-card ${d.status === 'approval_needed' ? 'is-approval' : ''} ${!isPending ? 'is-done' : ''}">
@@ -3878,7 +3887,7 @@ function renderPersonalDraftApprovalCard(d) {
           ${srcTag}
           ${extBadge}
           ${renderBotBadge(d.bot_name, d.bot_id, { prefix: "由 ", suffix: " 起草", title: "托管起草通道（发送时以你本人身份发出）" })}
-          ${statusBadge}
+          ${statusBadge} ${linkHtml}
           <code>${esc(d.draft_id)}</code>
           <span style="font-weight:600;font-size:13.5px;color:var(--ink)">${esc(d.topic_title || srcText)}</span>
         </div>
@@ -3889,17 +3898,17 @@ function renderPersonalDraftApprovalCard(d) {
       ${anaHtml}
       ${ctxHtml}
       ${bodyHtml}
+      ${isPending && !isExtLimited ? '<div class="item-meta">同意后将以你的身份发送上方草稿。</div>' : ""}
       ${showRawError ? `<div style="font-size:12px;color:var(--rose-ink)">异常：${esc(d.error_text)}</div>` : ""}
       <div class="pc-draft-actions">
         ${actionHtml}
-        ${linkHtml}
       </div>
     </div>`;
 }
 
 async function loadApprovals() {
   await ensureBotsLoaded();
-  const botId = botTabFilter.approvals || "";
+  const botId = copyTarget ? "" : (botTabFilter.approvals || "");
   const needCode = !approvalTypeFilter || approvalTypeFilter === "code";
   const needDrafts = !approvalTypeFilter || approvalTypeFilter === "personal";
 
@@ -3924,9 +3933,10 @@ async function loadApprovals() {
     });
   }
   for (const d of (draftRes.drafts || [])) {
+    if (["queued","routing","working","writing","awaiting_write"].includes(d.status) || (!d.route_kind && !d.draft_text && d.status!=="failed")) continue;
     unified.push({
       kind: "draft",
-      pending: d.status === "pending",
+      pending: d.status === "pending" || d.status === "approval_needed",
       created_at: Number(d.created_at || 0),
       data: d,
     });
@@ -3959,6 +3969,15 @@ async function loadApprovals() {
   box.innerHTML = filtered.map(it =>
     it.kind === "code" ? renderCodeApprovalCard(it.data) : renderPersonalDraftApprovalCard(it.data)
   ).join("");
+  if (copyTarget) {
+    const ta = document.getElementById("pc-draft-ta-"+copyTarget);
+    copyTarget = "";
+    if (ta) {
+      ta.scrollIntoView({block:"center"});
+      ta.select();
+      toast("已选中草稿，请点击复制草稿");
+    } else toast("草稿已处理或失效");
+  }
 }
 
 async function decideApproval(id, approve) {
@@ -4547,105 +4566,206 @@ async function copyWorkHandoff(workId) {
   }
 }
 
-async function loadWorks() {
-  await ensureBotsLoaded();
-  await ensureModelCatalog(false).catch(() => null);
-  const qs = new URLSearchParams();
-  if (botTabFilter.works) qs.set("bot_id", botTabFilter.works);
-  const worksPromise = api("/api/works" + (qs.toString() ? ("?" + qs.toString()) : ""));
-  const cfgPromise = configCache ? Promise.resolve(configCache) : api("/api/config");
-  const [res, cfg] = await Promise.all([worksPromise, cfgPromise]);
-  configCache = cfg;
-  renderAllBotFilterBars();
-  worksCache = res.items || [];
-  renderWorksList();
+function openWorkHistory(id, recordId) {
+  document.getElementById("work-search").value = "";
+  botTabFilter.works = "";
+  workStatusFilter = workAccessFilter = workChatType = "";
+  document.getElementById("work-access").value = "";
+  document.querySelectorAll("#work-status-filters button,#work-source button").forEach(b => b.classList.toggle("active", !(b.dataset.st || b.dataset.ct)));
+  fromReview = true;
+  selectedWorkId = id;
+  workFocus = recordId;
+  workFilterKey = "";
+  document.getElementById("view-works").classList.add("reading");
+  switchTab("works");
 }
 
-function workMatchesStatus(w, st) {
-  if (!st) return true;
-  const s = String(w.status || "");
-  if (st === "active") return s === "running" || s === "pending_approval" || s === "taken_over" || !!w.taken_over;
-  if (st === "done") return s === "done" || s === "closed";
-  if (st === "failed") return s === "failed" || s === "cancelled";
-  return s === st;
+function clearWorkDetail() {
+  ++historyRequest;
+  workHistory = [];
+  historyEvents = [];
+  olderCursor = "";
+  document.getElementById("work-heading").innerHTML = "";
+  document.getElementById("work-flow").innerHTML = "";
+  document.getElementById("work-new").hidden = true;
 }
 
-function renderWorksList() {
+async function loadWorks(more = false) {
+  const req = ++workRequest;
   const box = document.getElementById("works-box");
-  if (!box) return;
-  const cfg = configCache;
-  const qEl = document.getElementById("work-search");
-  const q = qEl ? qEl.value.trim().toLowerCase() : "";
-
-  // Base set after access + search filter so status tab counts remain accurate.
-  const base = (worksCache || []).filter(w => {
-    const acc = w.access === "write" ? "write" : "read";
-    if (workAccessFilter && acc !== workAccessFilter) return false;
-    if (q) {
-      const hay = `${w.work_id || ""} ${w.title || ""} ${w.summary || ""} ${w.source_chat_name || ""} ${w.source_chat_id || ""} ${w.bot_name || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+  try {
+    await ensureBotsLoaded();
+    if (req !== workRequest) return;
+    const params = new URLSearchParams({bot_id:botTabFilter.works, access:workAccessFilter, chat_type:workChatType,
+      status:workStatusFilter, q:document.getElementById("work-search").value.trim()});
+    const key = params.toString();
+    if (key !== workFilterKey) {
+      worksCache = [];
+      clearWorkDetail();
+      if (!workFocus) {
+        fromReview=false;
+        selectedWorkId = "";
+        document.getElementById("view-works").classList.remove("reading");
+      }
+      workFilterKey = key;
     }
-    return true;
-  });
+    if (more && workCursor) params.set("cursor", workCursor);
+    else params.set("limit", Math.max(80,worksCache.length));
+    const res = await api("/api/works?" + params);
+    if (req !== workRequest) return;
+    let items = more ? worksCache.concat(res.items) : res.items;
+    if (selectedWorkId && !items.some(w => w.work_id === selectedWorkId)) {
+      const exact = await api("/api/works?" + new URLSearchParams({...Object.fromEntries(params), cursor:"",work_id:selectedWorkId}));
+      if (req !== workRequest) return;
+      if (exact.items.length) items.push(exact.items[0]);
+    }
+    worksCache = [...new Map(items.map(w=>[w.work_id,w])).values()];
+    workCursor = res.next_cursor;
+    for (const id of ["all","active","done","failed"]) document.getElementById("work-cnt-"+id).textContent = res.counts[id] || "";
+    if (!worksCache.length) {
+      clearWorkDetail();
+      selectedWorkId = workFocus = "";
+      box.innerHTML = '<div class="empty">暂无匹配的工作事项</div>';
+      document.getElementById("view-works").classList.remove("reading");
+      return;
+    }
+    if (!worksCache.some(w=>w.work_id===selectedWorkId)) {
+      selectedWorkId = worksCache[0].work_id;
+      clearWorkDetail();
+    }
+    box.innerHTML = worksCache.map(w => `
+      <button type="button" class="msg-row work-row ${w.work_id===selectedWorkId?'active':''}" data-id="${esc(w.work_id)}" onclick="selectWork(this.dataset.id)">
+        <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><span class="msg-time">${fmtTime(w.updated_at)}</span></span>
+        <span class="msg-excerpt" style="display:block">${esc(w.source_chat_name)} · ${esc(stripMarkdownPreview(w.summary,100))}</span>
+        <span class="msg-tags">${renderBotBadge('',w.bot_id)}${routeBadge(w.access,w.status)}<span class="turn-count">${w.turns} 轮</span></span>
+      </button>`).join("") + (workCursor ? '<button class="btn more-rows" onclick="loadWorks(true)">加载更多</button>' : "");
+    if (!more) await loadWorkDetail();
+  } catch(e) {
+    if (req !== workRequest) return;
+    clearWorkDetail();
+    document.getElementById("view-works").classList.remove("reading");
+    box.innerHTML='<div class="empty">读取事项失败 <button class="btn" onclick="loadWorks()">重试</button></div>';
+  }
+}
 
-  const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n > 0 ? String(n) : ""; };
-  setCnt("work-cnt-all", base.length);
-  setCnt("work-cnt-active", base.filter(w => workMatchesStatus(w, "active")).length);
-  setCnt("work-cnt-done", base.filter(w => workMatchesStatus(w, "done")).length);
-  setCnt("work-cnt-failed", base.filter(w => workMatchesStatus(w, "failed")).length);
+function selectWork(id) {
+  if (id!==selectedWorkId) {
+    clearWorkDetail();
+    workFocus="";
+    fromReview=false;
+  }
+  selectedWorkId=id;
+  document.getElementById("view-works").classList.add("reading");
+  document.querySelectorAll(".work-row").forEach(el=>el.classList.toggle("active",el.dataset.id===id));
+  loadWorkDetail();
+}
 
-  const items = base.filter(w => workMatchesStatus(w, workStatusFilter));
-  if (!worksCache.length) { box.innerHTML = '<div class="empty">暂无工作事项（飞书触发排查任务后会自动记录）</div>'; return; }
-  if (!items.length) { box.innerHTML = '<div class="empty">当前筛选条件下暂无工作事项</div>'; return; }
-  box.innerHTML = items.map(w => {
-    const summary = stripMarkdownPreview(w.summary, 150);
-    const rc = (w.raw_context && typeof w.raw_context === "object") ? w.raw_context : {};
-    const ovr = (rc.session_override && typeof rc.session_override === "object") ? rc.session_override : {};
-    const rawEng = String(ovr.engine || w.engine || "codex").toLowerCase();
-    const curEng = rawEng === "antigravity" ? "antigravity" : (rawEng === "claude" ? "claude" : "codex");
-    const curMdl = ovr.model || getDefaultModelForEngine(curEng);
-    const isTakenOver = !!w.taken_over || w.status === "taken_over";
-    const hasOrca = !!(cfg && cfg.orca_available);
-    const actionHtml = isTakenOver
-      ? `<button class="btn" onclick="copyWorkHandoff('${esc(w.work_id)}')">复制上下文</button>
-         <button class="btn btn-primary" onclick="releaseWorkTakeover('${esc(w.work_id)}')">交回 Bot</button>`
-      : `<button class="btn" onclick="copyWorkHandoff('${esc(w.work_id)}')">复制上下文</button>
-         ${hasOrca ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(w.work_id)}', this)">在 Orca 中接管 ↗</button>` : ""}`;
-    return `
-    <div class="item-row" style="align-items:flex-start">
-      <div class="item-main">
-        <div class="item-head">
-          ${renderBotBadge(w.bot_name, w.bot_id)}
-          ${routeBadge(w.access === "write" ? "write" : "read")}
-          ${workStatusBadge(w.status)}
-          <code>${esc(w.work_id)}</code>
-          <span class="item-title">${esc(w.title)}</span>
+function workHeading(w) {
+  const head=document.getElementById("work-heading");
+  const id=esc(w.work_id);
+  const eng=w.engine||"codex";
+  const key=JSON.stringify([w,fromReview,!!configCache?.orca_available]);
+  if (head.dataset.key===key && head.firstElementChild) return;
+  if (head.contains(document.activeElement) && head.querySelector("select")) return;
+  const expanded=head.querySelector("details")?.open;
+  head.dataset.key=key;
+  const manage = w.taken_over
+    ? `<button class="btn" onclick="releaseWorkTakeover('${id}')">交回 Bot</button>`
+    : configCache?.orca_available ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>` : "";
+  head.innerHTML=`<button class="btn back-list" onclick="document.getElementById('view-works').classList.remove('reading')">‹ 返回事项</button>
+    <h3>${esc(w.title || id)}</h3>
+    <div class="work-meta">${routeBadge(w.access,w.status)} ${renderBotBadge('',w.bot_id)}
+      <span>${esc(w.source_chat_name)}</span><code>${id}</code><span>${w.turns} 轮</span>
+      ${fromReview?'<button class="btn" onclick="switchTab(\'messages\')">返回审查</button>':''}
+      <details ${expanded?'open':''} ontoggle="if(this.open) loadWorkModels('${id}')">
+        <summary>事项管理</summary>
+        <div class="work-actions"><span>${esc(scopeLabel(w.visibility_scope))}</span>
+          <select aria-label="事项引擎" id="wk-eng-${id}" onchange="onWorkSessionModelChange('${id}',true)">${renderEngineOptionsHTML(eng,true)}</select>
+          <select aria-label="事项模型" id="wk-mdl-${id}" onchange="onWorkSessionModelChange('${id}',false)"></select>
+          <button class="btn" onclick="copyWorkHandoff('${id}')">复制上下文</button>${manage}
         </div>
-        ${summary ? `<div class="item-summary">${esc(summary)}</div>` : ""}
-        <div class="item-meta">
-          <span>${esc(w.source_chat_name || w.source_chat_id)}</span>
-          <span class="sep">·</span>
-          <span>${esc(scopeLabel(w.visibility_scope))}</span>
-          <span class="sep">·</span>
-          <span style="font-family:var(--font-mono)">${fmtTime(w.updated_at)}</span>
-        </div>
-      </div>
-      <div class="item-actions" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
-        <select id="wk-eng-${esc(w.work_id)}" style="width:112px;height:30px;font-size:12px;padding:0 28px 0 8px" onchange="onWorkSessionModelChange('${esc(w.work_id)}', true)">
-          ${renderEngineOptionsHTML(curEng, true)}
-        </select>
-        <select id="wk-mdl-${esc(w.work_id)}" data-cur-model="${esc(curMdl)}" data-cur-eng="${esc(curEng)}" style="width:170px;height:30px;font-size:12px;padding:0 28px 0 8px" onchange="onWorkSessionModelChange('${esc(w.work_id)}', false)"></select>
-        ${actionHtml}
-      </div>
+      </details>
     </div>`;
-  }).join("");
-  items.forEach(w => {
-    const sel = document.getElementById("wk-mdl-" + w.work_id);
-    if (!sel) return;
-    const eng = sel.getAttribute("data-cur-eng") || "codex";
-    const curM = sel.getAttribute("data-cur-model") || "";
-    populateGroupedModelSelect(sel, getModelsForEngine(eng), curM);
-  });
+}
+
+async function loadWorkModels(id) {
+  await ensureModelCatalog(false).catch(()=>null);
+  const w=worksCache.find(x=>x.work_id===id);
+  const el=document.getElementById("wk-mdl-"+id);
+  if (!el||!w||selectedWorkId!==id) return;
+  const eng=w.engine||"codex";
+  populateGroupedModelSelect(el,getModelsForEngine(eng),w.model||getDefaultModelForEngine(eng));
+}
+
+function latestTurn() {
+  const flow=document.getElementById("work-flow");
+  flow.scrollTop=flow.scrollHeight;
+  document.getElementById("work-new").hidden=true;
+}
+
+function turnHTML(t) {
+  const bot=resolveBotDisplayName("",t.bot_id);
+  const approval={pending:"等待审批",approved:"已批准",rejected:"未批准",expired:"已过期"}[t.approval_state];
+  const result=t.status==="running"?"正在处理…":t.status==="taken_over"?"Orca 已接管，机器人暂停回复":t.status==="cancelled"?"本轮已停止":"暂无回复";
+  const label=t.status==="failed" && !t.replied_at?"发送失败，未送达":t.status==="failed"?"执行异常":"";
+  const reply=t.status==="pending_approval"||t.approval_state==="rejected"||t.approval_state==="expired"?"":t.reply_text;
+  return `<section class="turn" data-record="${esc(t.record_id)}">
+    <div class="history-label"><b>${esc(displaySenderName(t))}</b><time>${fmtTime(t.created_at)}</time>${routeBadge(t.route)}</div>
+    <div class="turn-bubble">${turnBody(t)}</div>
+    ${approval?`<div class="turn-event">${t.decided_at?fmtTime(t.decided_at):""}　${approval} · ${esc(t.approval_id)}</div>`:""}
+    ${label?`<div class="turn-event failed">${label}</div>`:""}
+    ${reply?`<div class="turn-reply"><div class="history-label">${esc(bot)} ${t.replied_at?fmtTime(t.replied_at):""} ${workStatusBadge(t.status)}</div>
+       <div class="turn-bubble">${esc(reply)}</div></div>`:approval?"":`<div class="turn-event">${result}</div>`}
+    ${t.model_label?`<details class="turn-info"><summary>执行信息</summary>${esc(t.model_label)} · ${(t.duration_ms/1000).toFixed(1)} 秒</details>`:""}
+  </section>`;
+}
+
+async function loadWorkDetail(older=false) {
+  const w=worksCache.find(v=>v.work_id===selectedWorkId);
+  if (!w) return;
+  const seq=++historyRequest;
+  const flow=document.getElementById("work-flow");
+  workHeading(w);
+  try {
+    let before=older?olderCursor:"", fresh=[], events=[];
+    do {
+      const res=await api("/api/works/history?"+new URLSearchParams({bot_id:w.bot_id,work_id:w.work_id,before}));
+      if(seq!==historyRequest) return;
+      fresh=res.items.concat(fresh);
+      events=res.events||[];
+      before=res.next_cursor;
+    } while(before && workFocus && !fresh.some(t=>t.record_id===workFocus));
+    const previous=workHistory;
+    const merged=new Map((older?fresh.concat(previous):previous.concat(fresh)).map(t=>[t.record_id,t]));
+    workHistory=[...merged.values()].sort((a,b)=>a.created_at-b.created_at||a.record_id.localeCompare(b.record_id));
+    if(older || previous.length===0 || fresh.some(t=>t.record_id===previous[0]?.record_id)) olderCursor=before;
+    if (!older && !workFocus && flow.firstChild && JSON.stringify(previous)===JSON.stringify(workHistory) && JSON.stringify(events)===JSON.stringify(historyEvents)) return;
+    historyEvents=events;
+    const atEnd=flow.scrollHeight-flow.scrollTop-flow.clientHeight<50;
+    const pos=flow.scrollTop,height=flow.scrollHeight;
+    const lines=workHistory.map(t=>({at:t.created_at,html:turnHTML(t)}));
+    for (const e of events) {
+      if (olderCursor && e.created_at<workHistory[0]?.created_at) continue;
+      lines.push({at:e.created_at,html:`<div class="turn-event">${fmtTime(e.created_at)} · ${e.kind==="takeover"?"Orca 已接管":"已交回机器人"}</div>`});
+    }
+    flow.innerHTML=(olderCursor?'<button class="btn more-rows" onclick="loadWorkDetail(true)">加载更早记录</button>':'')+
+      (lines.length?lines.sort((a,b)=>a.at-b.at).map(v=>v.html).join(""):'<div class="empty">暂无可展示的会话记录</div>');
+    const target=workFocus && [...flow.querySelectorAll(".turn")].find(v=>v.dataset.record===workFocus);
+    workFocus="";
+    if(target){
+      target.classList.add("highlight");
+      target.scrollIntoView({block:"center"});
+    }else if(older){flow.scrollTop=pos+flow.scrollHeight-height}
+    else if(!previous.length||atEnd){latestTurn()}
+    else {
+      flow.scrollTop=pos;
+      if(previous.at(-1)?.record_id!==workHistory.at(-1)?.record_id) document.getElementById("work-new").hidden=false;
+    }
+  }catch(e){
+    if(seq!==historyRequest)return;
+    workHistory=[];
+    flow.innerHTML='<div class="empty">读取会话失败 <button class="btn" onclick="loadWorkDetail()">重试</button></div>';
+  }
 }
 
 const ENGINE_LABELS_FULL = {
@@ -4991,7 +5111,7 @@ function refreshDingTalkCardModeUI() {
   if (tip) {
     tip.setAttribute("data-tip", hasTpl
       ? "当前为互动卡片模式：审批单将以带按钮卡片发给主人并静默回调刷新；若发卡异常自动降级为免模板审批"
-      : "当前为免模板模式：私聊直接回复「批准 / 拒绝」（多条待审批时引用对应消息回复）或控制台操作；填入模板 ID 即切换互动卡片模式");
+      : "当前为免模板模式：私聊直接回复「同意 / 拒绝」（多条待审批时引用对应消息回复）或控制台操作；填入模板 ID 即切换互动卡片模式");
   }
 }
 
@@ -7777,14 +7897,14 @@ function switchPersonalSubTab(sub) {
 }
 
 function personalDraftStatusBadge(st) {
-  if (st === "pending") return '<span class="badge badge-amber">待确认发送</span>';
+  if (st === "pending" || st === "approval_needed") return '<span class="badge badge-amber">待确认发送</span>';
   if (st === "sending") return '<span class="badge badge-blue">发送中…</span>';
   if (st === "processing") return '<span class="badge badge-blue">处理中…</span>';
   if (st === "sent") return '<span class="badge badge-green">已发送</span>';
   if (st === "todo") return '<span class="badge badge-purple">已入待跟进</span>';
-  if (st === "superseded") return '<span class="badge badge-gray">已被新草稿替代</span>';
+  if (st === "superseded") return '<span class="badge badge-gray">已失效</span>';
   if (st === "ignored") return '<span class="badge badge-gray">已忽略</span>';
-  if (st === "failed") return '<span class="badge badge-rose">发送失败</span>';
+  if (st === "failed") return '<span class="badge badge-rose">处理失败</span>';
   return `<span class="badge badge-gray">${esc(st || "-")}</span>`;
 }
 
@@ -8567,7 +8687,7 @@ async function pollPersonalNow() {
     } else if (res && res.skipped) {
       toast("上一轮检查仍在进行中");
     } else {
-      toast(`${plat === "dingtalk" ? "钉钉" : "飞书"}增量扫描完成：检查 ${(res && res.checked) || 0} 条，新生成草稿 ${(res && res.created) || 0} 条`);
+      toast(`${plat === "dingtalk" ? "钉钉" : "飞书"}增量扫描完成：检查 ${(res && res.checked) || 0} 条，新受理消息 ${(res && res.created) || 0} 条`);
     }
     await loadPersonalView();
   } catch (e) {
@@ -8600,29 +8720,11 @@ async function copyPersonalDraft(draftId, btn) {
     document.body.removeChild(tmp);
   }
   if (!copied) { toast("复制失败，请手动选中文本复制"); return; }
-  toast("已复制草稿，可直接粘贴到飞书发送");
+  toast("已复制草稿，未发送");
   if (btn) {
     const prev = btn.textContent;
     btn.textContent = "已复制 ✓";
     setTimeout(() => { btn.textContent = prev; }, 1600);
-  }
-}
-
-async function markPersonalDraftManualSent(draftId) {
-  const ta = document.getElementById("pc-draft-ta-" + draftId);
-  const txt = ta ? ta.value.trim() : "";
-  try {
-    const res = await api("/api/personal/drafts/manual-sent", {
-      method: "POST",
-      body: JSON.stringify({ draft_id: draftId, draft_text: txt }),
-    });
-    if (!res.ok) { toast(res.error || "操作失败"); return; }
-    toast("已标记为手动回复");
-    if (currentTab === "approvals") await loadApprovals();
-    if (currentTab === "personal") await loadPersonalView();
-    loadStatus().catch(() => {});
-  } catch (e) {
-    toast("操作失败：" + e.message);
   }
 }
 
@@ -8636,7 +8738,7 @@ async function sendPersonalDraft(draftId) {
       body: JSON.stringify({ draft_id: draftId, draft_text: txt }),
     });
     if (!res.ok) { toast(res.error || "发送失败"); return; }
-    toast("已以你的飞书身份发送");
+    toast("已以你的身份发送");
     if (currentTab === "approvals") await loadApprovals();
     if (currentTab === "personal") await loadPersonalView();
     loadStatus().catch(() => {});
@@ -8652,7 +8754,7 @@ async function todoPersonalDraft(draftId) {
       body: JSON.stringify({ draft_id: draftId }),
     });
     if (!res.ok) { toast(res.error || "操作失败"); return; }
-    toast("已收入待跟进");
+    toast("已收入跟进");
     if (currentTab === "approvals") await loadApprovals();
     if (currentTab === "personal") await loadPersonalView();
     loadStatus().catch(() => {});
@@ -8927,8 +9029,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.22")
-    : `已暂停 · ${svc.version || "v0.2.22"}`;
+    ? (svc.version || "v0.2.23")
+    : `已暂停 · ${svc.version || "v0.2.23"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");
@@ -8979,7 +9081,7 @@ function renderMonitorOverview(ov) {
           <th>长连接</th>
           <th>当前负载</th>
           <th>定时任务</th>
-          <th>消息与成功率（${monitorWindow === "7d" ? "7天" : "24h"}）</th>
+          <th title="成功率按已送达和失败轮次计算，不含审批中、取消和接管">消息与成功率（${monitorWindow === "7d" ? "7天" : "24h"}）</th>
           <th>耗时（均值 / 峰值）</th>
           <th>最近活跃</th>
         </tr></thead>
@@ -9003,9 +9105,10 @@ function renderMonitorOverview(ov) {
             : `<span style="color:var(--ink-3)">—</span>`;
 
           const mCnt = Number(b.msg_count || 0), eCnt = Number(b.error_count || 0);
-          const rate = mCnt > 0 ? Math.round(((mCnt - eCnt) / mCnt) * 100) : null;
+          const sent = Number(b.success_count || 0);
+          const rate = sent + eCnt > 0 ? Math.round(sent * 100 / (sent + eCnt)) + "%" : "—";
           const msgHtml = mCnt > 0
-            ? `<span style="font-family:var(--font-mono)">${mCnt} 条</span> · <span style="color:${eCnt > 0 ? "var(--rose-ink)" : "var(--emerald-ink)"};font-weight:500">${rate}%</span>${eCnt > 0 ? ` <span class="badge badge-rose">${eCnt} 失败</span>` : ""}`
+            ? `<span style="font-family:var(--font-mono)">${mCnt} 条</span> · <span style="color:${eCnt > 0 ? "var(--rose-ink)" : "var(--emerald-ink)"};font-weight:500">${rate}</span>${eCnt > 0 ? ` <span class="badge badge-rose">${eCnt} 失败</span>` : ""}`
             : `<span style="color:var(--ink-3);font-family:var(--font-mono)">0 条</span>`;
 
           const avgD = fmtCronDuration(b.avg_duration_ms);
@@ -9038,20 +9141,21 @@ function renderMonitorOverview(ov) {
 
   // Tier 3 Left: Timeline chart & route breakdown
   const totM = Number(stats.total_messages || 0), errM = Number(stats.error_messages || 0);
-  const okRate = totM > 0 ? Math.round(((totM - errM) / totM) * 100) : 100;
+  const sentM = Number(stats.success_messages || 0);
+  const okRate = sentM + errM > 0 ? Math.round(sentM * 100 / (sentM + errM)) + "%" : "—";
   document.getElementById("mon-stats-summary").textContent =
-    `共 ${totM} 条 · 成功率 ${okRate}% · 平均耗时 ${fmtCronDuration(stats.avg_duration_ms)}`;
+    `共 ${totM} 条 · 已送达 ${sentM} 条 · 成功率 ${okRate} · 平均耗时 ${fmtCronDuration(stats.avg_duration_ms)}`;
 
   const tl = Array.isArray(stats.timeline) ? stats.timeline : [];
   const maxVal = Math.max(1, ...tl.map(x => Number(x.total || 0)));
   const chartEl = document.getElementById("mon-timeline-chart");
   if (chartEl) {
     chartEl.innerHTML = tl.map((b, idx) => {
-      const t = Number(b.total || 0), er = Number(b.errors || 0), ok = Math.max(0, t - er);
+      const t = Number(b.total || 0), er = Number(b.errors || 0), ok = Number(b.success || 0);
       const okPct = Math.round((ok / maxVal) * 100);
       const erPct = Math.round((er / maxVal) * 100);
       const showLbl = tl.length <= 10 || idx % 4 === 0 || idx === tl.length - 1;
-      return `<div class="mon-bar-col" title="${esc(b.label)}：共 ${t} 条（正常 ${ok} / 异常 ${er}）">
+      return `<div class="mon-bar-col" title="${esc(b.label)}：共 ${t} 条（已送达 ${ok} / 异常 ${er} / 其他 ${t-ok-er}）">
         <div class="mon-bar-track">
           ${er > 0 ? `<div class="mon-bar-err" style="height:${Math.max(4, erPct)}%"></div>` : ""}
           ${ok > 0 ? `<div class="mon-bar-ok" style="height:${Math.max(4, okPct)}%"></div>` : (er === 0 ? `<div style="height:2px;background:var(--border-soft);border-radius:2px"></div>` : "")}
@@ -9169,7 +9273,7 @@ function renderMonitorOverview(ov) {
     }
   }
 
-  // Tier 5: Personal custody conversion funnel (per-platform: expanded 7-col strip when logged in/has data, compact status bar when unauthorized)
+  // 按平台展示托管指标，未授权且无数据时只显示状态。
   const fwEl = document.getElementById("mon-funnel-win");
   if (fwEl) fwEl.textContent = winLabel;
   const pfEl = document.getElementById("mon-personal-funnel");
@@ -9231,10 +9335,11 @@ function renderMonitorOverview(ov) {
           <div class="mon-mini-stat"><span class="mon-mini-lbl">窗口捕获</span><span class="mon-mini-val">${Number(f.total || 0)}</span><span class="mon-mini-sub">${winLabel}</span></div>
           <div class="mon-mini-stat"><span class="mon-mini-lbl">自动发出</span><span class="mon-mini-val" style="color:var(--emerald-ink)">${Number(f.auto_sent || 0)}</span><span class="mon-mini-sub">全自动回复</span></div>
           <div class="mon-mini-stat"><span class="mon-mini-lbl">人工发出</span><span class="mon-mini-val" style="color:var(--sky-ink)">${Number(f.manual_sent || 0)}</span><span class="mon-mini-sub">审批后代发</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">待审核</span><span class="mon-mini-val" style="color:${Number(f.pending || 0) > 0 ? "var(--amber-ink)" : "var(--ink)"}">${Number(f.pending || 0)}</span><span class="mon-mini-sub">当前草稿</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">转待跟进</span><span class="mon-mini-val">${Number(f.todo || 0)}</span><span class="mon-mini-sub">收入待办</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">处理中</span><span class="mon-mini-val">${Number(f.processing || 0)}</span><span class="mon-mini-sub">排队或执行</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">待审核</span><span class="mon-mini-val" style="color:${Number(f.pending || 0) > 0 ? "var(--amber-ink)" : "var(--ink)"}">${Number(f.pending || 0)}</span><span class="mon-mini-sub">操作或回复</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">转待跟进</span><span class="mon-mini-val">${Number(f.todo || 0)}</span><span class="mon-mini-sub">收入跟进</span></div>
           <div class="mon-mini-stat"><span class="mon-mini-lbl">已忽略</span><span class="mon-mini-val" style="color:var(--ink-2)">${Number(f.ignored || 0)}</span><span class="mon-mini-sub">正常跳过</span></div>
-          <div class="mon-mini-stat"><span class="mon-mini-lbl">发送失败</span><span class="mon-mini-val" style="color:${Number(f.failed || 0) > 0 ? "var(--rose-ink)" : "var(--ink-2)"}">${Number(f.failed || 0)}</span><span class="mon-mini-sub">代发异常</span></div>
+          <div class="mon-mini-stat"><span class="mon-mini-lbl">处理失败</span><span class="mon-mini-val" style="color:${Number(f.failed || 0) > 0 ? "var(--rose-ink)" : "var(--ink-2)"}">${Number(f.failed || 0)}</span><span class="mon-mini-sub">调查或代发异常</span></div>
         </div>
       </div>`;
     }).join("");
@@ -9307,7 +9412,6 @@ const initTab = initPath === "settings" ? "groups" : (["monitor", "messages", "a
 })();
 switchTab(initTab, false);
 loadStatus();
-loadWorks();
 initSSE();
 </script>
 </body>

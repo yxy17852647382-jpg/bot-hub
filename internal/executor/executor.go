@@ -16,6 +16,7 @@ import (
 )
 
 type RunRequest struct {
+	Restricted    bool // 托管只读通过宿主提供受控查询，禁止任意命令
 	BotID         string
 	ChatID        string // optional originating chat_id injected as BOT_HUB_CHAT_ID
 	ChatType      string // optional originating chat_type ("p2p" | "group") injected as BOT_HUB_CHAT_TYPE
@@ -38,14 +39,15 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	OK            bool   `json:"ok"`
-	Engine        string `json:"engine"`
-	Model         string `json:"model"`
-	SessionID     string `json:"session_id"`
-	NativeSession string `json:"native_session"`
-	ReplyText     string `json:"reply_text"`
-	ErrorText     string `json:"error_text"`
-	DurationMs    int64  `json:"duration_ms"`
+	Sources       []string `json:"-"`
+	OK            bool     `json:"ok"`
+	Engine        string   `json:"engine"`
+	Model         string   `json:"model"`
+	SessionID     string   `json:"session_id"`
+	NativeSession string   `json:"native_session"`
+	ReplyText     string   `json:"reply_text"`
+	ErrorText     string   `json:"error_text"`
+	DurationMs    int64    `json:"duration_ms"`
 }
 
 // DirectExecutor is the unified facade over the persistent SessionManager substrate.
@@ -105,9 +107,9 @@ func (e *DirectExecutor) PrewarmBot(ctx context.Context, bot config.BotConfig) {
 	if e == nil || e.sessions == nil || !bot.IsEnabled() {
 		return
 	}
-	env := buildProxyEnv(e.cfg)
+	env := conversationEnv(buildProxyEnv(e.cfg))
 
-	warmLane := func(engine, model, effort string, fast bool, maxTurns int) {
+	warmLane := func(engine, model, effort string, fast bool, maxTurns int, restricted bool) {
 		eng := config.NormalizeEngine(engine, config.EngineCodex)
 		bin := e.resolveBinary(eng)
 		if bin == "" {
@@ -126,26 +128,27 @@ func (e *DirectExecutor) PrewarmBot(ctx context.Context, bot config.BotConfig) {
 		workDir := e.resolveRunDir(req)
 		_ = os.MkdirAll(workDir, 0o700)
 		e.sessions.Prewarm(ctx, SessionSpec{
-			BotID:     bot.BotID,
-			Engine:    eng,
-			Binary:    bin,
-			Model:     model,
-			Effort:    effort,
-			Fast:      fast,
-			Access:    "casual",
-			IsOwner:   false,
-			WorkDir:   workDir,
-			WorkRoot:  bot.WorkspaceRoot,
-			Ephemeral: true,
-			Env:       env,
-			MaxTurns:  maxTurns,
-			IdleTTL:   defaultCasualIdleTTL,
+			Restricted: restricted,
+			BotID:      bot.BotID,
+			Engine:     eng,
+			Binary:     bin,
+			Model:      model,
+			Effort:     effort,
+			Fast:       fast,
+			Access:     "casual",
+			IsOwner:    false,
+			WorkDir:    workDir,
+			WorkRoot:   bot.WorkspaceRoot,
+			Ephemeral:  true,
+			Env:        env,
+			MaxTurns:   maxTurns,
+			IdleTTL:    defaultCasualIdleTTL,
 		})
 	}
 
-	warmLane(bot.RouterAgent, bot.RouterModel, bot.RouterEffort, bot.RouterFast, 12)
+	warmLane(bot.RouterAgent, bot.RouterModel, bot.RouterEffort, bot.RouterFast, 12, true)
 	if bot.EnableCasual {
-		warmLane(bot.CasualAgent, bot.CasualModel, bot.CasualEffort, bot.CasualFast, 20)
+		warmLane(bot.CasualAgent, bot.CasualModel, bot.CasualEffort, bot.CasualFast, 20, false)
 	}
 }
 
@@ -177,7 +180,18 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 			workRoot = strings.TrimSpace(bot.WorkspaceRoot)
 		}
 	}
-	proxyEnv := appendHostEnv(buildProxyEnv(e.cfg), e.cfg, req)
+	proxyEnv := buildProxyEnv(e.cfg)
+	if (req.Access == "casual" && !req.IsOwner) || req.Restricted {
+		proxyEnv = conversationEnv(proxyEnv)
+		if workRoot != "" {
+			if rel, err := filepath.Rel(workRoot, workDir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				res.ErrorText = "请将日常咨询目录与工作目录分开"
+				return res
+			}
+		}
+	} else {
+		proxyEnv = appendHostEnv(proxyEnv, e.cfg, req)
+	}
 
 	if eng == config.EngineAntigravity && !checkAgyAuthCtx(runCtx, realBin, proxyEnv) {
 		res.ErrorText = "Antigravity CLI (agy) 尚未登录，请先在终端运行 `agy login` 完成授权"
@@ -194,6 +208,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		idleTTL = defaultCasualIdleTTL
 	}
 	spec := SessionSpec{
+		Restricted:    req.Restricted,
 		BotID:         req.BotID,
 		ScopeKey:      strings.TrimSpace(req.SessionKey),
 		Engine:        eng,
@@ -280,7 +295,7 @@ func IsStaleSessionError(errText string) bool {
 
 func (e *DirectExecutor) resolveRunDir(req RunRequest) string {
 	bot, ok := e.cfg.BotByID(req.BotID)
-	if req.Access == "read" || req.Access == "write" {
+	if !req.Restricted && (req.Access == "read" || req.Access == "write") {
 		if req.WorkRoot != "" {
 			return req.WorkRoot
 		}
@@ -316,6 +331,19 @@ func (e *DirectExecutor) resolveBinary(eng string) string {
 		}
 		return config.DetectBinary("codex")
 	}
+}
+
+// 普通对话不注入工作区和宿主控制变量，保留 CLI 登录及网络环境。
+func conversationEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, v := range env {
+		key, _, _ := strings.Cut(v, "=")
+		if strings.HasPrefix(key, "BOT_HUB_") || strings.HasPrefix(key, "GIT_") || key == "PWD" || key == "OLDPWD" {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func buildProxyEnv(cfg *config.Config) []string {

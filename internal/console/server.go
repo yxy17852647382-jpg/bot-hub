@@ -137,7 +137,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.22"
+	return "v0.2.23"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -384,15 +384,9 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/approvals/decide" && r.Method == http.MethodPost:
 		s.handleDecideApproval(w, r)
 	case path == "/api/works" && r.Method == http.MethodGet:
-		items, _ := s.store.ListWorkItems(r.URL.Query().Get("bot_id"), 80)
-		for i := range items {
-			ct := ""
-			if items[i].VisibilityScope == "owner_only" {
-				ct = "p2p"
-			}
-			items[i].SourceChatName = s.friendlyChatName(items[i].BotID, items[i].SourceChatID, items[i].SourceChatName, ct)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		s.handleWorkList(w, r)
+	case path == "/api/works/history" && r.Method == http.MethodGet:
+		s.handleListMessages(w, r)
 	case path == "/api/works/model" && r.Method == http.MethodPost:
 		s.handleWorkModel(w, r)
 	case path == "/api/works/takeover" && r.Method == http.MethodPost:
@@ -544,7 +538,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "platform": plat, "count": len(items), "items": items})
 	case path == "/api/message-image" && r.Method == http.MethodGet:
-		s.serveSafeLocalImage(w, r, filepath.Join(s.store.StateDir, "attachments"), r.URL.Query().Get("path"))
+		s.handleTurnImage(w, r)
 	case path == "/api/meme-image" && r.Method == http.MethodGet:
 		s.serveSafeLocalImage(w, r, filepath.Join(s.cfg.Service.BotHubRoot, "memes"), r.URL.Query().Get("path"))
 	case path == "/api/personal/config" && r.Method == http.MethodPost:
@@ -564,8 +558,6 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/api/personal/drafts/send" && r.Method == http.MethodPost:
 		s.handleDraftAction(w, r, "send")
-	case path == "/api/personal/drafts/manual-sent" && r.Method == http.MethodPost:
-		s.handleDraftAction(w, r, "manual_sent")
 	case path == "/api/personal/drafts/todo" && r.Method == http.MethodPost:
 		s.handleDraftAction(w, r, "todo")
 	case path == "/api/personal/drafts/ignore" && r.Method == http.MethodPost:
@@ -803,95 +795,6 @@ func (s *Server) friendlyChatName(botID, chatID, chatName, chatType string) stri
 		return s.friendlyBotName(botID)
 	}
 	return chatName
-}
-
-func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
-	items, err := s.store.ListMessages(r.URL.Query().Get("bot_id"), 200)
-	if err != nil || items == nil {
-		items = []store.MessageRecord{}
-	}
-	for i := range items {
-		m := &items[i]
-		if (m.SenderName == "" || isRawIDString(m.SenderName)) && m.IsOwner {
-			m.SenderName = s.friendlyOwnerName(m.BotID)
-		}
-		if m.ChatType == "p2p" {
-			if m.Route == "personal" {
-				if m.ChatName == "" || isRawIDString(m.ChatName) {
-					if m.SenderName != "" && !isRawIDString(m.SenderName) {
-						m.ChatName = m.SenderName
-					} else {
-						m.ChatName = "私聊"
-					}
-				}
-			} else {
-				m.ChatName = s.friendlyBotName(m.BotID)
-			}
-		} else {
-			m.ChatName = s.friendlyChatName(m.BotID, m.ChatID, m.ChatName, m.ChatType)
-		}
-	}
-	route := strings.TrimSpace(r.URL.Query().Get("route"))
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	chatType := strings.TrimSpace(r.URL.Query().Get("chat_type"))
-	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-
-	// First apply non-status dimensions (route / chat_type / search) so status tab counters stay accurate.
-	base := make([]store.MessageRecord, 0, len(items))
-	var cntAll, cntResponded, cntFailed int
-	for _, m := range items {
-		if route != "" && m.Route != route {
-			continue
-		}
-		if chatType != "" && m.ChatType != chatType {
-			continue
-		}
-		if q != "" {
-			hay := strings.ToLower(m.SenderName + " " + m.ChatName + " " + m.TriggerText + " " + m.ReplyText + " " + m.WorkID + " " + m.ApprovalID + " " + m.Note)
-			if !strings.Contains(hay, q) {
-				continue
-			}
-		}
-		base = append(base, m)
-		cntAll++
-		if m.Route != "ignored" {
-			cntResponded++
-		}
-		if m.Status == "failed" {
-			cntFailed++
-		}
-	}
-
-	out := base
-	if status != "" {
-		filtered := make([]store.MessageRecord, 0, len(base))
-		for _, m := range base {
-			switch status {
-			case "responded":
-				if m.Route == "ignored" {
-					continue
-				}
-			case "failed":
-				if m.Status != "failed" {
-					continue
-				}
-			default:
-				if m.Status != status {
-					continue
-				}
-			}
-			filtered = append(filtered, m)
-		}
-		out = filtered
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": out,
-		"counts": map[string]int{
-			"all":       cntAll,
-			"responded": cntResponded,
-			"failed":    cntFailed,
-		},
-	})
 }
 
 func (s *Server) detectInstalledEngines() []string {
@@ -1153,7 +1056,7 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch dec {
-	case "approve", "approved", "reject", "rejected", "todo":
+	case "approve", "approved", "reject", "rejected":
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_decision"})
 		return
@@ -1535,11 +1438,6 @@ func (s *Server) handleDraftAction(w http.ResponseWriter, r *http.Request, actio
 	switch action {
 	case "send":
 		if err := s.custody.SendApprovedDraft(r.Context(), body.DraftID, body.DraftText); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-	case "manual_sent":
-		if err := s.custody.MarkDraftManualSent(r.Context(), body.DraftID, body.DraftText); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

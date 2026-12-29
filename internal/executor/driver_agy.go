@@ -109,14 +109,18 @@ func buildAgyStreamArgs(spec SessionSpec) []string {
 		"--input-format=stream-json",
 		"--output-format=stream-json",
 	}
-	switch spec.Access {
-	case "write":
+	switch {
+	case spec.Restricted:
+		args = append(args, "--disable-slash-commands", "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","edit_file(*)","replace_file_content(*)","multi_replace_file_content(*)","view_file(*)","read_file(*)","list_dir(*)","grep_search(*)","find_by_name(*)","read_url_content(*)","browser_subagent(*)","search_web(*)"]}}`)
+	case spec.Access == "write":
 		// Full tool execution in workspace root
-	case "casual":
-		args = append(args,
-			"--disable-slash-commands",
-			"--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}`,
-		)
+	case spec.Access == "casual":
+		args = append(args, "--disable-slash-commands")
+		if spec.IsOwner {
+			args = append(args, "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}`)
+		} else {
+			args = append(args, "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","edit_file(*)","replace_file_content(*)","multi_replace_file_content(*)","view_file(*)","read_file(*)","list_dir(*)","grep_search(*)","find_by_name(*)","read_url_content(*)","browser_subagent(*)"]}}`)
+		}
 	default: // "read"
 		args = append(args,
 			"--settings", `{"permissions":{"deny":["write_file(*)","edit_file(*)","replace_file_content(*)","multi_replace_file_content(*)"]}}`,
@@ -177,6 +181,7 @@ func (s *agySession) Alive() bool {
 }
 
 func (s *agySession) readUntilResult() TurnOutput {
+	var sources []string
 	for {
 		line, err := s.stdout.ReadString('\n')
 		trimmed := strings.TrimSpace(line)
@@ -188,6 +193,13 @@ func (s *agySession) readUntilResult() TurnOutput {
 					s.conversationID.Store(cid)
 				}
 				switch evType {
+				case "step_update":
+					step, _ := ev["step_update"].(map[string]any)
+					info, _ := step["tool_info"].(map[string]any)
+					if step["state"] == "DONE" && step["step_type"] == "tool" && info["error"] == nil && strings.TrimSpace(stringField(info, "output")) != "" {
+						params, _ := json.Marshal(info["parameters"])
+						sources = append(sources, stringField(step, "tool_name")+" "+string(params))
+					}
 				case "init":
 					// Session initialized; continue reading for turn result.
 				case "result":
@@ -212,6 +224,7 @@ func (s *agySession) readUntilResult() TurnOutput {
 					}
 					return TurnOutput{
 						Reply:           strings.TrimSpace(resp),
+						Sources:         sources,
 						NativeSessionID: s.CurrentSessionID(),
 						ErrText:         strings.TrimSpace(errMsg),
 						RequestSent:     true,

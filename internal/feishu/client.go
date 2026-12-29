@@ -193,7 +193,7 @@ func (c *BotClient) StartWS(ctx context.Context) error {
 			if updatedCard != nil {
 				resp.Card = &callback.Card{
 					Type: "raw",
-					Data: updatedCard,
+					Data: stripInternalCardMeta(updatedCard),
 				}
 			}
 			return resp, nil

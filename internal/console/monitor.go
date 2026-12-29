@@ -86,12 +86,6 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 		byBotMap[config.SanitizeBotID(m.BotID)] = m
 	}
 
-	activeWorks := s.store.ListActiveWorkItems(24)
-	activeWorksByBot := map[string]int{}
-	for _, w := range activeWorks {
-		activeWorksByBot[config.SanitizeBotID(w.BotID)]++
-	}
-
 	// Scheduled jobs live summary (also count per-bot enabled/running crons)
 	jobs, _ := s.store.ListScheduledJobs("")
 	enabledCrons := 0
@@ -180,7 +174,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 			"connected_at":      connAt,
 			"conn_error":        connErr,
 			"group_count":       len(b.Groups),
-			"active_works":      activeWorksByBot[bid],
+			"active_works":      stats.ActiveByBot[bid],
 			"running_crons":     runningCronsByBot[bid],
 			"enabled_crons":     enabledCronsByBot[bid],
 			"total_crons":       totalCronsByBot[bid],
@@ -188,7 +182,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 			"cron_24h_failed":   cb[1],
 			"pending_approvals": s.store.CountPendingApprovals(b.BotID),
 			"msg_count":         bm.Total,
-			"ignored_count":     bm.Ignored,
+			"success_count":     bm.Success,
 			"error_count":       bm.Errors,
 			"avg_duration_ms":   bm.AvgDurationMs,
 			"max_duration_ms":   bm.MaxDurationMs,
@@ -221,7 +215,6 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 			"platform":        plat,
 			"total":           c.Total,
 			"active":          c.Active,
-			"ignored":         c.Ignored,
 			"avg_duration_ms": c.AvgDurationMs,
 		})
 	}
@@ -315,7 +308,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.22"
+		ver = "v0.2.23"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)

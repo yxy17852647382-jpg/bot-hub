@@ -1128,9 +1128,10 @@ func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[s
 		status := strAny(meta["status"])
 		if ownerID != "" && status != "" && status != "pending" {
 			stLabel := map[string]string{
-				"approved": "已批准执行",
+				"approved": "已同意",
+				"ignored":  "已忽略",
 				"rejected": "已拒绝",
-				"todo":     "已转为待办",
+				"todo":     "已收入跟进",
 			}[status]
 			if stLabel == "" {
 				stLabel = status
@@ -1155,7 +1156,11 @@ func formatApprovalMarkdown(actionID, actionType, requester, chatName, summary, 
 		sb.WriteString("\n---\n" + detail + "\n")
 	}
 	if status == "" || status == "pending" {
-		sb.WriteString("\n> 直接回复 **批准** / **拒绝** 即可处理（多条待审批时引用本条消息回复），也可在 BotHub 控制台「待审批」页面一键操作。")
+		if actionType == "personal_reply" {
+			sb.WriteString("\n> 引用本条回复 **同意**、**忽略** 或 **收入跟进**，复制草稿请在审批中心操作。")
+		} else {
+			sb.WriteString("\n> 引用本条回复 **同意** 或 **拒绝**。")
+		}
 	}
 	return sb.String()
 }

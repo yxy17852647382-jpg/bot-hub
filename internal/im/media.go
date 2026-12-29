@@ -178,3 +178,25 @@ func AttachmentsSummary(atts []Attachment) string {
 	}
 	return "（附带 " + strings.Join(parts, "、") + "）"
 }
+
+// 仅传递本轮附件的有限文本。图片通过模型的图片输入传递。
+func RoutingContext(atts []Attachment) string {
+	var b strings.Builder
+	b.WriteString(AttachmentsSummary(atts))
+	for _, a := range atts {
+		if a.Type != "file" || a.LocalPath == "" || b.Len() >= 4096 {
+			continue
+		}
+		f, err := os.Open(a.LocalPath)
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(f, 2048))
+		f.Close()
+		if err != nil || strings.IndexByte(string(data), 0) >= 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\n附件 %s 的资料摘录：%s", SanitizeFilename(a.Name), strings.ToValidUTF8(string(data), ""))
+	}
+	return b.String()
+}

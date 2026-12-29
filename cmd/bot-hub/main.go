@@ -30,7 +30,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
-var Version = "v0.2.22"
+var Version = "v0.2.23"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -678,7 +678,7 @@ func serveMain(args []string) error {
 	orca := takeover.NewOrcaClient(cfg)
 	rt := router.New(cfg, st, execEngine, cls, orca)
 	rt.SetBaseContext(ctx)
-	cm := custody.NewManager(cfg, st, rt, cls)
+	cm := custody.NewManager(cfg, st, rt)
 	sc := scheduler.New(cfg, st, execEngine, rt)
 	sc.SetPersonalSender(cm)
 

@@ -172,7 +172,7 @@ func buildSessionKey(spec SessionSpec) string {
 		config.SanitizeBotID(spec.BotID),
 		spec.ScopeKey,
 		spec.Access,
-		fmt.Sprintf("owner=%t", spec.IsOwner),
+		fmt.Sprintf("owner=%t/restricted=%t", spec.IsOwner, spec.Restricted),
 		spec.WorkDir,
 		spec.WorkRoot,
 		spec.Model,
@@ -186,7 +186,7 @@ func buildStandbyKey(spec SessionSpec) string {
 		spec.Engine,
 		config.SanitizeBotID(spec.BotID),
 		spec.Access,
-		fmt.Sprintf("owner=%t", spec.IsOwner),
+		fmt.Sprintf("owner=%t/restricted=%t", spec.IsOwner, spec.Restricted),
 		spec.WorkDir,
 		spec.WorkRoot,
 		spec.Model,
@@ -923,6 +923,7 @@ func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, 
 			return res
 		}
 
+		res.Sources = out.Sources
 		res.ReplyText = RedactSecrets(strings.TrimSpace(out.Reply), m.cfg)
 		res.OK = true
 		return res
@@ -1189,6 +1190,7 @@ func (m *SessionManager) runStateless(parentCtx, runCtx context.Context, t0 time
 			return res
 		}
 
+		res.Sources = out.Sources
 		res.ReplyText = RedactSecrets(strings.TrimSpace(out.Reply), m.cfg)
 		res.OK = true
 		return res

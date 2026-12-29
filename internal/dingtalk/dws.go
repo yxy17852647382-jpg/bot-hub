@@ -52,16 +52,17 @@ type DWSChatItem struct {
 }
 
 type DWSMessage struct {
-	MessageID   string
-	ChatID      string
-	ChatType    string // "p2p" | "group"
-	ChatName    string
-	SenderID    string
-	SenderName  string
-	MessageType string
-	HasMedia    bool
-	Text        string
-	CreateMs    int64
+	RootID, ParentID string
+	MessageID        string
+	ChatID           string
+	ChatType         string // "p2p" | "group"
+	ChatName         string
+	SenderID         string
+	SenderName       string
+	MessageType      string
+	HasMedia         bool
+	Text             string
+	CreateMs         int64
 }
 
 var (
@@ -341,6 +342,16 @@ func DWSSearchUsers(ctx context.Context, bin, query string) ([]DWSChatItem, erro
 	return out, nil
 }
 
+func dwsMessageRef(it map[string]any) DWSMessage {
+	return DWSMessage{
+		MessageID: firstNonEmpty(strField(it, "openMessageId"), strField(it, "messageId"), strField(it, "msgId"), strField(it, "id")),
+		RootID:    firstNonEmpty(strField(it, "openConvThreadId"), strField(it, "rootMessageId"), strField(it, "threadId")),
+		ParentID:  firstNonEmpty(strField(it, "parentMessageId"), strField(firstMap(it, "quotedMessage"), "messageId")),
+		SenderID:  firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenId")),
+		CreateMs:  parseDWSCreateMs(it),
+	}
+}
+
 func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM, includeAtMe bool) ([]DWSMessage, error) {
 	var out []DWSMessage
 	seen := map[string]bool{}
@@ -348,7 +359,8 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 
 	parseItems := func(raw []byte, defaultType string) {
 		for _, it := range extractArrayPayload(raw) {
-			mid := firstNonEmpty(strField(it, "openMessageId"), strField(it, "messageId"), strField(it, "msgId"), strField(it, "id"))
+			msg := dwsMessageRef(it)
+			mid := msg.MessageID
 			if mid == "" || seen[mid] {
 				continue
 			}
@@ -373,21 +385,11 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 			} else if rawType == "2" || rawType == "group" {
 				ct = "group"
 			}
-			senderID := firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenId"))
-			senderName := firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), senderID)
-			chatName := firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), cid)
-			out = append(out, DWSMessage{
-				MessageID:   mid,
-				ChatID:      cid,
-				ChatType:    ct,
-				ChatName:    chatName,
-				SenderID:    senderID,
-				SenderName:  senderName,
-				MessageType: msgType,
-				HasMedia:    hasMedia,
-				Text:        strings.TrimSpace(txt),
-				CreateMs:    parseDWSCreateMs(it),
-			})
+			msg.SenderName = firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), msg.SenderID)
+			msg.ChatName = firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), cid)
+			msg.ChatID, msg.ChatType = cid, ct
+			msg.MessageType, msg.HasMedia, msg.Text = msgType, hasMedia, strings.TrimSpace(txt)
+			out = append(out, msg)
 		}
 	}
 
@@ -410,6 +412,29 @@ func DWSPollMessages(ctx context.Context, bin string, since time.Time, includeDM
 	}
 	if len(out) == 0 && firstErr != nil {
 		return nil, firstErr
+	}
+	return out, nil
+}
+
+// 对待审批请求只回看目标会话，防止审批期间本人已回复或原消息撤回。
+func DWSRecent(ctx context.Context, bin, cid, sender string, dm bool) ([]DWSMessage, error) {
+	target := []string{"--conversation-id", cid}
+	if dm {
+		target = []string{"--user", sender}
+		if strings.HasPrefix(cid, "user:") {
+			target = []string{"--open-dingtalk-id", strings.TrimPrefix(cid, "user:")}
+		}
+	}
+	raw, err := runDWS(ctx, bin, "chat", "message", "list", target[0], target[1], "--limit", "30", "--no-reactions", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var out []DWSMessage
+	for _, it := range extractArrayPayload(raw) {
+		if boolField(it, "recalled") || boolField(it, "deleted") {
+			continue
+		}
+		out = append(out, dwsMessageRef(it))
 	}
 	return out, nil
 }

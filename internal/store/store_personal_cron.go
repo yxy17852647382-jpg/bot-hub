@@ -494,6 +494,11 @@ type PersonalCustodyRule struct {
 }
 
 type PersonalDraft struct {
+	RouteKind            string   `json:"route_kind"`
+	PlanJSON             string   `json:"-"`
+	TopicKey             string   `json:"-"`
+	SourceMS             int64    `json:"-"`
+	WriteID              string   `json:"write_id,omitempty"`
 	DraftID              string   `json:"draft_id"`
 	ChatID               string   `json:"chat_id"`
 	ChatType             string   `json:"chat_type"`
@@ -507,7 +512,6 @@ type PersonalDraft struct {
 	ContextPreview       string   `json:"context_preview"`
 	BotID                string   `json:"bot_id"`
 	BotName              string   `json:"bot_name"`
-	RouteKind            string   `json:"route_kind"`
 	AnalysisSummary      string   `json:"analysis_summary"`
 	DraftText            string   `json:"draft_text"`
 	SentText             string   `json:"sent_text"`
@@ -633,7 +637,7 @@ func (s *Store) ListPersonalRulesFor(platform string) ([]PersonalCustodyRule, er
 	return out, nil
 }
 
-// HasBotHandledMessage reports whether any bot has already processed (non-ignored, non-personal)
+// HasBotHandledMessage reports whether any bot has already processed
 // the given trigger_message_id so personal custody does not emit a duplicate reply or draft.
 func (s *Store) HasBotHandledMessage(triggerMessageID string) bool {
 	mid := strings.TrimSpace(triggerMessageID)
@@ -642,7 +646,7 @@ func (s *Store) HasBotHandledMessage(triggerMessageID string) bool {
 	}
 	var n int
 	err := s.db.QueryRow(
-		`SELECT 1 FROM messages WHERE trigger_message_id=? AND route NOT IN ('ignored','personal') LIMIT 1`,
+		`SELECT 1 FROM conversation_turns WHERE trigger_message_id=? LIMIT 1`,
 		mid,
 	).Scan(&n)
 	return err == nil && n == 1
@@ -774,35 +778,6 @@ func (s *Store) MarkPersonalMessageSeen(messageID, chatID, chatType string) bool
 	return n > 0
 }
 
-func (s *Store) CreatePersonalDraft(d PersonalDraft) (PersonalDraft, error) {
-	if d.DraftID == "" {
-		d.DraftID = newShortID("D")
-	}
-	if d.Status == "" {
-		d.Status = "pending"
-	}
-	now := nowFloat()
-	d.CreatedAt = now
-	d.UpdatedAt = now
-	_, err := s.db.Exec(`INSERT INTO personal_drafts (
-		draft_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
-		trigger_message_id, reply_target_message_id, trigger_text, context_preview,
-		bot_id, bot_name, route_kind, analysis_summary, draft_text, sent_text,
-		status, mode, chat_app_link, card_message_id, todo_id, work_id, error_text, is_external,
-		created_at, updated_at, decided_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.DraftID, d.ChatID, d.ChatType, d.ChatName, d.SenderOpenID, d.SenderName, d.TopicTitle,
-		d.TriggerMessageID, d.ReplyTargetMessageID, d.TriggerText, d.ContextPreview,
-		d.BotID, d.BotName, d.RouteKind, d.AnalysisSummary, d.DraftText, d.SentText,
-		d.Status, d.Mode, d.ChatAppLink, d.CardMessageID, d.TodoID, d.WorkID, d.ErrorText, b2i(d.IsExternal),
-		d.CreatedAt, d.UpdatedAt, d.DecidedAt,
-	)
-	if err == nil {
-		s.Publish("personal_draft_created", d)
-	}
-	return d, err
-}
-
 func (s *Store) ListPersonalDrafts(status string, limit int) ([]PersonalDraft, error) {
 	return s.ListPersonalDraftsFiltered("", status, limit)
 }
@@ -824,9 +799,9 @@ func (s *Store) ListPersonalDraftsFiltered(botID, status string, limit int) ([]P
 		args = append(args, status)
 	}
 	args = append(args, limit)
-	rows, err := s.db.Query(`SELECT draft_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
+	rows, err := s.db.Query(`SELECT draft_id, route_kind, plan_json, topic_key, source_ms, write_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
 		trigger_message_id, reply_target_message_id, trigger_text, context_preview,
-		bot_id, bot_name, route_kind, analysis_summary, draft_text, sent_text,
+		bot_id, bot_name, analysis_summary, draft_text, sent_text,
 		status, mode, chat_app_link, card_message_id, todo_id, work_id, superseded_by, error_text, is_external,
 		created_at, updated_at, decided_at
 		FROM personal_drafts WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
@@ -840,9 +815,9 @@ func (s *Store) ListPersonalDraftsFiltered(botID, status string, limit int) ([]P
 		var isExt int
 		var dec sql.NullFloat64
 		if err := rows.Scan(
-			&d.DraftID, &d.ChatID, &d.ChatType, &d.ChatName, &d.SenderOpenID, &d.SenderName, &d.TopicTitle,
+			&d.DraftID, &d.RouteKind, &d.PlanJSON, &d.TopicKey, &d.SourceMS, &d.WriteID, &d.ChatID, &d.ChatType, &d.ChatName, &d.SenderOpenID, &d.SenderName, &d.TopicTitle,
 			&d.TriggerMessageID, &d.ReplyTargetMessageID, &d.TriggerText, &d.ContextPreview,
-			&d.BotID, &d.BotName, &d.RouteKind, &d.AnalysisSummary, &d.DraftText, &d.SentText,
+			&d.BotID, &d.BotName, &d.AnalysisSummary, &d.DraftText, &d.SentText,
 			&d.Status, &d.Mode, &d.ChatAppLink, &d.CardMessageID, &d.TodoID, &d.WorkID, &d.SupersededBy, &d.ErrorText, &isExt,
 			&d.CreatedAt, &d.UpdatedAt, &dec,
 		); err != nil {
@@ -862,9 +837,9 @@ func (s *Store) GetPersonalDraft(draftID string) (*PersonalDraft, error) {
 	if strings.TrimSpace(draftID) == "" {
 		return nil, nil
 	}
-	row := s.db.QueryRow(`SELECT draft_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
+	row := s.db.QueryRow(`SELECT draft_id, route_kind, plan_json, topic_key, source_ms, write_id, chat_id, chat_type, chat_name, sender_open_id, sender_name, topic_title,
 		trigger_message_id, reply_target_message_id, trigger_text, context_preview,
-		bot_id, bot_name, route_kind, analysis_summary, draft_text, sent_text,
+		bot_id, bot_name, analysis_summary, draft_text, sent_text,
 		status, mode, chat_app_link, card_message_id, todo_id, work_id, superseded_by, error_text, is_external,
 		created_at, updated_at, decided_at
 		FROM personal_drafts WHERE draft_id = ?`, draftID)
@@ -872,9 +847,9 @@ func (s *Store) GetPersonalDraft(draftID string) (*PersonalDraft, error) {
 	var isExt int
 	var dec sql.NullFloat64
 	if err := row.Scan(
-		&d.DraftID, &d.ChatID, &d.ChatType, &d.ChatName, &d.SenderOpenID, &d.SenderName, &d.TopicTitle,
+		&d.DraftID, &d.RouteKind, &d.PlanJSON, &d.TopicKey, &d.SourceMS, &d.WriteID, &d.ChatID, &d.ChatType, &d.ChatName, &d.SenderOpenID, &d.SenderName, &d.TopicTitle,
 		&d.TriggerMessageID, &d.ReplyTargetMessageID, &d.TriggerText, &d.ContextPreview,
-		&d.BotID, &d.BotName, &d.RouteKind, &d.AnalysisSummary, &d.DraftText, &d.SentText,
+		&d.BotID, &d.BotName, &d.AnalysisSummary, &d.DraftText, &d.SentText,
 		&d.Status, &d.Mode, &d.ChatAppLink, &d.CardMessageID, &d.TodoID, &d.WorkID, &d.SupersededBy, &d.ErrorText, &isExt,
 		&d.CreatedAt, &d.UpdatedAt, &dec,
 	); err != nil {
@@ -926,49 +901,6 @@ func (s *Store) MarkPersonalDraftExternal(draftID string) error {
 		s.Publish("personal_draft_updated", map[string]any{"draft_id": draftID, "status": "pending", "is_external": true})
 	}
 	return err
-}
-
-// SupersedePendingDraftsForChat closes older pending drafts for the same chat when a newer
-// aggregated draft replaces them (newDraftID != "") or when the owner has already replied manually.
-func (s *Store) SupersedePendingDraftsForChat(chatID, newDraftID, reason string) int {
-	cid := strings.TrimSpace(chatID)
-	if cid == "" {
-		return 0
-	}
-	rows, err := s.db.Query(`SELECT draft_id FROM personal_drafts WHERE chat_id = ? AND status IN ('pending', 'approval_needed') AND draft_id != ?`, cid, newDraftID)
-	if err != nil {
-		return 0
-	}
-	var oldIDs []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil && id != "" {
-			oldIDs = append(oldIDs, id)
-		}
-	}
-	rows.Close()
-	if len(oldIDs) == 0 {
-		return 0
-	}
-	now := nowFloat()
-	targetStatus := "ignored"
-	if newDraftID != "" {
-		targetStatus = "superseded"
-	}
-	updated := 0
-	for _, id := range oldIDs {
-		res, uErr := s.db.Exec(`UPDATE personal_drafts SET status = ?, superseded_by = ?, error_text = CASE WHEN ? != '' THEN ? ELSE error_text END, updated_at = ?, decided_at = ?
-			WHERE draft_id = ? AND status IN ('pending', 'approval_needed')`,
-			targetStatus, newDraftID, reason, reason, now, now, id)
-		if uErr == nil {
-			if n, _ := res.RowsAffected(); n > 0 {
-				updated++
-				s.UpdateMessageStatusByApprovalID(id, "done")
-				s.Publish("personal_draft_updated", map[string]any{"draft_id": id, "status": targetStatus, "superseded_by": newDraftID})
-			}
-		}
-	}
-	return updated
 }
 
 func (s *Store) CountPendingPersonalDrafts() int {

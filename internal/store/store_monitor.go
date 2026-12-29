@@ -9,28 +9,30 @@ import (
 
 // MonitorStats holds real-time SQLite aggregations for the BotHub monitoring dashboard.
 type MonitorStats struct {
-	Window          string              `json:"window"`
-	TotalMessages   int                 `json:"total_messages"`
-	SuccessMessages int                 `json:"success_messages"`
-	ErrorMessages   int                 `json:"error_messages"`
-	AvgDurationMs   int64               `json:"avg_duration_ms"`
-	ByBot           []BotMetricRow      `json:"by_bot"`
-	ByRoute         []RouteMetricRow    `json:"by_route"`
-	ByModel         []ModelMetricRow    `json:"by_model"`
+	ActiveByBot              map[string]int                 `json:"-"`
+	Window                   string                         `json:"window"`
+	TotalMessages            int                            `json:"total_messages"`
+	SuccessMessages          int                            `json:"success_messages"`
+	ErrorMessages            int                            `json:"error_messages"`
+	AvgDurationMs            int64                          `json:"avg_duration_ms"`
+	ByBot                    []BotMetricRow                 `json:"by_bot"`
+	ByRoute                  []RouteMetricRow               `json:"by_route"`
+	ByModel                  []ModelMetricRow               `json:"by_model"`
 	TopChats                 []ChatMetricRow                `json:"top_chats"`
 	PersonalFunnel           PersonalFunnelStats            `json:"personal_funnel"`
 	PersonalFunnelByPlatform map[string]PersonalFunnelStats `json:"personal_funnel_by_platform"`
 	Timeline                 []TimelineBucket               `json:"timeline"`
-	Cron24hOK       int                 `json:"cron_24h_ok"`
-	Cron24hFailed   int                 `json:"cron_24h_failed"`
-	CronByBot       map[string][2]int   `json:"-"` // bot_id -> [ok, failed] in last 24h
-	RecentErrors    []MonitorAlert      `json:"recent_errors"`
+	Cron24hOK                int                            `json:"cron_24h_ok"`
+	Cron24hFailed            int                            `json:"cron_24h_failed"`
+	CronByBot                map[string][2]int              `json:"-"` // bot_id -> [ok, failed] in last 24h
+	RecentErrors             []MonitorAlert                 `json:"recent_errors"`
 }
 
 type BotMetricRow struct {
-	BotID         string   `json:"bot_id"`
-	Total         int      `json:"total"`
-	Ignored       int      `json:"ignored"`
+	Success int    `json:"success"`
+	BotID   string `json:"bot_id"`
+	Total   int    `json:"total"`
+
 	Errors        int      `json:"errors"`
 	AvgDurationMs int64    `json:"avg_duration_ms"`
 	MaxDurationMs int64    `json:"max_duration_ms"`
@@ -53,17 +55,18 @@ type ModelMetricRow struct {
 }
 
 type ChatMetricRow struct {
-	ChatID        string `json:"chat_id"`
-	ChatName      string `json:"chat_name"`
-	ChatType      string `json:"chat_type"`
-	BotID         string `json:"bot_id"`
-	Total         int    `json:"total"`
-	Active        int    `json:"active"`
-	Ignored       int    `json:"ignored"`
-	AvgDurationMs int64  `json:"avg_duration_ms"`
+	ChatID   string `json:"chat_id"`
+	ChatName string `json:"chat_name"`
+	ChatType string `json:"chat_type"`
+	BotID    string `json:"bot_id"`
+	Total    int    `json:"total"`
+	Active   int    `json:"active"`
+
+	AvgDurationMs int64 `json:"avg_duration_ms"`
 }
 
 type PersonalFunnelStats struct {
+	Processing int `json:"processing"`
 	Total      int `json:"total"`
 	AutoSent   int `json:"auto_sent"`
 	ManualSent int `json:"manual_sent"`
@@ -74,9 +77,10 @@ type PersonalFunnelStats struct {
 }
 
 type TimelineBucket struct {
-	Label  string `json:"label"`
-	Total  int    `json:"total"`
-	Errors int    `json:"errors"`
+	Success int    `json:"success"`
+	Label   string `json:"label"`
+	Total   int    `json:"total"`
+	Errors  int    `json:"errors"`
 }
 
 type MonitorAlert struct {
@@ -140,10 +144,10 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 	since := float64(sinceTime.Unix())
 
 	out := MonitorStats{
-		Window:  window,
-		ByBot:   []BotMetricRow{},
-		ByRoute: []RouteMetricRow{},
-		ByModel: []ModelMetricRow{},
+		ActiveByBot: map[string]int{}, Window: window,
+		ByBot:    []BotMetricRow{},
+		ByRoute:  []RouteMetricRow{},
+		ByModel:  []ModelMetricRow{},
 		TopChats: []ChatMetricRow{},
 		PersonalFunnelByPlatform: map[string]PersonalFunnelStats{
 			"feishu":   {},
@@ -154,34 +158,44 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		RecentErrors: []MonitorAlert{},
 	}
 
-	// 1. Overall message metrics within window (explicitly count real successful statuses)
+	// 直接计数，避免从有条数上限的工作事项列表反推总数。
+	if rows, err := s.db.Query("SELECT bot_id,count(*) FROM work_sessions WHERE status IN ('running','pending_approval','taken_over') OR taken_over=1 GROUP BY bot_id"); err == nil {
+		for rows.Next() {
+			var id string
+			var n int
+			if rows.Scan(&id, &n) == nil {
+				out.ActiveByBot[id] = n
+			}
+		}
+		rows.Close()
+	}
+	// 送达口径与对话审查一致，等待审批、接管和取消均不计成功。
 	var avgDur sql.NullFloat64
 	_ = s.db.QueryRow(`SELECT
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN route != 'ignored' AND status IN ('done', 'pending_approval', 'taken_over') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status='done' AND replied_at>0 THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
-		FROM messages WHERE created_at >= ?`, since).
+		FROM conversation_turns WHERE created_at >= ?`, since).
 		Scan(&out.TotalMessages, &out.SuccessMessages, &out.ErrorMessages, &avgDur)
 	if avgDur.Valid {
 		out.AvgDurationMs = int64(avgDur.Float64)
 	}
 
-	// 2. Per-bot message metrics within window (including ignored count and peak duration)
+	// 2. Per-bot message metrics within window (including peak duration)
 	if rows, err := s.db.Query(`SELECT bot_id,
-		COUNT(*),
-		COALESCE(SUM(CASE WHEN route = 'ignored' THEN 1 ELSE 0 END), 0),
+		COUNT(*), COUNT(*) FILTER(WHERE status='done' AND replied_at>0),
 		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0),
 		COALESCE(MAX(duration_ms), 0),
 		MAX(created_at)
-		FROM messages WHERE created_at >= ? GROUP BY bot_id`, since); err == nil {
+		FROM conversation_turns WHERE created_at >= ? GROUP BY bot_id`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var r BotMetricRow
 			var avg sql.NullFloat64
 			var lastAt sql.NullFloat64
-			if rows.Scan(&r.BotID, &r.Total, &r.Ignored, &r.Errors, &avg, &r.MaxDurationMs, &lastAt) == nil {
+			if rows.Scan(&r.BotID, &r.Total, &r.Success, &r.Errors, &avg, &r.MaxDurationMs, &lastAt) == nil {
 				if avg.Valid {
 					r.AvgDurationMs = int64(avg.Float64)
 				}
@@ -199,7 +213,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		COUNT(*),
 		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
-		FROM messages WHERE created_at >= ? GROUP BY route ORDER BY COUNT(*) DESC`, since); err == nil {
+		FROM conversation_turns WHERE created_at >= ? GROUP BY route ORDER BY COUNT(*) DESC`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var r RouteMetricRow
@@ -213,7 +227,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		}
 	}
 
-	// 4. Per-model invocation & latency ranking (messages + scheduled_job_runs)
+	// 4. Per-model invocation & latency ranking (conversation_turns + scheduled_job_runs)
 	type modelAcc struct {
 		calls  int
 		errors int
@@ -244,7 +258,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 			}
 		}
 	}
-	if rows, err := s.db.Query(`SELECT model_label, status, duration_ms FROM messages WHERE created_at >= ? AND model_label != ''`, since); err == nil {
+	if rows, err := s.db.Query(`SELECT model_label, status, duration_ms FROM conversation_turns WHERE created_at >= ? AND model_label != ''`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var ml, st string
@@ -299,16 +313,15 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		MAX(chat_type),
 		bot_id,
 		COUNT(*),
-		COALESCE(SUM(CASE WHEN route = 'ignored' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN route != 'ignored' AND status IN ('done', 'pending_approval', 'taken_over') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status='done' AND replied_at>0 THEN 1 ELSE 0 END), 0),
 		COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0)
-		FROM messages WHERE created_at >= ? AND chat_id != ''
+		FROM conversation_turns WHERE created_at >= ? AND chat_id != ''
 		GROUP BY bot_id, chat_id ORDER BY COUNT(*) DESC LIMIT 5`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var c ChatMetricRow
 			var avg sql.NullFloat64
-			if rows.Scan(&c.ChatID, &c.ChatName, &c.ChatType, &c.BotID, &c.Total, &c.Ignored, &c.Active, &avg) == nil {
+			if rows.Scan(&c.ChatID, &c.ChatName, &c.ChatType, &c.BotID, &c.Total, &c.Active, &avg) == nil {
 				if avg.Valid {
 					c.AvgDurationMs = int64(avg.Float64)
 				}
@@ -327,17 +340,19 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 			} else {
 				f.ManualSent += cnt
 			}
-		case "pending":
+		case "queued", "routing", "working", "writing", "processing", "sending":
+			f.Processing += cnt
+		case "pending", "approval_needed", "awaiting_write":
 			f.Pending += cnt
 		case "todo":
 			f.Todo += cnt
-		case "ignored":
+		case "ignored", "superseded":
 			f.Ignored += cnt
 		case "failed":
 			f.Failed += cnt
 		}
 	}
-	if rows, err := s.db.Query(`SELECT CASE WHEN chat_id LIKE 'dt:%' THEN 'dingtalk' ELSE 'feishu' END, status, mode, COUNT(*) FROM personal_drafts WHERE created_at >= ? GROUP BY 1, status, mode`, since); err == nil {
+	if rows, err := s.db.Query(`SELECT CASE WHEN chat_id LIKE 'dt:%' THEN 'dingtalk' ELSE 'feishu' END, status, mode, COUNT(*) FROM personal_drafts WHERE created_at >= ? AND source_ms>0 GROUP BY 1, status, mode`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var plat, st, mode string
@@ -363,29 +378,33 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 			orderedKeys = append(orderedKeys, k)
 		}
 	} else {
-		base := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location())
-		for i := 23; i >= 0; i-- {
-			h := base.Add(-time.Duration(i) * time.Hour)
+		base := sinceTime.Truncate(time.Minute)
+		for i := 0; i < 24; i++ {
+			h := base.Add(time.Duration(i) * time.Hour)
 			k := h.Unix()
-			bucketMap[k] = &TimelineBucket{Label: h.Format("15:00")}
+			bucketMap[k] = &TimelineBucket{Label: h.Format("15:04")}
 			orderedKeys = append(orderedKeys, k)
 		}
 	}
-	if rows, err := s.db.Query(`SELECT created_at, status FROM messages WHERE created_at >= ?`, since); err == nil {
+	if rows, err := s.db.Query(`SELECT created_at, status, replied_at FROM conversation_turns WHERE created_at >= ?`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var ts float64
 			var st string
-			if rows.Scan(&ts, &st) == nil {
+			var repliedAt float64
+			if rows.Scan(&ts, &st, &repliedAt) == nil {
 				t := time.Unix(int64(ts), 0).In(now.Location())
 				var k int64
 				if is7d {
 					k = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, now.Location()).Unix()
 				} else {
-					k = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, now.Location()).Unix()
+					k = orderedKeys[min(23, max(0, (t.Unix()-orderedKeys[0])/3600))]
 				}
 				if b, ok := bucketMap[k]; ok {
 					b.Total++
+					if st == "done" && repliedAt > 0 {
+						b.Success++
+					}
 					if st == "failed" {
 						b.Errors++
 					}
@@ -417,7 +436,7 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 
 	// 9. Recent alerts within selected window (failed messages + failed cron runs)
 	if rows, err := s.db.Query(`SELECT record_id, bot_id, chat_name, trigger_text, reply_text, note, created_at
-		FROM messages WHERE created_at >= ? AND status = 'failed' ORDER BY created_at DESC LIMIT 10`, since); err == nil {
+		FROM conversation_turns WHERE created_at >= ? AND status = 'failed' ORDER BY created_at DESC LIMIT 10`, since); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var rid, bid, cname, trig, rep, note string
@@ -482,25 +501,5 @@ func (s *Store) QueryMonitorStats(window string) MonitorStats {
 		out.RecentErrors = out.RecentErrors[:15]
 	}
 
-	return out
-}
-
-func (s *Store) ListActiveWorkItems(limit int) []WorkItem {
-	if limit <= 0 {
-		limit = 20
-	}
-	rows, err := s.db.Query(`SELECT `+workItemCols+` FROM work_items
-		WHERE status = 'running' OR taken_over = 1
-		ORDER BY updated_at DESC LIMIT ?`, limit)
-	if err != nil {
-		return []WorkItem{}
-	}
-	defer rows.Close()
-	out := make([]WorkItem, 0, limit)
-	for rows.Next() {
-		if w, err := scanWorkItem(rows); err == nil {
-			out = append(out, w)
-		}
-	}
 	return out
 }

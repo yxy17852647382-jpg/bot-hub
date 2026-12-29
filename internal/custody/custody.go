@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/dingtalk"
-	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/router"
@@ -30,11 +30,11 @@ type CandidateItem struct {
 // Manager implements 100% pure-Go incremental personal Feishu custody using native
 // Feishu OAuth Device Flow + OpenAPI (zero lark-cli, zero Node, zero Bun dependencies).
 type Manager struct {
-	cfg        *config.Config
-	store      *store.Store
-	router     *router.Router
-	classifier *executor.Classifier
-	oauth      *feishu.UserOAuthStore
+	cfg    *config.Config
+	store  *store.Store
+	router *router.Router
+	wake   chan struct{}
+	oauth  *feishu.UserOAuthStore
 
 	mu        sync.Mutex
 	polling   bool
@@ -53,12 +53,12 @@ type Manager struct {
 	dwsLogin *dingtalk.DWSLoginManager
 }
 
-func NewManager(cfg *config.Config, st *store.Store, rt *router.Router, cls *executor.Classifier) *Manager {
+func NewManager(cfg *config.Config, st *store.Store, rt *router.Router) *Manager {
 	m := &Manager{
 		cfg:          cfg,
 		store:        st,
 		router:       rt,
-		classifier:   cls,
+		wake:         make(chan struct{}, 2),
 		oauth:        feishu.NewUserOAuthStore(st.StateDir),
 		authSessions: make(map[string]*feishu.UserDeviceAuthSession),
 		chatExternal: make(map[string]bool),
@@ -287,6 +287,7 @@ func (m *Manager) GetOAuthSession(id string) (*feishu.UserDeviceAuthSession, boo
 }
 
 func (m *Manager) Start(ctx context.Context) {
+	m.startWorkers(ctx)
 	// Independent polling loop for Feishu personal custody
 	go func() {
 		for {
@@ -647,7 +648,12 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		ownerOpenID = bot.OwnerOpenID
 	}
 
-	rules, _ := m.store.ListPersonalRulesFor("feishu")
+	// 群聊搜索只返回提及本人消息，重启前后已由本人处理的待审卡需按会话回看。
+	m.reconcileDrafts(ctx, tok, brand, ownerOpenID)
+	rules, err := m.store.ListPersonalRulesFor("feishu")
+	if err != nil {
+		return nil, err
+	}
 	ruleByChat := make(map[string]store.PersonalCustodyRule, len(rules))
 	ruleByOpenID := make(map[string]store.PersonalCustodyRule, len(rules))
 	for _, r := range rules {
@@ -742,6 +748,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			continue
 		}
 		if ownerOpenID != "" && item.SenderOpenID == ownerOpenID {
+			m.ownerMessage(item.ChatID, item.ChatType, item.RootID, item.ParentID, item.CreateTimeMs)
 			continue
 		}
 		if pc.IgnoreAtAll && item.ChatType != "p2p" && isFeishuGroupAtAllOnly(item, ownerOpenID, ownerDisplayName) {
@@ -758,11 +765,12 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		if cid == "" {
 			continue
 		}
-		b, ok := batches[cid]
+		key := cid + "|" + topic(item.ChatType, item.SenderOpenID, item.RootID, item.ParentID)
+		b, ok := batches[key]
 		if !ok {
 			b = &feishuBatch{chatID: cid, chatType: item.ChatType}
-			batches[cid] = b
-			batchOrder = append(batchOrder, cid)
+			batches[key] = b
+			batchOrder = append(batchOrder, key)
 		}
 		b.items = append(b.items, item)
 	}
@@ -786,8 +794,9 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 
 	now := time.Now()
 	created := 0
-	for _, cid := range batchOrder {
-		b := batches[cid]
+	for _, key := range batchOrder {
+		b := batches[key]
+		cid := b.chatID
 		if len(b.items) == 0 {
 			continue
 		}
@@ -865,7 +874,13 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 
 		// Pull recent bidirectional conversation history for accurate context and owner-reply detection
-		history, _ := m.oauth.ListChatMessagesAsUser(ctx, tok, brand, cid, 15)
+		history, histErr := m.oauth.ListChatMessagesAsUser(ctx, tok, brand, cid, 15)
+		if histErr != nil {
+			markDefer(b.chatType, earliest.CreateTimeMs)
+			continue
+		}
+		topicKey := topic(b.chatType, senderOpenID, latest.RootID, latest.ParentID)
+		history = filterFeishuHistory(history, latest, ownerOpenID)
 		ownerRepliedAfter := false
 		if ownerOpenID != "" && latest.CreateTimeMs > 0 {
 			for _, h := range history {
@@ -877,28 +892,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 		if ownerRepliedAfter {
 			markBatchSeen()
-			m.store.SupersedePendingDraftsForChat(cid, "", "主人已亲自回复")
-			displayChat := chatName
-			if b.chatType == "p2p" {
-				displayChat = "个人私聊"
-			}
-			var texts []string
-			for _, it := range b.items {
-				texts = append(texts, strings.TrimSpace(it.Text))
-			}
-			_ = m.store.SaveMessage(store.MessageRecord{
-				ChatID:           cid,
-				ChatName:         displayChat,
-				ChatType:         b.chatType,
-				SenderOpenID:     senderOpenID,
-				SenderName:       senderName,
-				TriggerMessageID: latest.MessageID,
-				TriggerText:      strings.Join(texts, "\n"),
-				Route:            "personal",
-				Status:           "done",
-				Note:             "个人托管 · 主人已亲自回复，跳过起草",
-				BotID:            execBot.BotID,
-			})
+			m.store.OwnerReplied(cid, topicKey, latest.CreateTimeMs+1)
 			continue
 		}
 
@@ -909,6 +903,9 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			nameMemo[senderOpenID] = senderName
 		}
 		for _, h := range history {
+			if h.CreateTimeMs >= earliest.CreateTimeMs {
+				continue
+			}
 			who := h.SenderOpenID
 			if ownerOpenID != "" && h.SenderOpenID == ownerOpenID {
 				who = ownerDisplayName + "(我)"
@@ -966,7 +963,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			if _, inBatch := batchMsgIDs[h.MessageID]; inBatch {
 				continue
 			}
-			if ownerOpenID != "" && h.SenderOpenID == ownerOpenID {
+			if h.SenderOpenID != senderOpenID {
 				continue
 			}
 			if h.CreateTimeMs > 0 {
@@ -990,135 +987,19 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			attachments = attachments[:6]
 		}
 
-		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, senderName, chatName, combinedText, contextPreview, attachments, allowCasual)
-		if err != nil {
-			// Do not mark seen on transient LLM error so next poll can retry
-			continue
+		ids := make([]string, 0, len(b.items))
+		for _, it := range b.items {
+			ids = append(ids, it.MessageID)
 		}
-		if !needReply || strings.TrimSpace(draftText) == "" {
-			markBatchSeen()
-			_ = m.store.SaveMessage(store.MessageRecord{
-				ChatID:           cid,
-				ChatName:         chatName,
-				ChatType:         b.chatType,
-				SenderOpenID:     senderOpenID,
-				SenderName:       senderName,
-				TriggerMessageID: latest.MessageID,
-				TriggerText:      combinedText,
-				Route:            "personal",
-				Status:           "done",
-				Note:             "个人托管 · 判定无需回复",
-				BotID:            execBot.BotID,
-			})
-			continue
-		}
-
-		if mode == "todo" {
-			t, tErr := m.store.CreateTodo(store.Todo{
-				BotID:            execBot.BotID,
-				Title:            summary,
-				Note:             fmt.Sprintf("来自个人消息托管：%s（%s）\n原文：%s", senderName, chatName, combinedText),
-				SourceChatID:     cid,
-				SourceChatName:   chatName,
-				SourceChatType:   b.chatType,
-				TriggerMessageID: latest.MessageID,
-			})
-			if tErr != nil {
-				continue
-			}
-			markBatchSeen()
+		d := store.PersonalDraft{ChatID: cid, ChatType: b.chatType, ChatName: chatName, SenderOpenID: senderOpenID, SenderName: senderName,
+			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
+			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, ChatAppLink: feishu.ChatAppLink(brand, cid), IsExternal: isExternal, TopicKey: topicKey, SourceMS: latest.CreateTimeMs}
+		if added, err := m.enqueue(d, ids, personalPlan{Owner: ownerOpenID, AllowCasual: allowCasual, Attachments: attachments}); err != nil {
+			markDefer(b.chatType, earliest.CreateTimeMs)
+			lastErr = err
+		} else if added {
 			created++
-			_ = m.store.SaveMessage(store.MessageRecord{
-				ChatID:           cid,
-				ChatName:         chatName,
-				ChatType:         b.chatType,
-				SenderOpenID:     senderOpenID,
-				SenderName:       senderName,
-				TriggerMessageID: latest.MessageID,
-				TriggerText:      combinedText,
-				Route:            "personal",
-				Status:           "done",
-				Note:             fmt.Sprintf("个人托管 · 已收入待跟进 %s · %s", t.TodoID, summary),
-				BotID:            execBot.BotID,
-			})
-			continue
 		}
-
-		draft, err := m.store.CreatePersonalDraft(store.PersonalDraft{
-			ChatID:               cid,
-			ChatType:             b.chatType,
-			ChatName:             chatName,
-			SenderOpenID:         senderOpenID,
-			SenderName:           senderName,
-			TopicTitle:           summary,
-			TriggerMessageID:     latest.MessageID,
-			ReplyTargetMessageID: latest.MessageID,
-			TriggerText:          combinedText,
-			ContextPreview:       contextPreview,
-			BotID:                execBot.BotID,
-			BotName:              execBot.Name,
-			AnalysisSummary:      summary,
-			DraftText:            draftText,
-			Status:               "pending",
-			Mode:                 mode,
-			ChatAppLink:          feishu.ChatAppLink(brand, cid),
-			IsExternal:           isExternal,
-		})
-		if err != nil {
-			continue
-		}
-		markBatchSeen()
-		m.store.SupersedePendingDraftsForChat(cid, draft.DraftID, "")
-		created++
-
-		if mode == "draft_todo" {
-			_, _ = m.store.CreateTodo(store.Todo{
-				BotID:            execBot.BotID,
-				Title:            summary,
-				Note:             fmt.Sprintf("来自个人消息托管（草稿 %s）：%s（%s）\n原文：%s\n草稿：%s", draft.DraftID, senderName, chatName, combinedText, draftText),
-				SourceChatID:     cid,
-				SourceChatName:   chatName,
-				SourceChatType:   b.chatType,
-				TriggerMessageID: latest.MessageID,
-			})
-		}
-
-		msgStatus := "pending_approval"
-		noteText := "个人托管 · " + summary
-		if isExternal {
-			noteText = "个人托管 · 外部会话（飞书接口限制代发，请复制草稿手动回复） · " + summary
-			if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
-				detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", combinedText, draftText)
-				card := feishu.BuildApprovalCard(draft.DraftID, "personal_reply_external", senderName, chatName, summary, detail, "pending")
-				_, _ = client.SendCard(ctx, "open_id", execBot.OwnerOpenID, card)
-			}
-		} else if mode == "auto_reply" {
-			if sendErr := m.SendApprovedDraft(ctx, draft.DraftID, ""); sendErr != nil {
-				msgStatus = "failed"
-				noteText = "个人托管 · " + summary + " · 自动代发失败：" + sendErr.Error()
-			} else {
-				msgStatus = "done"
-			}
-		} else if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
-			detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", combinedText, draftText)
-			card := feishu.BuildApprovalCard(draft.DraftID, "personal_reply", senderName, chatName, summary, detail, "pending")
-			_, _ = client.SendCard(ctx, "open_id", execBot.OwnerOpenID, card)
-		}
-		_ = m.store.SaveMessage(store.MessageRecord{
-			ChatID:           cid,
-			ChatName:         chatName,
-			ChatType:         b.chatType,
-			SenderOpenID:     senderOpenID,
-			SenderName:       senderName,
-			TriggerMessageID: latest.MessageID,
-			TriggerText:      combinedText,
-			Route:            "personal",
-			Status:           msgStatus,
-			ReplyText:        draftText,
-			Note:             noteText,
-			ApprovalID:       draft.DraftID,
-			BotID:            execBot.BotID,
-		})
 	}
 
 	// Never advance cursor past any debounced chat so the next poll picks up the full burst
@@ -1182,7 +1063,10 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		_ = m.store.UpdatePersonalRuntimeState("dingtalk", pollCutoff, nil, nil, err.Error())
 		return map[string]any{"ok": false, "error": err.Error()}, err
 	}
-	rules, _ := m.store.ListPersonalRulesFor("dingtalk")
+	rules, err := m.store.ListPersonalRulesFor("dingtalk")
+	if err != nil {
+		return nil, err
+	}
 	ruleByChat := make(map[string]store.PersonalCustodyRule, len(rules))
 	for _, r := range rules {
 		if r.ChatID != "" {
@@ -1220,6 +1104,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			continue
 		}
 		if st.UserID != "" && it.SenderID == st.UserID {
+			m.ownerMessage("dt:"+it.ChatID, it.ChatType, it.RootID, it.ParentID, it.CreateMs)
 			continue
 		}
 		if it.CreateMs > 0 && it.CreateMs < triggerCursorMs {
@@ -1237,11 +1122,12 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			m.store.MarkPersonalMessageSeen(seenKey, scopedChatID, it.ChatType)
 			continue
 		}
-		b, ok := batches[it.ChatID]
+		key := it.ChatID + "|" + topic(it.ChatType, it.SenderID, it.RootID, it.ParentID)
+		b, ok := batches[key]
 		if !ok {
 			b = &dtBatch{rawCID: it.ChatID, chatType: it.ChatType}
-			batches[it.ChatID] = b
-			batchOrder = append(batchOrder, it.ChatID)
+			batches[key] = b
+			batchOrder = append(batchOrder, key)
 		}
 		b.items = append(b.items, it)
 	}
@@ -1250,8 +1136,9 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	now := time.Now()
 	created := 0
 
-	for _, rawCID := range batchOrder {
-		b := batches[rawCID]
+	for _, key := range batchOrder {
+		b := batches[key]
+		rawCID := b.rawCID
 		if len(b.items) == 0 {
 			continue
 		}
@@ -1301,10 +1188,17 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		}
 		execBot, ok := m.resolvePlatformBot(im.PlatformDingTalk, botID)
 		if !ok || !execBot.IsEnabled() {
+			markBatchSeen()
 			continue
 		}
 
-		history := chatHistory[rawCID]
+		topicKey := topic(b.chatType, latest.SenderID, latest.RootID, latest.ParentID)
+		var history []dingtalk.DWSMessage
+		for _, h := range chatHistory[rawCID] {
+			if b.chatType == "p2p" || inTopic(topicKey, h.SenderID, st.UserID, h.MessageID, h.RootID, h.ParentID) {
+				history = append(history, h)
+			}
+		}
 		ownerRepliedAfter := false
 		if st.UserID != "" && latest.CreateMs > 0 {
 			for _, h := range history {
@@ -1328,25 +1222,15 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 
 		if ownerRepliedAfter {
 			markBatchSeen()
-			m.store.SupersedePendingDraftsForChat(scopedChatID, "", "主人已亲自回复")
-			_ = m.store.SaveMessage(store.MessageRecord{
-				ChatID:           scopedChatID,
-				ChatName:         chatName,
-				ChatType:         b.chatType,
-				SenderOpenID:     latest.SenderID,
-				SenderName:       latest.SenderName,
-				TriggerMessageID: latest.MessageID,
-				TriggerText:      combinedText,
-				Route:            "personal",
-				Status:           "done",
-				Note:             "个人托管 · 主人已亲自回复，跳过起草",
-				BotID:            execBot.BotID,
-			})
+			m.store.OwnerReplied(scopedChatID, topicKey, latest.CreateMs+1)
 			continue
 		}
 
 		ctxLines := make([]string, 0, len(history))
 		for _, h := range history {
+			if h.CreateMs >= earliest.CreateMs {
+				continue
+			}
 			who := h.SenderName
 			if st.UserID != "" && h.SenderID == st.UserID {
 				who = ownerName + "(我)"
@@ -1379,7 +1263,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			if _, inBatch := batchMsgIDs[h.MessageID]; inBatch {
 				continue
 			}
-			if st.UserID != "" && h.SenderID == st.UserID {
+			if h.SenderID != latest.SenderID {
 				continue
 			}
 			if h.CreateMs > 0 {
@@ -1403,111 +1287,18 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			}
 		}
 
-		needReply, summary, draftText, err := m.classifier.GeneratePersonalDraft(ctx, execBot, latest.SenderName, chatName, combinedText, contextPreview, attachments, allowCasual)
-		if err != nil {
-			continue
+		ids := make([]string, 0, len(b.items))
+		for _, it := range b.items {
+			ids = append(ids, "dt:"+it.MessageID)
 		}
-		if !needReply || strings.TrimSpace(draftText) == "" {
-			markBatchSeen()
-			continue
-		}
-		if mode == "todo" {
-			t, tErr := m.store.CreateTodo(store.Todo{
-				BotID:            execBot.BotID,
-				Title:            summary,
-				Note:             fmt.Sprintf("来自钉钉个人托管：%s（%s）\n原文：%s", latest.SenderName, chatName, combinedText),
-				SourceChatID:     scopedChatID,
-				SourceChatName:   chatName,
-				SourceChatType:   b.chatType,
-				TriggerMessageID: latest.MessageID,
-			})
-			if tErr != nil {
-				continue
-			}
-			markBatchSeen()
+		d := store.PersonalDraft{ChatID: scopedChatID, ChatType: b.chatType, ChatName: chatName, SenderOpenID: latest.SenderID, SenderName: latest.SenderName,
+			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
+			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, TopicKey: topicKey, SourceMS: latest.CreateMs}
+		if added, err := m.enqueue(d, ids, personalPlan{Owner: st.UserID, AllowCasual: allowCasual, Attachments: attachments}); err != nil {
+			return nil, err
+		} else if added {
 			created++
-			_ = m.store.SaveMessage(store.MessageRecord{
-				ChatID:           scopedChatID,
-				ChatName:         chatName,
-				ChatType:         b.chatType,
-				SenderOpenID:     latest.SenderID,
-				SenderName:       latest.SenderName,
-				TriggerMessageID: latest.MessageID,
-				TriggerText:      combinedText,
-				Route:            "personal",
-				Status:           "done",
-				Note:             fmt.Sprintf("个人托管 · 已收入待跟进 %s · %s", t.TodoID, summary),
-				BotID:            execBot.BotID,
-			})
-			continue
 		}
-
-		draft, err := m.store.CreatePersonalDraft(store.PersonalDraft{
-			ChatID:               scopedChatID,
-			ChatType:             b.chatType,
-			ChatName:             chatName,
-			SenderOpenID:         latest.SenderID,
-			SenderName:           latest.SenderName,
-			TopicTitle:           summary,
-			TriggerMessageID:     latest.MessageID,
-			ReplyTargetMessageID: latest.MessageID,
-			TriggerText:          combinedText,
-			ContextPreview:       contextPreview,
-			BotID:                execBot.BotID,
-			BotName:              execBot.Name,
-			AnalysisSummary:      summary,
-			DraftText:            draftText,
-			Status:               "pending",
-			Mode:                 mode,
-		})
-		if err != nil {
-			continue
-		}
-		markBatchSeen()
-		m.store.SupersedePendingDraftsForChat(scopedChatID, draft.DraftID, "")
-		created++
-
-		if mode == "draft_todo" {
-			_, _ = m.store.CreateTodo(store.Todo{
-				BotID:            execBot.BotID,
-				Title:            summary,
-				Note:             fmt.Sprintf("来自钉钉个人托管（草稿 %s）：%s（%s）\n原文：%s\n草稿：%s", draft.DraftID, latest.SenderName, chatName, combinedText, draftText),
-				SourceChatID:     scopedChatID,
-				SourceChatName:   chatName,
-				SourceChatType:   b.chatType,
-				TriggerMessageID: latest.MessageID,
-			})
-		}
-
-		msgStatus := "pending_approval"
-		noteText := "个人托管 · " + summary
-		if mode == "auto_reply" {
-			if sendErr := m.SendApprovedDraft(ctx, draft.DraftID, ""); sendErr != nil {
-				msgStatus = "failed"
-				noteText = "个人托管 · " + summary + " · 自动代发失败：" + sendErr.Error()
-			} else {
-				msgStatus = "done"
-			}
-		} else if client := m.router.BotClient(execBot.BotID); client != nil && execBot.OwnerOpenID != "" {
-			detail := fmt.Sprintf("**对方消息**：%s\n\n**建议回复草稿**：\n%s", combinedText, draftText)
-			card := feishu.BuildApprovalCard(draft.DraftID, "personal_reply", latest.SenderName, chatName, summary, detail, "pending")
-			_, _ = client.SendCard(ctx, "open_id", execBot.OwnerOpenID, card)
-		}
-		_ = m.store.SaveMessage(store.MessageRecord{
-			ChatID:           scopedChatID,
-			ChatName:         chatName,
-			ChatType:         b.chatType,
-			SenderOpenID:     latest.SenderID,
-			SenderName:       latest.SenderName,
-			TriggerMessageID: latest.MessageID,
-			TriggerText:      combinedText,
-			Route:            "personal",
-			Status:           msgStatus,
-			ReplyText:        draftText,
-			Note:             noteText,
-			ApprovalID:       draft.DraftID,
-			BotID:            execBot.BotID,
-		})
 	}
 	v := pollCutoff
 	if deferCursor > 0 && deferCursor < v {
@@ -1551,7 +1342,7 @@ func (m *Manager) SendPersonalReply(ctx context.Context, chatID, chatType, targe
 		if rid := strings.TrimSpace(replyToMsgID); rid != "" {
 			if mid, rErr := m.oauth.ReplyMessageAsUser(ctx, tok, brand, rid, text); rErr == nil {
 				return mid, nil
-			} else if feishu.IsExternalChatPermError(rErr) {
+			} else {
 				return "", rErr
 			}
 		}
@@ -1572,7 +1363,7 @@ func (m *Manager) inspectFeishuChatMeta(ctx context.Context, tok, brand, chatID 
 	}
 	meta, err := m.oauth.GetChatMetaAsUser(ctx, tok, brand, cid)
 	if err != nil {
-		return false, ""
+		return true, ""
 	}
 	m.chatMetaMu.Lock()
 	m.chatExternal[cid] = meta.External
@@ -1581,6 +1372,34 @@ func (m *Manager) inspectFeishuChatMeta(ctx context.Context, tok, brand, chatID 
 }
 
 func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText string) error {
+	before, err := m.store.GetPersonalDraft(draftID)
+	if err != nil || before == nil {
+		return fmt.Errorf("找不到草稿")
+	}
+	if before.Status != "pending" && before.Status != "approval_needed" {
+		return fmt.Errorf("草稿已失效或处理完成")
+	}
+	if before.PlanJSON != "" {
+		var plan personalPlan
+		if json.Unmarshal([]byte(before.PlanJSON), &plan) != nil {
+			return fmt.Errorf("草稿记录无效")
+		}
+		if _, err = m.currentBot(before, plan); err != nil {
+			return err
+		}
+		if err = m.fresh(ctx, before, plan.Owner); err != nil {
+			return err
+		}
+	} else if !strings.HasPrefix(before.ChatID, "dt:") {
+		snap := m.oauth.TokenSnapshot()
+		if snap == nil {
+			return fmt.Errorf("请先核对飞书登录状态")
+		}
+		before.SourceMS = int64(before.CreatedAt * 1000)
+		if err = m.fresh(ctx, before, snap.OpenID); err != nil {
+			return err
+		}
+	}
 	d, claimed, err := m.store.ClaimPersonalDraft(draftID, "sending")
 	if err != nil {
 		return err
@@ -1617,29 +1436,8 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 		}
 		errMsg := fmt.Sprintf("代发失败: %v", err)
 		_ = m.store.UpdatePersonalDraftStatus(draftID, "failed", "", "", errMsg)
-		m.store.UpdateMessageStatusByApprovalID(draftID, "failed")
 		return fmt.Errorf("%s", errMsg)
 	}
-	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
-	return m.store.UpdatePersonalDraftStatus(draftID, "sent", text, "", "")
-}
-
-func (m *Manager) MarkDraftManualSent(ctx context.Context, draftID, overrideText string) error {
-	d, err := m.store.GetPersonalDraft(draftID)
-	if err != nil {
-		return err
-	}
-	if d == nil {
-		return fmt.Errorf("未找到草稿 %s", draftID)
-	}
-	if d.Status != "pending" && d.Status != "approval_needed" && d.Status != "failed" {
-		return fmt.Errorf("草稿 %s 已处理（当前状态：%s）", draftID, d.Status)
-	}
-	text := strings.TrimSpace(overrideText)
-	if text == "" {
-		text = strings.TrimSpace(d.DraftText)
-	}
-	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
 	return m.store.UpdatePersonalDraftStatus(draftID, "sent", text, "", "")
 }
 
@@ -1654,22 +1452,13 @@ func (m *Manager) ConvertDraftToTodo(ctx context.Context, draftID string) (strin
 	if !claimed {
 		return "", fmt.Errorf("草稿 %s 已处理（当前状态：%s）", draftID, d.Status)
 	}
-	t, err := m.store.CreateTodo(store.Todo{
-		BotID:            d.BotID,
-		Title:            d.TopicTitle,
-		Note:             fmt.Sprintf("来自个人消息托管：%s（%s）\n原文：%s\n草稿：%s", d.SenderName, d.ChatName, d.TriggerText, d.DraftText),
-		SourceChatID:     d.ChatID,
-		SourceChatName:   d.ChatName,
-		SourceChatType:   d.ChatType,
-		TriggerMessageID: d.TriggerMessageID,
-	})
+	tid, err := m.followup(d)
 	if err != nil {
 		_ = m.store.UpdatePersonalDraftStatus(draftID, "pending", "", "", err.Error())
 		return "", err
 	}
-	_ = m.store.UpdatePersonalDraftStatus(draftID, "todo", "", t.TodoID, "")
-	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
-	return t.TodoID, nil
+	_ = m.store.UpdatePersonalDraftStatus(draftID, "todo", "", tid, "")
+	return tid, nil
 }
 
 func (m *Manager) IgnoreDraft(ctx context.Context, draftID string) error {
@@ -1683,6 +1472,5 @@ func (m *Manager) IgnoreDraft(ctx context.Context, draftID string) error {
 	if !claimed {
 		return fmt.Errorf("草稿 %s 已处理（当前状态：%s）", draftID, d.Status)
 	}
-	m.store.UpdateMessageStatusByApprovalID(draftID, "done")
 	return m.store.UpdatePersonalDraftStatus(draftID, "ignored", "", "", "")
 }

@@ -22,6 +22,7 @@ var ErrCancelUnsupported = errors.New("cancel turn unsupported")
 
 // SessionSpec describes the immutable security, model, and workspace boundary of a persistent agent session.
 type SessionSpec struct {
+	Restricted    bool
 	BotID         string
 	ScopeKey      string
 	Engine        string
@@ -53,6 +54,7 @@ type TurnInput struct {
 
 // TurnOutput carries the structured result of a single turn on an AgentSession.
 type TurnOutput struct {
+	Sources         []string
 	Reply           string
 	NativeSessionID string
 	ErrText         string
@@ -122,12 +124,13 @@ func (c *cappedBuffer) Reset() {
 // Fails closed if a sandbox profile is required on macOS but sandbox-exec is unavailable.
 func spawnSandboxedCmd(cfg *config.Config, spec SessionSpec, args []string) (*exec.Cmd, io.WriteCloser, *bufio.Reader, *cappedBuffer, error) {
 	req := RunRequest{
-		BotID:    spec.BotID,
-		Engine:   spec.Engine,
-		Access:   spec.Access,
-		IsOwner:  spec.IsOwner,
-		WorkDir:  spec.WorkDir,
-		WorkRoot: spec.WorkRoot,
+		Restricted: spec.Restricted,
+		BotID:      spec.BotID,
+		Engine:     spec.Engine,
+		Access:     spec.Access,
+		IsOwner:    spec.IsOwner,
+		WorkDir:    spec.WorkDir,
+		WorkRoot:   spec.WorkRoot,
 	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {

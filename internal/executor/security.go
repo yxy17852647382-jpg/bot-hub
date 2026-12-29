@@ -92,6 +92,10 @@ func BuildRunSandboxProfile(cfg *config.Config, req RunRequest, workDir string) 
 		}
 		blockClipboard = true
 	}
+	// 日常问答和意图判断即使由主人触发也不读取项目目录。
+	if (req.Restricted || (req.Access == "casual" && !req.IsOwner)) && req.WorkRoot != "" {
+		denyRW = append(denyRW, req.WorkRoot)
+	}
 	// Enforce kernel-level workspace read-only protection uniformly across all engines in read/casual mode.
 	if req.Access != "write" {
 		if workDir != "" {

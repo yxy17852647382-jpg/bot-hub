@@ -16,7 +16,7 @@ func BuildApprovalCard(
 	chatName string,
 	summary string,
 	detail string,
-	status string, // "pending" | "approved" | "manual_sent" | "rejected" | "todo"
+	status string, copyURL ...string,
 ) map[string]any {
 	typeLabel := "写入审批"
 	headerColor := "orange"
@@ -34,16 +34,19 @@ func BuildApprovalCard(
 	}
 	switch status {
 	case "approved":
-		statusText = "已批准执行"
+		statusText = "已同意"
+		if actionType == "personal_reply" {
+			statusText = "已发送"
+		}
 		headerColor = "green"
-	case "manual_sent":
-		statusText = "已手动回复"
-		headerColor = "green"
+	case "ignored":
+		statusText = "已忽略"
+		headerColor = "grey"
 	case "rejected":
 		statusText = "已拒绝"
 		headerColor = "red"
 	case "todo":
-		statusText = "已转为待办"
+		statusText = "已收入跟进"
 		headerColor = "turquoise"
 	}
 
@@ -65,78 +68,26 @@ func BuildApprovalCard(
 
 	if status == "pending" {
 		var actions []any
-		if isExternalPersonal {
-			actions = []any{
-				map[string]any{
-					"tag":  "button",
-					"type": "primary",
-					"text": map[string]any{"tag": "plain_text", "content": "已手动回复"},
-					"value": map[string]any{
-						"op":        "approval_decide",
-						"action_id": actionID,
-						"decision":  "manual_sent",
-					},
-				},
-				map[string]any{
-					"tag":  "button",
-					"type": "default",
-					"text": map[string]any{"tag": "plain_text", "content": "转为待办"},
-					"value": map[string]any{
-						"op":        "approval_decide",
-						"action_id": actionID,
-						"decision":  "todo",
-					},
-				},
-				map[string]any{
-					"tag":  "button",
-					"type": "danger",
-					"text": map[string]any{"tag": "plain_text", "content": "忽略"},
-					"value": map[string]any{
-						"op":        "approval_decide",
-						"action_id": actionID,
-						"decision":  "reject",
-					},
-				},
+		add := func(label, style, decision string) {
+			btn := map[string]any{"tag": "button", "type": style, "text": map[string]any{"tag": "plain_text", "content": label}}
+			if decision == "copy" {
+				btn["url"] = copyURL[0]
+			} else {
+				btn["value"] = map[string]any{"op": "approval_decide", "action_id": actionID, "decision": decision}
 			}
+			actions = append(actions, btn)
+		}
+		if !isExternalPersonal {
+			add("同意", "primary", "approve")
+		}
+		if isExternalPersonal || actionType == "personal_reply" {
+			if len(copyURL) > 0 {
+				add("复制草稿", "default", "copy")
+			}
+			add("忽略", "default", "ignore")
+			add("收入跟进", "default", "todo")
 		} else {
-			approveLabel := "批准执行"
-			if actionType == "personal_reply" {
-				approveLabel = "确认代发"
-			}
-			actions = []any{
-				map[string]any{
-					"tag":  "button",
-					"type": "primary",
-					"text": map[string]any{"tag": "plain_text", "content": approveLabel},
-					"value": map[string]any{
-						"op":        "approval_decide",
-						"action_id": actionID,
-						"decision":  "approve",
-					},
-				},
-				map[string]any{
-					"tag":  "button",
-					"type": "danger",
-					"text": map[string]any{"tag": "plain_text", "content": "拒绝"},
-					"value": map[string]any{
-						"op":        "approval_decide",
-						"action_id": actionID,
-						"decision":  "reject",
-					},
-				},
-			}
-			if actionType == "personal_reply" {
-				actions = append(actions, map[string]any{
-					"tag":  "button",
-					"type": "default",
-					"text": map[string]any{"tag": "plain_text", "content": "转为待办"},
-					"value": map[string]any{
-						"op":        "approval_decide",
-						"action_id": actionID,
-						"decision":  "todo",
-					},
-				})
-			}
+			add("拒绝", "danger", "reject")
 		}
 		elements = append(elements, map[string]any{
 			"tag":     "action",

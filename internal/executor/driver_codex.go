@@ -27,7 +27,16 @@ func newCodexDriver(cfg *config.Config) *codexDriver {
 func (d *codexDriver) Engine() string { return config.EngineCodex }
 
 func (d *codexDriver) StartSession(ctx context.Context, spec SessionSpec) (AgentSession, error) {
-	cmd, stdin, stdout, stderr, err := spawnSandboxedCmd(d.cfg, spec, []string{"app-server", "--stdio"})
+	args := []string{"app-server", "--stdio"}
+	if spec.Restricted || (spec.Access == "casual" && !spec.IsOwner) {
+		args = append(args, "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.apps=false", "-c", "features.multi_agent=false", "-c", "mcp_servers={}")
+		if spec.Restricted {
+			args = append(args, "-c", `web_search="disabled"`)
+		} else {
+			args = append(args, "-c", `web_search="live"`)
+		}
+	}
+	cmd, stdin, stdout, stderr, err := spawnSandboxedCmd(d.cfg, spec, args)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +77,7 @@ type codexRPCResp struct {
 }
 
 type codexTurnState struct {
+	sources   []string
 	mu        sync.Mutex
 	threadID  string
 	turnID    string
@@ -383,7 +393,13 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 		}
 	case "item/completed":
 		if item, ok := params["item"].(map[string]any); ok {
-			if t, _ := item["type"].(string); t == "agentMessage" {
+			kind, _ := item["type"].(string)
+			if source := codexSource(item, kind); source != "" {
+				turn.mu.Lock()
+				turn.sources = append(turn.sources, source)
+				turn.mu.Unlock()
+			}
+			if kind == "agentMessage" {
 				if txt, _ := item["text"].(string); strings.TrimSpace(txt) != "" {
 					turn.mu.Lock()
 					turn.finalText = strings.TrimSpace(txt)
@@ -600,6 +616,7 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		turn.mu.Lock()
 		errTxt := turn.errText
 		status := turn.status
+		sources := turn.sources
 		hitEOF := turn.eof
 		turn.mu.Unlock()
 		reply := turn.replySnapshot()
@@ -633,12 +650,7 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 				errTxt = fmt.Sprintf("codex turn ended with status=%q", status)
 			}
 		}
-		return TurnOutput{
-			Reply:           reply,
-			NativeSessionID: tid,
-			ErrText:         errTxt,
-			RequestSent:     true,
-		}, nil
+		return TurnOutput{Sources: sources, Reply: reply, NativeSessionID: tid, ErrText: errTxt, RequestSent: true}, nil
 
 	case <-s.eofCh:
 		s.turnMu.Lock()
@@ -725,4 +737,21 @@ func (s *codexSession) Close() error {
 		s.eofOnce.Do(func() { close(s.eofCh) })
 	})
 	return nil
+}
+
+func codexSource(item map[string]any, kind string) string {
+	if item["status"] != "completed" {
+		return ""
+	}
+	switch kind {
+	case "commandExecution":
+		if code, ok := item["exitCode"].(float64); ok && code == 0 && strings.TrimSpace(stringField(item, "aggregatedOutput")) != "" {
+			return stringField(item, "command")
+		}
+	case "mcpToolCall":
+		if result, ok := item["result"].(map[string]any); ok && result["isError"] != true && result["content"] != nil {
+			return stringField(item, "tool")
+		}
+	}
+	return ""
 }

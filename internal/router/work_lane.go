@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,8 +32,8 @@ func (r *Router) executeWorkTurn(
 	approvalID string,
 ) {
 	t0 := time.Now()
-	if access != "write" {
-		access = "read"
+	if access != "write" && access != "read" {
+		return
 	}
 
 	// Create or reuse WorkItem before acquiring global lane semaphore so per-item queueing doesn't starve other chats
@@ -40,7 +41,7 @@ func (r *Router) executeWorkTurn(
 	if existing != nil {
 		item = existing
 	} else {
-		threadKey := msg.RootID
+		threadKey := conversationThread(msg)
 		if threadKey == "" {
 			threadKey = msg.MessageID
 		}
@@ -78,14 +79,41 @@ func (r *Router) executeWorkTurn(
 		item = latest
 	}
 	if item.TakenOver || item.Status == "closed" {
+		if approvalID != "" {
+			r.store.UpdateMessageStatusByApprovalID(approvalID, "cancelled")
+		}
 		return
 	}
 
-	// Establish a single unified turn deadline shared across semaphore wait, run, and stale-session retry
-	turnTimeout := time.Duration(r.cfg.Policy.WorkTimeoutSeconds) * time.Second
-	if turnTimeout <= 0 {
-		turnTimeout = 30 * time.Minute
+	recordID := approvalID
+	if recordID == "" {
+		recordID = store.NewRecordID()
 	}
+	thread := conversationThread(msg)
+	if msg.ChatType != "p2p" && thread == "" {
+		thread = item.SourceThreadKey
+	}
+	record := store.MessageRecord{
+		RecordID: recordID, CreatedAt: messageTime(msg), BotID: bot.BotID,
+		ChatID: msg.ChatID, ChatType: msg.ChatType, ChatName: chatName,
+		SenderOpenID: msg.SenderOpenID, SenderName: senderName, IsOwner: isOwner,
+		TriggerMessageID: msg.MessageID, TriggerText: cleanText, ThreadKey: thread,
+		Route: access, WorkID: item.WorkID, ApprovalID: approvalID,
+		Status: "running", Backend: "local",
+	}
+	if err := r.saveTurn(record, attachments); err != nil {
+		failed := "failed"
+		summary := "保存本轮请求失败，未执行操作"
+		_, _ = r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{Status: &failed, Summary: &summary})
+		return
+	}
+	if existing != nil {
+		running := "running"
+		_, _ = r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{Status: &running})
+	}
+
+	// Establish a single unified turn deadline shared across semaphore wait, run, and stale-session retry
+	turnTimeout := r.workTimeout()
 	turnCtx, turnCancel := context.WithTimeout(ctx, turnTimeout)
 	defer turnCancel()
 	unregRun := r.registerRunningWork(bot.BotID, msg.ChatID, item.WorkID, turnCancel)
@@ -94,6 +122,13 @@ func (r *Router) executeWorkTurn(
 	// Acquire global read/write semaphore only right before invoking CLI (respects cancellation & timeout)
 	releaseLane, laneErr := r.AcquireLane(turnCtx, access)
 	if laneErr != nil {
+		record.Status = "cancelled"
+		if laneErr == context.DeadlineExceeded {
+			record.Status = "failed"
+		}
+		record.Note = "等待执行时结束"
+		_ = r.store.SaveMessage(record)
+		_, _ = r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{Status: &record.Status})
 		return
 	}
 	defer releaseLane()
@@ -109,15 +144,8 @@ func (r *Router) executeWorkTurn(
 		workDir = bot.ConsultProject
 	}
 
-	// If workspace changed since last run on this engine, start a fresh native session carrying recent turns delta
-	prevWorkspace, _ := rc["last_workspace"].(string)
-	if prevWorkspace != "" && prevWorkspace != workDir {
-		delete(rc, "engine_sessions")
-	}
-
-	// Isolate sessions by (engine + access + isOwner) so non-owners never inherit owner-only history
-	// and read/write boundaries never leak raw tool outputs across modes.
-	engSessKey := fmt.Sprintf("%s:%s:owner=%t", eng, access, isOwner)
+	// 和常驻执行器相同的会话边界，切换模型、权限或身份都单独同步。
+	syncKey := fmt.Sprintf("%s:%s:%s:%t:%s:%t", eng, mdl, eff, fast, access, isOwner)
 	imgPaths := im.ImagePaths(attachments)
 
 	remainingTimeout := func() time.Duration {
@@ -151,84 +179,66 @@ func (r *Router) executeWorkTurn(
 		Timeout:    remainingTimeout(),
 	}
 	hasLiveSession := r.exec.HasLiveWorkSession(runReq)
-	deltaPrefix := resolveDeltaPrefix(rc, engSessKey, hasLiveSession)
+	synced, _ := rc["synced_at"].(map[string]any)
+	if synced == nil {
+		synced = map[string]any{}
+	}
+	after := 0.0
+	if hasLiveSession {
+		after, _ = synced[syncKey].(float64)
+	}
+	deltaPrefix := r.workContext(item, after, record.CreatedAt)
 	runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
 	if consumeContext != nil {
 		consumeContext()
 	}
 
-	res := r.exec.Run(turnCtx, runReq)
+	res, finding := r.runWork(turnCtx, runReq)
 	staleRetried := false
 	// If an active in-memory session unexpectedly expired mid-flight, retry once on a fresh session with full delta.
-	if !res.OK && hasLiveSession && turnCtx.Err() == nil && executor.IsStaleSessionError(res.ErrorText) {
+	if access == "read" && !res.OK && hasLiveSession && turnCtx.Err() == nil && executor.IsStaleSessionError(res.ErrorText) {
 		staleRetried = true
 		r.exec.CloseScopePrefix(bot.BotID, workScopeKey)
-		freshDelta := resolveDeltaPrefix(rc, engSessKey, false)
+		freshDelta := r.workContext(item, 0, record.CreatedAt)
 		runReq.NativeSession = ""
 		runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
-		res = r.exec.Run(turnCtx, runReq)
+		res, finding = r.runWork(turnCtx, runReq)
 	}
 
 	replyText := strings.TrimSpace(res.ReplyText)
 	status := "done"
-	msgStatus := "done"
-	if turnCtx.Err() == context.Canceled {
+	if turnCtx.Err() == context.DeadlineExceeded {
+		status = "failed"
+		replyText = "本轮超时，未能确认最终结果。"
+	} else if turnCtx.Err() == context.Canceled || r.isRecalled(msg.MessageID) {
 		status = "cancelled"
-		msgStatus = "cancelled"
-		if replyText == "" {
-			replyText = "任务已手动停止。"
-		}
+		replyText = "任务已手动停止。"
 	} else if !res.OK {
 		status = "failed"
-		msgStatus = "failed"
 		if replyText == "" {
 			replyText = "执行遇到异常：" + res.ErrorText
 		}
 	}
 
-	sentMID, sendErr := r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
-	if sendErr != nil && msgStatus == "done" {
-		msgStatus = "failed"
+	var sentMID string
+	var sendErr error
+	if status != "cancelled" {
+		sentMID, sendErr = r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
+	}
+	if sendErr != nil && status == "done" {
+		status = "failed"
 	}
 
-	// Only advance conversation history, handoff_return_note, and engine sync seq when turn succeeded
-	if res.OK {
-		r.store.AppendChatMemory(bot.BotID, msg.ChatID, "assistant", bot.Name, replyText)
-		nextSeq := extractNextTurnSeq(rc)
-		turns := extractTurns(rc)
-		turns = append(turns, map[string]any{
-			"seq":          float64(nextSeq),
-			"sender_name":  senderName,
-			"trigger_text": cleanText,
-			"reply_text":   replyText,
-			"engine":       eng,
-			"access":       access,
-			"ts":           float64(time.Now().Unix()),
-		})
-		if len(turns) > 60 {
-			turns = turns[len(turns)-60:]
-		}
-		rc["turns"] = turns
-		rc["turn_seq"] = float64(nextSeq)
-		rc["full_reply"] = replyText
-		rc["last_workspace"] = workDir
+	if status != "cancelled" {
+		record.RepliedAt, record.SentMessageID = deliveryTime(sendErr), sentMID
+	}
+	if status == "done" {
+		synced[syncKey] = record.RepliedAt
+		rc["synced_at"] = synced
 		delete(rc, "handoff_return_note")
-		engSessions, _ := rc["engine_sessions"].(map[string]any)
-		if engSessions == nil {
-			engSessions = map[string]any{}
-		}
-		engSessions[engSessKey] = map[string]any{
-			"session_id":    res.SessionID,
-			"last_turn_seq": float64(nextSeq),
-		}
-		rc["engine_sessions"] = engSessions
 	} else if staleRetried {
-		// Clear confirmed stale native session so next turn won't retry the broken ID again
-		if engSessions, ok := rc["engine_sessions"].(map[string]any); ok {
-			delete(engSessions, engSessKey)
-			rc["engine_sessions"] = engSessions
-		}
+		delete(synced, syncKey)
 	}
 
 	sum := replyText
@@ -269,29 +279,15 @@ func (r *Router) executeWorkTurn(
 	} else if sendErr != nil {
 		execExtra = "消息回发失败：" + sendErr.Error()
 	}
+	if finding != "" {
+		routeNote += " · " + finding
+	}
 	execNote := formatExecutionNote(access, workModelLabel, routeNote, execExtra)
 
-	_ = r.store.SaveMessage(store.MessageRecord{
-		BotID:            bot.BotID,
-		ChatID:           msg.ChatID,
-		ChatName:         chatName,
-		ChatType:         msg.ChatType,
-		SenderOpenID:     msg.SenderOpenID,
-		SenderName:       senderName,
-		IsOwner:          isOwner,
-		TriggerMessageID: msg.MessageID,
-		TriggerText:      cleanText,
-		Route:            access,
-		Status:           msgStatus,
-		ReplyText:        replyText,
-		Note:             execNote,
-		ModelLabel:       workModelLabel,
-		WorkID:           item.WorkID,
-		Backend:          backend,
-		SessionID:        sessID,
-		ApprovalID:       approvalID,
-		DurationMs:       time.Since(t0).Milliseconds(),
-	})
+	record.Status, record.ReplyText, record.Note = status, replyText, execNote
+	record.ModelLabel, record.Backend, record.SessionID = workModelLabel, backend, sessID
+	record.DurationMs = time.Since(t0).Milliseconds()
+	_ = r.store.SaveMessage(record)
 }
 
 // UpdateWorkSessionModel updates the engine/model override for a single work item.
@@ -342,7 +338,7 @@ func (r *Router) BuildHandoffContext(workID string) (string, string, error) {
 	if ok && bot.WorkspaceRoot != "" {
 		workRoot = bot.WorkspaceRoot
 	}
-	prompt := buildFastTakeoverPrompt(item, workRoot)
+	prompt := r.buildFastTakeoverPrompt(item, workRoot)
 	return prompt, workRoot, nil
 }
 
@@ -405,7 +401,7 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	if targetDir == "" {
 		targetDir = bot.ConsultProject
 	}
-	handoffPrompt := buildFastTakeoverPrompt(item, targetDir)
+	handoffPrompt := r.buildFastTakeoverPrompt(item, targetDir)
 	orcaSID, err := r.orca.LaunchChat(ctx, takeover.LaunchParams{
 		WorktreeDir: targetDir,
 		Engine:      effEng,
@@ -467,21 +463,7 @@ func (r *Router) ReleaseTakeover(ctx context.Context, workID string) (map[string
 		pulled = r.orca.ReadSessionSummary(ctx, orcaSID, 12)
 	}
 	if pulled != "" {
-		nextSeq := extractNextTurnSeq(rc)
 		rc["handoff_return_note"] = "【来自 Orca 接管期间的对话记录】\n" + pulled
-		turns := extractTurns(rc)
-		turns = append(turns, map[string]any{
-			"seq":          float64(nextSeq),
-			"sender_name":  "Owner",
-			"trigger_text": "在 Orca 中接管处理并交回",
-			"reply_text":   pulled,
-			"ts":           float64(time.Now().Unix()),
-		})
-		if len(turns) > 60 {
-			turns = turns[len(turns)-60:]
-		}
-		rc["turns"] = turns
-		rc["turn_seq"] = float64(nextSeq)
 	}
 	delete(rc, "takeover_orca_session_id")
 	delete(rc, "taken_over_at")
@@ -535,23 +517,6 @@ func resolveSessionModel(bot config.BotConfig, access string, rc map[string]any)
 	return engine, model, effort, fast
 }
 
-func extractNextTurnSeq(rc map[string]any) int {
-	cur := 0
-	if n, ok := rc["turn_seq"].(float64); ok && int(n) > cur {
-		cur = int(n)
-	}
-	for i, t := range extractTurns(rc) {
-		seq := i + 1
-		if s, ok := t["seq"].(float64); ok && int(s) > 0 {
-			seq = int(s)
-		}
-		if seq > cur {
-			cur = seq
-		}
-	}
-	return cur + 1
-}
-
 func truncateRunes(s string, maxLen int) string {
 	r := []rune(strings.TrimSpace(s))
 	if len(r) <= maxLen {
@@ -560,119 +525,40 @@ func truncateRunes(s string, maxLen int) string {
 	return string(r[:maxLen]) + "…"
 }
 
-// appendCasualTurnToWorkItem records an interleaved casual exchange into the active WorkItem's
-// turn log without mutating the WorkItem's status, access, summary, or engine, so subsequent
-// read/write turns receive seamless incremental context.
-func (r *Router) appendCasualTurnToWorkItem(workID, senderName, cleanText, replyText, engine string) {
-	if strings.TrimSpace(workID) == "" || strings.TrimSpace(replyText) == "" {
-		return
+// 数据库优先返回最近轮次，按预算裁剪后再以时间正序提供给模型。
+func formatTurns(turns []store.MessageRecord, budget int) string {
+	var lines []string
+	compact := budget <= 2400
+	for i, t := range turns {
+		qCap, aCap := 500, 1500
+		if i < 2 {
+			qCap, aCap = 1000, 4000
+		}
+		if compact {
+			qCap, aCap = 300, 600
+		}
+		line := fmt.Sprintf("[%s · %s] %s\n[助手] %s", t.SenderName, t.Route, truncateRunes(t.TriggerText, qCap), truncateRunes(t.ReplyText, aCap))
+		size := len([]rune(line)) + 1
+		if len(lines) > 0 && size > budget {
+			break
+		}
+		lines = append(lines, line)
+		budget -= size
 	}
-	lock := r.workLock(workID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	item, err := r.store.GetWorkItem(workID)
-	if err != nil || item == nil || item.TakenOver || item.Status == "closed" {
-		return
-	}
-	rc := item.RawContext
-	if rc == nil {
-		rc = map[string]any{}
-	}
-	nextSeq := extractNextTurnSeq(rc)
-	turns := extractTurns(rc)
-	turns = append(turns, map[string]any{
-		"seq":          float64(nextSeq),
-		"sender_name":  senderName,
-		"trigger_text": cleanText,
-		"reply_text":   replyText,
-		"engine":       engine,
-		"access":       "casual",
-		"ts":           float64(time.Now().Unix()),
-	})
-	if len(turns) > 60 {
-		turns = turns[len(turns)-60:]
-	}
-	rc["turns"] = turns
-	rc["turn_seq"] = float64(nextSeq)
-	_, _ = r.store.UpdateWorkItem(workID, store.WorkItemPatch{
-		RawContext: rc,
-	})
+	slices.Reverse(lines)
+	return strings.Join(lines, "\n")
 }
 
-func resolveDeltaPrefix(rc map[string]any, eng string, hasLiveSession bool) string {
-	turns := extractTurns(rc)
-	lastSyncedSeq := 0
-	if hasLiveSession {
-		if es, ok := rc["engine_sessions"].(map[string]any); ok {
-			if entry, ok := es[eng].(map[string]any); ok {
-				if n, ok := entry["last_turn_seq"].(float64); ok {
-					lastSyncedSeq = int(n)
-				} else if n, ok := entry["last_turn_count"].(float64); ok {
-					lastSyncedSeq = int(n)
-				}
-			}
-		}
+func (r *Router) workContext(item *store.WorkItem, after, before float64) string {
+	turns := r.store.RecentTurns(item.BotID, item.SourceChatID, "", item.WorkID, after, before, 8)
+	text := formatTurns(turns, 12000)
+	if text != "" {
+		text = "【前置对话同步】\n" + text
 	}
-	var pending []map[string]any
-	for i, t := range turns {
-		seq := i + 1
-		if s, ok := t["seq"].(float64); ok && int(s) > 0 {
-			seq = int(s)
-		}
-		if seq > lastSyncedSeq {
-			pending = append(pending, t)
-		}
+	if handoff, _ := item.RawContext["handoff_return_note"].(string); handoff != "" {
+		text += "\n" + truncateRunes(handoff, 4000)
 	}
-	if len(pending) > 8 {
-		pending = pending[len(pending)-8:]
-	}
-	var parts []string
-	if len(pending) > 0 {
-		const maxDeltaTotalRunes = 12000
-		// Keep newest turns with high fidelity (up to 4000 runes for reply) so read->write
-		// and cross-model handoffs preserve file paths, root causes, and implementation plans.
-		var kept []string
-		used := 0
-		for i := len(pending) - 1; i >= 0; i-- {
-			t := pending[i]
-			q, _ := t["trigger_text"].(string)
-			a, _ := t["reply_text"].(string)
-			sender, _ := t["sender_name"].(string)
-			if strings.TrimSpace(sender) == "" {
-				sender = "用户"
-			}
-			turnAccess, _ := t["access"].(string)
-			modeLabel := map[string]string{
-				"read":   "只读排查",
-				"write":  "写入修改",
-				"casual": "闲聊",
-			}[turnAccess]
-			header := sender
-			if modeLabel != "" {
-				header = sender + " · " + modeLabel
-			}
-			qCap, aCap := 500, 1500
-			if len(pending)-1-i < 2 {
-				qCap, aCap = 1000, 4000
-			}
-			entry := fmt.Sprintf("- [%s] 提问：%s\n  回复：%s", header, truncateRunes(q, qCap), truncateRunes(a, aCap))
-			entryRunes := len([]rune(entry)) + 1
-			if used > 0 && used+entryRunes > maxDeltaTotalRunes {
-				break
-			}
-			kept = append(kept, entry)
-			used += entryRunes
-		}
-		for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
-			kept[i], kept[j] = kept[j], kept[i]
-		}
-		parts = append(parts, "【前置对话同步】\n"+strings.Join(kept, "\n"))
-	}
-	if handoff, ok := rc["handoff_return_note"].(string); ok && strings.TrimSpace(handoff) != "" {
-		parts = append(parts, truncateRunes(handoff, 4000))
-	}
-	return strings.Join(parts, "\n\n")
+	return strings.TrimSpace(text)
 }
 
 func buildWorkPrompt(botName, access, approvalID string, isOwner bool, cleanText, quotedText, chatContext string, attachments []feishu.Attachment, senderName, deltaPrefix string) string {
@@ -712,46 +598,16 @@ func buildWorkPrompt(botName, access, approvalID string, isOwner bool, cleanText
 	return sb.String()
 }
 
-func buildFastTakeoverPrompt(item *store.WorkItem, workRoot string) string {
+func (r *Router) buildFastTakeoverPrompt(item *store.WorkItem, workRoot string) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("请接管继续处理事项 `%s`：%s\n\n### 事项上下文\n", item.WorkID, item.Title))
 	sb.WriteString(fmt.Sprintf("- **来源会话**：%s\n", item.SourceChatName))
 	if workRoot != "" {
 		sb.WriteString(fmt.Sprintf("- **工作区目录**：`%s`\n", workRoot))
 	}
-	turns := extractTurns(item.RawContext)
-	if len(turns) > 0 {
-		sb.WriteString("\n### 历史对话与已有结论\n")
-		start := 0
-		if len(turns) > 8 {
-			start = len(turns) - 8
-		}
-		for i, t := range turns[start:] {
-			q, _ := t["trigger_text"].(string)
-			a, _ := t["reply_text"].(string)
-			sb.WriteString(fmt.Sprintf("**第 %d 轮提问**：%s\n**回复结论**：%s\n\n", i+1, q, a))
-		}
+	if history := r.workContext(item, 0, float64(time.Now().UnixNano())/1e9); history != "" {
+		sb.WriteString("\n### 历史对话与已有结论\n" + history + "\n")
 	}
 	sb.WriteString("【仅本轮确认】无需调用工具或读取文件，请用 1–2 句话简短确认已收到上述背景，随后等待我的下一步指令。")
 	return sb.String()
-}
-
-func extractTurns(rc map[string]any) []map[string]any {
-	if rc == nil {
-		return nil
-	}
-	raw, ok := rc["turns"].([]any)
-	if !ok {
-		if direct, ok2 := rc["turns"].([]map[string]any); ok2 {
-			return direct
-		}
-		return nil
-	}
-	out := make([]map[string]any, 0, len(raw))
-	for _, it := range raw {
-		if m, ok := it.(map[string]any); ok {
-			out = append(out, m)
-		}
-	}
-	return out
 }
