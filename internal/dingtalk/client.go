@@ -1364,7 +1364,7 @@ func (c *BotClient) GetReplyChain(_ context.Context, _ string, _ int, _ string) 
 	return nil, nil, nil
 }
 
-func (c *BotClient) ListRecentMessages(_ context.Context, _, _ string, _ int) ([]im.HistoryMessage, error) {
+func (c *BotClient) ListRecentMessages(_ context.Context, _, _ string, _ int, _ int64) ([]im.HistoryMessage, error) {
 	return nil, nil
 }
 

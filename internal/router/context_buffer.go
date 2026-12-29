@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -84,41 +85,36 @@ func (b *groupContextBuffer) Remember(bucketKey string, msg im.HistoryMessage) {
 	}
 }
 
-func (b *groupContextBuffer) Snapshot(bucketKey string) ([]im.HistoryMessage, uint64) {
-	if b == nil || bucketKey == "" {
-		return nil, 0
+// 消息入缓存的顺序可能与平台发送顺序不同，只消费本次实际选中的记录。
+func (b *groupContextBuffer) SnapshotBefore(bucketKey string, beforeMs int64) ([]im.HistoryMessage, map[uint64]struct{}) {
+	if b == nil || bucketKey == "" || beforeMs <= 0 {
+		return nil, nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	list := b.buckets[bucketKey]
-	if len(list) == 0 {
-		return nil, 0
-	}
-	out := make([]im.HistoryMessage, len(list))
-	var maxSeq uint64
-	for i, it := range list {
-		out[i] = it.msg
-		if it.seq > maxSeq {
-			maxSeq = it.seq
+	var out []im.HistoryMessage
+	selected := make(map[uint64]struct{})
+	for _, it := range b.buckets[bucketKey] {
+		if it.msg.CreateTimeMs <= 0 || it.msg.CreateTimeMs >= beforeMs {
+			continue
 		}
+		out = append(out, it.msg)
+		selected[it.seq] = struct{}{}
 	}
-	return out, maxSeq
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreateTimeMs < out[j].CreateTimeMs })
+	return out, selected
 }
 
-// ConsumeUpTo removes only items whose sequence number <= maxSeq so concurrent new messages are preserved.
-func (b *groupContextBuffer) ConsumeUpTo(bucketKey string, maxSeq uint64) {
-	if b == nil || bucketKey == "" || maxSeq == 0 {
+func (b *groupContextBuffer) Consume(bucketKey string, selected map[uint64]struct{}) {
+	if b == nil || len(selected) == 0 {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	list := b.buckets[bucketKey]
-	if len(list) == 0 {
-		return
-	}
 	kept := list[:0]
 	for _, it := range list {
-		if it.seq > maxSeq {
+		if _, used := selected[it.seq]; !used {
 			kept = append(kept, it)
 		}
 	}

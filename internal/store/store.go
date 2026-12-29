@@ -513,12 +513,12 @@ func (s *Store) AppendChatMemory(botID, chatID, role, senderName, content string
 	) AND bot_id = ? AND chat_id = ?`, botID, chatID, botID, chatID)
 }
 
-func (s *Store) RecentChatMemory(botID, chatID string, limit int) []ChatMemoryEntry {
+func (s *Store) RecentChatMemory(botID, chatID string, limit int, beforeMs int64) []ChatMemoryEntry {
 	if limit <= 0 {
 		limit = 12
 	}
 	rows, err := s.db.Query(`SELECT id, chat_id, role, sender_name, content, created_at, bot_id
-		FROM chat_memory WHERE bot_id = ? AND chat_id = ? ORDER BY id DESC LIMIT ?`, botID, chatID, limit)
+		FROM chat_memory WHERE bot_id = ? AND chat_id = ? AND created_at < ? ORDER BY id DESC LIMIT ?`, botID, chatID, float64(beforeMs)/1000, limit)
 	if err != nil {
 		return nil
 	}

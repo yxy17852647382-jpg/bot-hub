@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -240,10 +241,10 @@ func (c *BotClient) GetReplyChain(ctx context.Context, parentID string, maxDepth
 	return rev, atts, firstErr
 }
 
-// ListRecentMessages 调用飞书 GET /open-apis/im/v1/messages 按容器（thread 或 chat）回溯最近消息。
+// ListRecentMessages 调用飞书 GET /open-apis/im/v1/messages 按容器回溯本轮之前的消息。
 // 遇到缺少 im:message.group_msg 等权限错误时记录 24h 冷却并静默降级返回空列表。
-func (c *BotClient) ListRecentMessages(ctx context.Context, containerType, containerID string, limit int) ([]im.HistoryMessage, error) {
-	if c == nil || c.api == nil || strings.TrimSpace(containerID) == "" {
+func (c *BotClient) ListRecentMessages(ctx context.Context, containerType, containerID string, limit int, beforeMs int64) ([]im.HistoryMessage, error) {
+	if c == nil || c.api == nil || strings.TrimSpace(containerID) == "" || beforeMs <= 0 {
 		return nil, nil
 	}
 	if containerType != "thread" {
@@ -264,39 +265,54 @@ func (c *BotClient) ListRecentMessages(ctx context.Context, containerType, conta
 		c.listDenyUntil.Delete(denyKey)
 	}
 
-	req := larkim.NewListMessageReqBuilder().
+	builder := larkim.NewListMessageReqBuilder().
 		ContainerIdType(containerType).
 		ContainerId(containerID).
 		SortType("ByCreateTimeDesc").
-		PageSize(limit).
-		CardMsgContentType("raw_card_content").
-		Build()
-	resp, err := c.api.Im.Message.List(ctx, req)
-	if err != nil {
-		return nil, err
+		PageSize(min(limit+1, 50)).
+		CardMsgContentType("raw_card_content")
+	// 群聊接口只支持秒级截止，话题接口不支持时间范围。两者都按毫秒严格过滤。
+	if containerType == "chat" {
+		builder.EndTime(strconv.FormatInt(beforeMs/1000+1, 10))
 	}
-	if !resp.Success() {
-		if isFeishuPermissionErr(resp.Code, resp.Msg) {
-			c.listDenyUntil.Store(denyKey, time.Now().Add(24*time.Hour))
-			log.Printf("[feishu:%s] list messages permission denied (%s/%s code=%d), cooling down 24h", c.BotID, containerType, containerID, resp.Code)
-			return nil, nil
-		}
-		return nil, fmt.Errorf("feishu list messages failed (%d): %s", resp.Code, resp.Msg)
-	}
-	if resp.Data == nil || len(resp.Data.Items) == 0 {
-		return nil, nil
-	}
-
 	var rev []im.HistoryMessage
-	for _, it := range resp.Data.Items {
-		if it == nil || (it.Deleted != nil && *it.Deleted) {
-			continue
+	// 排队期间的新消息可能占满首页，有限翻页查找更早的记录。
+	for page := 0; page < 3 && len(rev) < limit; page++ {
+		resp, err := c.api.Im.Message.List(ctx, builder.Build())
+		if err != nil {
+			return nil, err
 		}
-		hm, _ := c.toHistoryMessage(ctx, it)
-		if strings.TrimSpace(hm.Text) == "" {
-			continue
+		if !resp.Success() {
+			if isFeishuPermissionErr(resp.Code, resp.Msg) {
+				c.listDenyUntil.Store(denyKey, time.Now().Add(24*time.Hour))
+				log.Printf("[feishu:%s] list messages permission denied (%s/%s code=%d), cooling down 24h", c.BotID, containerType, containerID, resp.Code)
+				return nil, nil
+			}
+			return nil, fmt.Errorf("feishu list messages failed (%d): %s", resp.Code, resp.Msg)
 		}
-		rev = append(rev, hm)
+		if resp.Data == nil || len(resp.Data.Items) == 0 {
+			break
+		}
+		for _, it := range resp.Data.Items {
+			if it == nil || (it.Deleted != nil && *it.Deleted) {
+				continue
+			}
+			created := parseCreateTimeMs(strPtr(it.CreateTime))
+			if created <= 0 || created >= beforeMs {
+				continue
+			}
+			hm, _ := c.toHistoryMessage(ctx, it)
+			if strings.TrimSpace(hm.Text) != "" {
+				rev = append(rev, hm)
+			}
+			if len(rev) == limit {
+				break
+			}
+		}
+		if resp.Data.HasMore == nil || !*resp.Data.HasMore || strPtr(resp.Data.PageToken) == "" {
+			break
+		}
+		builder.PageToken(*resp.Data.PageToken)
 	}
 	// ByCreateTimeDesc 返回倒序，反转为时间正序
 	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {

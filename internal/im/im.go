@@ -113,7 +113,7 @@ type Client interface {
 	DownloadAttachments(ctx context.Context, messageID, msgType, contentRaw, destRoot string) []Attachment
 	GetMessageDetail(ctx context.Context, messageID string) (text string, msgType string, contentRaw string, err error)
 	GetReplyChain(ctx context.Context, parentID string, maxDepth int, destRoot string) ([]HistoryMessage, []Attachment, error)
-	ListRecentMessages(ctx context.Context, containerType, containerID string, limit int) ([]HistoryMessage, error)
+	ListRecentMessages(ctx context.Context, containerType, containerID string, limit int, beforeMs int64) ([]HistoryMessage, error)
 	UploadAndSendImage(ctx context.Context, imagePath, replyMessageID, chatID string, inThread bool) (string, error)
 	ListChats(ctx context.Context) ([]ChatSummary, error)
 	ResolveChatName(ctx context.Context, chatID string) string

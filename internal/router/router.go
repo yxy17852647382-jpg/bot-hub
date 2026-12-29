@@ -632,11 +632,11 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 	}
 	batch = liveBatch
-	msg := mergeBatchMessages(batch)
-	bot, ok := r.cfg.BotByID(msg.BotID)
+	bot, ok := r.cfg.BotByID(batch[0].BotID)
 	if !ok || !bot.IsEnabled() {
 		return
 	}
+	msg := mergeBatchMessages(batch, bot)
 	client := r.BotClient(bot.BotID)
 
 	isP2P := msg.ChatType == "p2p"
@@ -700,13 +700,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	cleanText := stripBotMention(msg.Text, bot.Name)
 	senderName, chatName := r.resolveDisplayNames(ctx, bot, client, msg, groupRule, isP2P, isOwner)
 
-	// Group anti-loop for peer bots (always enforced via receipt/streak guard, no hidden per-group toggle)
-	if !isP2P && msg.SenderType == "app" {
-		if r.checkAndTrackA2ALoop(msg.ChatID, msg.SenderOpenID, cleanText) {
-			r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "机器人回执或防循环拦截")
-			return
-		}
-	} else if !isP2P && msg.SenderType == "user" {
+	if !isP2P && msg.SenderType == "user" {
 		// Reset peer-bot streak when a real human speaks in the group
 		r.a2aMu.Lock()
 		for k := range r.a2aStreak {
@@ -731,10 +725,23 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 	}
 
+	// 跟进模式下允许不带 @ 的话题补充，但明确发给其他人的消息只作为背景。
+	if !isP2P && !isMentioned && len(msg.Mentions) > 0 && (groupRule.Role == "work_follow" || groupRule.Role == "casual_follow") {
+		r.rememberGroupBatch(ctx, bot, client, batch)
+		r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "消息仅 @ 其他人")
+		return
+	}
+
 	// Filter non-mentioned group messages early, buffering them for group context sharing first
 	if !isP2P && !isMentioned && (groupRule.Role == "work_mentions" || groupRule.Role == "casual_mention") {
 		r.rememberGroupBatch(ctx, bot, client, batch)
 		r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "群聊未 @ 机器人（仅 @ 模式）")
+		return
+	}
+
+	// 分批后，发给其他人的点名不能占用当前机器人的连续交互次数。
+	if !isP2P && msg.SenderType == "app" && r.checkAndTrackA2ALoop(msg.ChatID, msg.SenderOpenID, cleanText) {
+		r.recordSkippedMessage(bot, msg, senderName, chatName, cleanText, isOwner, "机器人回执或防循环拦截")
 		return
 	}
 
@@ -885,10 +892,11 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	// Build group/thread prior context (memory buffer first, Feishu im/v1/messages API fallback when empty on new session)
 	chatContext := ""
 	bucketKey := contextBucketKey(bot.BotID, msg.ChatID, msg.ThreadID, msg.RootID)
-	var snapMaxSeq uint64
-	if !isP2P {
-		historyItems, maxSeq := r.ctxBuf.Snapshot(bucketKey)
-		snapMaxSeq = maxSeq
+	beforeMs := historyBeforeMs(batch)
+	var selected map[uint64]struct{}
+	if !isP2P && beforeMs > 0 {
+		var historyItems []im.HistoryMessage
+		historyItems, selected = r.ctxBuf.SnapshotBefore(bucketKey, beforeMs)
 		if len(historyItems) == 0 && existing == nil && client != nil {
 			containerType := "chat"
 			containerID := msg.ChatID
@@ -897,7 +905,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				containerID = msg.ThreadID
 			}
 			hCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			if fetched, err := client.ListRecentMessages(hCtx, containerType, containerID, 15); err == nil && len(fetched) > 0 {
+			if fetched, err := client.ListRecentMessages(hCtx, containerType, containerID, 15, beforeMs); err == nil && len(fetched) > 0 {
 				r.resetMu.Lock()
 				resetAt := r.chatReset[bot.BotID+"|"+msg.ChatID]
 				r.resetMu.Unlock()
@@ -905,7 +913,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 					cutMs := resetAt.UnixMilli()
 					filtered := make([]im.HistoryMessage, 0, len(fetched))
 					for _, hm := range fetched {
-						if hm.CreateTimeMs == 0 || hm.CreateTimeMs > cutMs {
+						if hm.CreateTimeMs > cutMs {
 							filtered = append(filtered, hm)
 						}
 					}
@@ -918,14 +926,12 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		chatContext = formatHistoryContext(historyItems, excludeIDs, defaultHistoryMaxChars)
 	}
 	consumeContext := func() {
-		if snapMaxSeq > 0 {
-			r.ctxBuf.ConsumeUpTo(bucketKey, snapMaxSeq)
-		}
+		r.ctxBuf.Consume(bucketKey, selected)
 	}
 
 	// Snapshot recent chat memory BEFORE recording the incoming message so prompts/classifier
 	// receive strictly prior conversation context without duplicating the current user turn.
-	priorChatMemory := r.formatRecentMemoryCapped(bot.BotID, msg.ChatID, 8, 2400)
+	priorChatMemory := r.formatRecentMemoryCapped(bot.BotID, msg.ChatID, 8, 2400, beforeMs)
 
 	// Record incoming memory
 	r.store.AppendChatMemory(bot.BotID, msg.ChatID, "user", senderName, cleanText)
@@ -1714,8 +1720,11 @@ func isBotMentioned(msg feishu.IncomingMessage, bot config.BotConfig) bool {
 		return true
 	}
 	for _, m := range msg.Mentions {
-		if bot.BotOpenID != "" && m.OpenID == bot.BotOpenID {
-			return true
+		if bot.BotOpenID != "" && m.OpenID != "" {
+			if m.OpenID == bot.BotOpenID {
+				return true
+			}
+			continue
 		}
 		if bot.Name != "" && strings.EqualFold(strings.TrimSpace(m.Name), strings.TrimSpace(bot.Name)) {
 			return true
@@ -1883,12 +1892,8 @@ func isMachineCode(s string) bool {
 	return true
 }
 
-func (r *Router) formatRecentMemory(botID, chatID string, limit int) string {
-	return r.formatRecentMemoryCapped(botID, chatID, limit, 2400)
-}
-
-func (r *Router) formatRecentMemoryCapped(botID, chatID string, limit, maxTotalRunes int) string {
-	entries := r.store.RecentChatMemory(botID, chatID, limit)
+func (r *Router) formatRecentMemoryCapped(botID, chatID string, limit, maxTotalRunes int, beforeMs int64) string {
+	entries := r.store.RecentChatMemory(botID, chatID, limit, beforeMs)
 	if len(entries) == 0 {
 		return ""
 	}

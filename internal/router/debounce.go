@@ -2,10 +2,12 @@ package router
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 )
 
@@ -96,6 +98,31 @@ func (d *messageDebouncer) RemoveByMessageID(botID, chatID, messageID string) {
 	}
 }
 
+// 显式切换 @ 对象即开启下一轮。无 @ 的补充文字或附件不改变当前轮的收件人。
+func mentionTargets(msg feishu.IncomingMessage) map[string]struct{} {
+	targets := make(map[string]struct{}, len(msg.Mentions))
+	for _, m := range msg.Mentions {
+		if id := strings.TrimSpace(m.OpenID); id != "" {
+			targets["id:"+id] = struct{}{}
+		} else if name := strings.TrimSpace(m.Name); name != "" {
+			targets["name:"+strings.ToLower(name)] = struct{}{}
+		}
+	}
+	return targets
+}
+
+func changesRecipient(pending []feishu.IncomingMessage, next feishu.IncomingMessage) bool {
+	if next.ChatType == "p2p" || len(next.Mentions) == 0 {
+		return false
+	}
+	for i := len(pending) - 1; i >= 0; i-- {
+		if len(pending[i].Mentions) > 0 {
+			return !maps.Equal(mentionTargets(pending[i]), mentionTargets(next))
+		}
+	}
+	return false
+}
+
 func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
 	thread := msg.RootID
 	if thread == "" {
@@ -131,6 +158,11 @@ func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
 	}
 
 	b, ok := d.batches[key]
+	if ok && changesRecipient(b.messages, msg) {
+		b.timer.Stop()
+		go d.onFlush(ctx, b.messages)
+		ok = false
+	}
 	if !ok {
 		b = &pendingBatch{}
 		d.batches[key] = b
@@ -159,27 +191,35 @@ func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
 	d.mu.Unlock()
 }
 
-func mergeBatchMessages(msgs []feishu.IncomingMessage) feishu.IncomingMessage {
+// 历史截止在本轮最早消息之前，避免防抖、排队或乱序到达把后续消息带入上下文。
+func historyBeforeMs(batch []feishu.IncomingMessage) int64 {
+	before := batch[0].CreateTimeMs
+	for _, m := range batch[1:] {
+		before = min(before, m.CreateTimeMs)
+	}
+	return before
+}
+
+func mergeBatchMessages(msgs []feishu.IncomingMessage, bot config.BotConfig) feishu.IncomingMessage {
 	if len(msgs) == 1 {
 		return msgs[0]
 	}
 	base := msgs[len(msgs)-1]
 	var texts []string
-	var mentions []feishu.Mention
-	seenMention := map[string]struct{}{}
+	mentioned := false
 	for _, m := range msgs {
+		// 回复、回执和工作事项共用最后一条真正 @ 本机器人的消息。
+		if m.ChatType != "p2p" && len(m.Mentions) > 0 {
+			if isBotMentioned(m, bot) {
+				base, mentioned = m, true
+			} else if !mentioned {
+				base = m
+			}
+		}
 		if t := strings.TrimSpace(m.Text); t != "" {
 			texts = append(texts, t)
 		}
-		for _, mt := range m.Mentions {
-			k := mt.OpenID + "|" + mt.Name
-			if _, ok := seenMention[k]; !ok {
-				seenMention[k] = struct{}{}
-				mentions = append(mentions, mt)
-			}
-		}
 	}
 	base.Text = strings.Join(texts, "\n")
-	base.Mentions = mentions
 	return base
 }
