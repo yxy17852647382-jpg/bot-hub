@@ -262,8 +262,13 @@
   }
   .info-tip.tip-left::after { left: 0; transform: translateX(0) translateY(-2px); }
   .info-tip.tip-right::after { left: auto; right: 0; transform: translateX(0) translateY(-2px); }
-  .info-tip:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); }
-  .info-tip.tip-left:hover::after, .info-tip.tip-right:hover::after { opacity: 1; transform: translateX(0) translateY(0); }
+  .info-tip:hover::after, .info-tip:focus::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .info-tip.tip-left:hover::after, .info-tip.tip-left:focus::after,
+  .info-tip.tip-right:hover::after, .info-tip.tip-right:focus::after { opacity: 1; transform: translateX(0) translateY(0); }
+  @media (max-width: 640px) {
+    .info-tip::after { max-width: min(260px, 76vw); }
+    .info-tip.tip-left::after { left: auto; right: 0; }
+  }
 
   /* Slide-Over Drawer & Modal */
   .drawer-backdrop {
@@ -835,6 +840,26 @@
   details.adv-fold > summary::after { content: "展开 ▾"; font-size: 11.5px; color: var(--ink-3); }
   details.adv-fold[open] > summary::after { content: "收起 ▴"; }
   .adv-fold-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--border-soft); }
+  .remote-qr-banner {
+    margin-top: 12px;
+    padding: 13px 14px;
+    border-radius: 11px;
+    background: var(--canvas-bg);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .remote-qr-img {
+    width: 108px;
+    height: 108px;
+    border-radius: 10px;
+    border: 1px solid var(--border-soft);
+    background: #fff;
+    padding: 4px;
+    flex-shrink: 0;
+  }
 
   .field-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -2317,11 +2342,105 @@
             </label>
           </label>
           <span id="status-system" class="save-status">✓ 已生效</span>
-          <button class="btn btn-primary" onclick="autoSaveSystemConfig()">保存配置</button>
+          <button class="btn btn-primary" onclick="saveAllSystemConfig()">保存配置</button>
         </div>
       </div>
       <div class="scroll-pane">
         <div class="container-narrow">
+          <!-- CARD 1: WEB ACCESS KEY -->
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <div class="card-title" style="margin:0">Web 访问密钥</div>
+                <span class="info-tip tip-left" data-tip="本地与远程访问控制台统一使用该密钥验证；浏览器登录一次保持 400 天并在每次访问时自动续期">i</span>
+              </div>
+              <button type="button" class="btn" style="height:28px;padding:0 10px;font-size:12px" onclick="logoutWebConsole()">退出当前设备登录</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="pw-wrap" style="flex:1;min-width:220px;max-width:380px">
+                <input id="cfg-remote-webkey" type="password" placeholder="输入自定义密钥（至少 4 位）" style="font-family:var(--font-mono);font-size:12px" oninput="syncWebKeyEditActions()" onkeydown="if(event.key==='Enter'){event.preventDefault();saveCustomWebKey();}">
+                <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-remote-webkey', this)" title="显示/隐藏密钥"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+              </div>
+              <button type="button" class="btn" onclick="copyWebKey()">复制</button>
+              <button type="button" class="btn" id="btn-random-webkey" onclick="randomizeWebKey()">随机重置</button>
+              <button type="button" class="btn btn-primary" id="btn-save-webkey" style="display:none" onclick="saveCustomWebKey()">保存修改</button>
+              <button type="button" class="btn" id="btn-cancel-webkey" style="display:none" onclick="cancelWebKeyEdit()">取消</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--ink-3);margin-top:8px;line-height:1.5">
+              修改后当前浏览器自动续签保持登录，其他已登录设备立即失效。忘记密钥可在飞书 / 钉钉私聊机器人发送 <code>/web</code> 或终端执行 <code>bot-hub web</code> 查看。
+            </div>
+          </div>
+
+          <!-- CARD 2: REMOTE WEB ACCESS (CLOUDFLARE TUNNEL) -->
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <div class="card-title" style="margin:0">远程 Web 访问</div>
+                <span id="remote-tunnel-badge" class="badge badge-gray">未开启</span>
+                <span class="info-tip tip-left" data-tip="基于 Cloudflare Tunnel 免费穿透内网，无需公网 IP 与云服务器；开启后按需自动下载官方 cloudflared 至 ~/.bot-hub/bin/ 并在后台守护连接">i</span>
+              </div>
+              <label class="pc-sw-item" style="cursor:pointer">
+                <span style="font-size:12.5px;color:var(--ink-2)">开启远程访问</span>
+                <label class="switch">
+                  <input id="cfg-tunnel-enabled" type="checkbox" onchange="toggleRemoteTunnel(this.checked)">
+                  <span class="slider"></span>
+                </label>
+              </label>
+            </div>
+
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-soft)">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div class="seg-group" id="remote-mode-seg">
+                  <button type="button" class="seg-btn active" data-tmode="quick" onclick="switchTunnelMode('quick')">免注册临时域名</button>
+                  <button type="button" class="seg-btn" data-tmode="token" onclick="switchTunnelMode('token')">永久固定域名</button>
+                </div>
+
+                <label id="remote-quick-notify-wrap" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);cursor:pointer">
+                  <input id="cfg-tunnel-notify" type="checkbox" checked onchange="toggleTunnelNotify(this.checked)">
+                  <span>新域名自动私聊发给主人</span>
+                </label>
+
+                <button type="button" class="btn" id="btn-edit-tunnel-token" style="display:none;height:28px;padding:0 11px;font-size:12px" onclick="setTokenFormEditing(true)">修改 Token / 域名</button>
+              </div>
+
+              <div id="remote-off-desc" style="font-size:12px;color:var(--ink-3);margin-top:10px;line-height:1.5">
+                开启右上角开关后自动分配免费 HTTPS 临时域名并生成扫码二维码，手机登录后可将工作事项一键移交电脑本地 Orca。
+              </div>
+
+              <div id="tunnel-token-pane" style="display:none;margin-top:12px;padding:13px 14px;border-radius:11px;background:var(--canvas-bg);border:1px solid var(--border)">
+                <div class="form-grid-2" style="gap:12px">
+                  <div>
+                    <div class="field-label">Cloudflare Tunnel Token</div>
+                    <div class="pw-wrap">
+                      <input id="cfg-tunnel-token" type="password" placeholder="粘贴 eyJhIjoi... 开头的 Token" style="font-family:var(--font-mono);font-size:12px" onkeydown="if(event.key==='Enter'){event.preventDefault();applyFixedTunnelConfig();}">
+                      <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-tunnel-token', this)" title="显示/隐藏 Token"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="field-label">绑定的公网访问域名（选填，用于生成二维码）</div>
+                    <input id="cfg-tunnel-puburl" type="text" placeholder="如 https://hub.example.xyz" style="font-family:var(--font-mono);font-size:12px" onkeydown="if(event.key==='Enter'){event.preventDefault();applyFixedTunnelConfig();}">
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px">
+                  <details style="font-size:12px;color:var(--ink-2);flex:1;min-width:220px">
+                    <summary style="cursor:pointer;color:var(--ink-3)">如何 1 分钟免费获取固定域名 Token？</summary>
+                    <div style="margin-top:6px;line-height:1.6;color:var(--ink-2)">
+                      1. 登录 Cloudflare Zero Trust → <b>Networks → Tunnels</b> → 点击 <b>Create a tunnel</b>（选 Cloudflared）；<br>
+                      2. 复制安装命令中 <code>--token</code> 后面 <code>eyJ...</code> 开头的一串 Token 粘贴到上方；<br>
+                      3. 在该 Tunnel 的 <b>Public Hostname</b> 添加子域名，Service 填 <code>HTTP</code> + <code id="remote-guide-addr">127.0.0.1:8766</code> 保存即可。
+                    </div>
+                  </details>
+                  <div style="display:flex;align-items:center;gap:8px;margin-left:auto">
+                    <button type="button" class="btn" id="btn-cancel-tunnel-token" style="display:none" onclick="setTokenFormEditing(false)">取消</button>
+                    <button type="button" class="btn btn-primary" id="btn-apply-tunnel-token" onclick="applyFixedTunnelConfig()">保存并连接</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="remote-live-box" class="remote-qr-banner" style="display:none"></div>
+            </div>
+          </div>
+
           <div class="card">
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px">
               <div class="card-title" style="margin:0">网络代理</div>
@@ -3149,14 +3268,17 @@ async function api(url, opts = {}) {
   let data = {};
   try { data = await res.json(); } catch (_) {}
   if (!res.ok) {
-    if (res.status === 403 && data && data.error === "invalid_auth_token") {
+    if ((res.status === 401 || res.status === 403) && data && data.error === "invalid_auth_token") {
       const lastReload = Number(sessionStorage.getItem("fob_auth_reload_ts") || "0");
-      if (Date.now() - lastReload > 15000) {
+      if (Date.now() - lastReload > 8000) {
         sessionStorage.setItem("fob_auth_reload_ts", String(Date.now()));
         location.reload();
       }
     }
-    throw new Error(data.error || ("HTTP " + res.status));
+    const err = new Error(data.error || ("HTTP " + res.status));
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -3250,6 +3372,9 @@ function switchTab(tab, push = true) {
     const el = document.getElementById("view-" + t);
     if (el) el.classList.toggle("active", t === tab);
   });
+  if (tab !== "system" && typeof clearRemotePollTimer === "function") {
+    clearRemotePollTimer();
+  }
   if (tab === "monitor") loadMonitorView(false);
   if (tab === "messages") loadMessages();
   if (tab === "approvals") loadApprovals();
@@ -3265,6 +3390,10 @@ function switchTab(tab, push = true) {
 
 async function loadStatus() {
   const st = await api("/api/status");
+  if (st && st.authenticated === false) {
+    window.location.reload();
+    return;
+  }
   const enabled = !!st.enabled;
   document.getElementById("global-toggle").checked = enabled;
   document.getElementById("paused-banner").classList.toggle("show", !enabled);
@@ -3433,7 +3562,6 @@ function buildMessageImageUrl(chatId, messageId, imageKey) {
     chat_id: String(chatId || ""),
     message_id: String(messageId || ""),
     key: String(imageKey || ""),
-    token: CSRF,
   });
   return "/api/message-image?" + p.toString();
 }
@@ -3521,7 +3649,7 @@ function renderDetail(m) {
   if (!m) return;
   const hasOrca = !!(configCache && configCache.orca_available);
   const actionBtn = (m.work_id && hasOrca)
-    ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(m.work_id)}')">在 Orca 中接管 ↗</button>`
+    ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(m.work_id)}', this)">在 Orca 中接管 ↗</button>`
     : "";
   const imgKeys = extractImageKeys(m.trigger_text);
   const cleanedText = imgKeys.length ? stripImagePlaceholdersForDetail(m.trigger_text) : String(m.trigger_text || "").trim();
@@ -3873,7 +4001,6 @@ function buildTodoImageUrl(todoId, attId) {
   const p = new URLSearchParams({
     todo_id: String(todoId || ""),
     id: String(attId || ""),
-    token: CSRF,
   });
   return "/api/todo-image?" + p.toString();
 }
@@ -4155,7 +4282,12 @@ async function clearDoneTodosInUi() {
   }
 }
 
-async function takeoverWorkInOrca(workId) {
+const takingOverWorkIds = new Set();
+
+async function takeoverWorkInOrca(workId, btnEl) {
+  if (!workId || takingOverWorkIds.has(workId)) return;
+  takingOverWorkIds.add(workId);
+  if (btnEl) btnEl.disabled = true;
   const engEl = document.getElementById("wk-eng-" + workId);
   const mdlEl = document.getElementById("wk-mdl-" + workId);
   const engine = engEl ? engEl.value : "";
@@ -4167,13 +4299,22 @@ async function takeoverWorkInOrca(workId) {
       body: JSON.stringify({ work_id: workId, engine, model }),
     });
     if (res.ok) {
-      toast(`已在 Orca 对话列表中创建接管会话（${workId}）`);
-      loadWorks();
+      if (res.focus_warning) {
+        toast(`事项已在 Orca 中接管（${workId}），桌面窗口定位提示：${res.focus_warning}`);
+      } else if (res.reused) {
+        toast(`已定位到现有 Orca 接管会话（${workId}）`);
+      } else {
+        toast(`已在 Orca 对话列表中创建接管会话（${workId}）`);
+      }
+      loadWorks().catch(() => {});
     } else {
       toast("接管失败：" + (res.error || "未知错误"));
     }
   } catch (e) {
     toast("接管失败：" + e.message);
+  } finally {
+    takingOverWorkIds.delete(workId);
+    if (btnEl) btnEl.disabled = false;
   }
 }
 
@@ -4411,10 +4552,9 @@ async function loadWorks() {
   await ensureModelCatalog(false).catch(() => null);
   const qs = new URLSearchParams();
   if (botTabFilter.works) qs.set("bot_id", botTabFilter.works);
-  const [res, cfg] = await Promise.all([
-    api("/api/works" + (qs.toString() ? ("?" + qs.toString()) : "")),
-    api("/api/config"),
-  ]);
+  const worksPromise = api("/api/works" + (qs.toString() ? ("?" + qs.toString()) : ""));
+  const cfgPromise = configCache ? Promise.resolve(configCache) : api("/api/config");
+  const [res, cfg] = await Promise.all([worksPromise, cfgPromise]);
   configCache = cfg;
   renderAllBotFilterBars();
   worksCache = res.items || [];
@@ -4470,7 +4610,7 @@ function renderWorksList() {
       ? `<button class="btn" onclick="copyWorkHandoff('${esc(w.work_id)}')">复制上下文</button>
          <button class="btn btn-primary" onclick="releaseWorkTakeover('${esc(w.work_id)}')">交回 Bot</button>`
       : `<button class="btn" onclick="copyWorkHandoff('${esc(w.work_id)}')">复制上下文</button>
-         ${hasOrca ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(w.work_id)}')">在 Orca 中接管 ↗</button>` : ""}`;
+         ${hasOrca ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(w.work_id)}', this)">在 Orca 中接管 ↗</button>` : ""}`;
     return `
     <div class="item-row" style="align-items:flex-start">
       <div class="item-main">
@@ -5351,30 +5491,47 @@ function removePrivacyPathItem(idx) {
 }
 
 async function loadSystemView(forceRefresh = false) {
-  const cfg = await api("/api/config");
-  configCache = cfg;
-  const net = cfg.network || {};
-  const pxEl = document.getElementById("cfg-sys-proxy");
-  if (pxEl) pxEl.value = net.proxy_url || "";
-  sysNoProxyItems = parseNoProxyList(net.no_proxy || "");
-  renderNoProxyChips();
-  sysPrivacyPaths = Array.isArray(cfg && cfg.privacy_deny_paths)
-    ? cfg.privacy_deny_paths.map(s => String(s || "").trim()).filter(Boolean)
-    : [];
-  renderPrivacyChips();
-  sysConfigLoaded = true;
-  const urEl = document.getElementById("cfg-sys-update-repo");
-  if (urEl) urEl.value = (cfg && cfg.update_repo) || "";
-  renderSystemAutoStart(cfg && cfg.auto_start);
-  checkSystemUpdate(false);
-  const bins = (cfg && cfg.binaries) || {};
-  const bCodex = document.getElementById("cfg-bin-codex");
-  if (bCodex) bCodex.value = bins.codex || "";
-  const bClaude = document.getElementById("cfg-bin-claude");
-  if (bClaude) bClaude.value = bins.claude || "";
-  const bAgy = document.getElementById("cfg-bin-agy");
-  if (bAgy) bAgy.value = bins.antigravity || "";
-  renderOnlineMemeProviderStatus((cfg && cfg.memes) || {});
+  if (!remoteInitialLoaded) setRemoteControlsDisabled(true);
+  const sysReqSeq = ++remoteReqSeq;
+  try {
+    const cfg = await api("/api/config");
+    configCache = cfg;
+    const net = cfg.network || {};
+    const pxEl = document.getElementById("cfg-sys-proxy");
+    if (pxEl) pxEl.value = net.proxy_url || "";
+    sysNoProxyItems = parseNoProxyList(net.no_proxy || "");
+    renderNoProxyChips();
+    sysPrivacyPaths = Array.isArray(cfg && cfg.privacy_deny_paths)
+      ? cfg.privacy_deny_paths.map(s => String(s || "").trim()).filter(Boolean)
+      : [];
+    renderPrivacyChips();
+    sysConfigLoaded = true;
+    const urEl = document.getElementById("cfg-sys-update-repo");
+    if (urEl) urEl.value = (cfg && cfg.update_repo) || "";
+    renderSystemAutoStart(cfg && cfg.auto_start);
+    if (!remoteMutating && sysReqSeq === remoteReqSeq) {
+      renderRemoteConfig(cfg && cfg.remote, "full");
+    }
+    checkSystemUpdate(false);
+    const bins = (cfg && cfg.binaries) || {};
+    const bCodex = document.getElementById("cfg-bin-codex");
+    if (bCodex) bCodex.value = bins.codex || "";
+    const bClaude = document.getElementById("cfg-bin-claude");
+    if (bClaude) bClaude.value = bins.claude || "";
+    const bAgy = document.getElementById("cfg-bin-agy");
+    if (bAgy) bAgy.value = bins.antigravity || "";
+    renderOnlineMemeProviderStatus((cfg && cfg.memes) || {});
+  } catch (e) {
+    flashSaveStatus("system", "加载失败", "err");
+    toast("加载系统配置失败：" + e.message);
+    if (!remoteInitialLoaded) {
+      const offDesc = document.getElementById("remote-off-desc");
+      if (offDesc) {
+        offDesc.style.display = "block";
+        offDesc.innerHTML = `<span style="color:var(--rose)">配置加载失败：${esc(e.message)}</span> <button type="button" class="btn" style="height:24px;padding:0 10px;font-size:11.5px;margin-left:6px" onclick="loadSystemView(true)">点击重试</button>`;
+      }
+    }
+  }
 }
 
 function togglePasswordEye(inputId, btn) {
@@ -5707,6 +5864,642 @@ async function toggleSystemAutoStart(enabled) {
   }
 }
 
+let selectedRemoteMode = "quick";
+let remoteStateCache = null;
+let remoteInitialLoaded = false;
+let remoteTokenEditing = false;
+let remoteTokenEditBase = { pubURL: "", explicitModeSwitch: false };
+let remoteMutating = false;
+let remoteReqSeq = 0;
+let remotePollTimer = null;
+
+function clearRemotePollTimer() {
+  if (remotePollTimer) {
+    clearTimeout(remotePollTimer);
+    remotePollTimer = null;
+  }
+}
+
+function scheduleRemotePoll(delayMs) {
+  clearRemotePollTimer();
+  if (currentTab !== "system") return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  remotePollTimer = setTimeout(() => {
+    remotePollTimer = null;
+    if (currentTab !== "system" || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+    loadRemoteStatusOnly().catch(() => {});
+  }, delayMs);
+}
+
+function setRemoteControlsDisabled(disabled) {
+  const ids = [
+    "cfg-remote-webkey", "btn-random-webkey", "btn-save-webkey", "btn-cancel-webkey",
+    "cfg-tunnel-enabled", "cfg-tunnel-notify", "btn-edit-tunnel-token",
+    "cfg-tunnel-token", "cfg-tunnel-puburl", "btn-apply-tunnel-token", "btn-cancel-tunnel-token"
+  ];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = !!disabled;
+  }
+  const seg = document.getElementById("remote-mode-seg");
+  if (seg) {
+    for (const btn of seg.querySelectorAll("button")) {
+      btn.disabled = !!disabled;
+    }
+  }
+}
+
+function isWebKeyDirty() {
+  if (!remoteInitialLoaded || !remoteStateCache) return false;
+  const saved = String(remoteStateCache.web_key || "").trim();
+  if (!saved) return false;
+  const keyEl = document.getElementById("cfg-remote-webkey");
+  const cur = keyEl ? keyEl.value.trim() : "";
+  return cur !== saved;
+}
+
+function syncWebKeyEditActions() {
+  const saveBtn = document.getElementById("btn-save-webkey");
+  const cancelBtn = document.getElementById("btn-cancel-webkey");
+  const dirty = isWebKeyDirty();
+  if (saveBtn) saveBtn.style.display = dirty ? "inline-flex" : "none";
+  if (cancelBtn) cancelBtn.style.display = dirty ? "inline-flex" : "none";
+}
+
+function cancelWebKeyEdit() {
+  const keyEl = document.getElementById("cfg-remote-webkey");
+  if (keyEl && remoteStateCache && remoteStateCache.web_key) {
+    keyEl.value = remoteStateCache.web_key;
+  }
+  syncWebKeyEditActions();
+}
+
+function isTokenFormVisible() {
+  const hasSavedTok = !!(remoteStateCache && remoteStateCache.has_tunnel_token);
+  return selectedRemoteMode === "token" && (!hasSavedTok || remoteTokenEditing);
+}
+
+function resetTokenFormToSaved(explicitModeSwitch = false) {
+  const hasSavedTok = !!(remoteStateCache && remoteStateCache.has_tunnel_token);
+  const savedPub = String((remoteStateCache && remoteStateCache.tunnel_public_url) || "");
+  const pubEl = document.getElementById("cfg-tunnel-puburl");
+  const tokEl = document.getElementById("cfg-tunnel-token");
+  if (pubEl) pubEl.value = savedPub;
+  if (tokEl) {
+    tokEl.value = "";
+    tokEl.placeholder = hasSavedTok
+      ? "已保存 Token（留空保持不变，输入新值可替换）"
+      : "粘贴 eyJhIjoi... 开头的 Token";
+  }
+  remoteTokenEditBase = { pubURL: savedPub, explicitModeSwitch: !!explicitModeSwitch };
+}
+
+function renderRemoteModeControls() {
+  const seg = document.getElementById("remote-mode-seg");
+  if (seg) {
+    for (const btn of seg.querySelectorAll("button[data-tmode]")) {
+      btn.classList.toggle("active", btn.dataset.tmode === selectedRemoteMode);
+    }
+  }
+  const hasSavedTok = !!(remoteStateCache && remoteStateCache.has_tunnel_token);
+  const savedMode = (remoteStateCache && remoteStateCache.tunnel_mode) === "token" ? "token" : "quick";
+  const tunnelEnabled = !!(remoteStateCache && remoteStateCache.tunnel_enabled);
+  const isQuick = selectedRemoteMode === "quick";
+  const showTokenForm = !isQuick && (!hasSavedTok || remoteTokenEditing);
+
+  const notifyWrap = document.getElementById("remote-quick-notify-wrap");
+  if (notifyWrap) notifyWrap.style.display = isQuick ? "inline-flex" : "none";
+
+  const editBtn = document.getElementById("btn-edit-tunnel-token");
+  if (editBtn) editBtn.style.display = (!isQuick && hasSavedTok && !showTokenForm) ? "inline-flex" : "none";
+
+  const tPane = document.getElementById("tunnel-token-pane");
+  if (tPane) tPane.style.display = showTokenForm ? "block" : "none";
+
+  // Show Cancel when editing an already-saved token, OR when user clicked "token" tab from a saved "quick" mode.
+  const canCancelTokenForm = showTokenForm && (hasSavedTok || savedMode === "quick");
+  const cancelBtn = document.getElementById("btn-cancel-tunnel-token");
+  if (cancelBtn) cancelBtn.style.display = canCancelTokenForm ? "inline-flex" : "none";
+
+  const applyBtn = document.getElementById("btn-apply-tunnel-token");
+  if (applyBtn) applyBtn.textContent = tunnelEnabled ? "保存并连接" : "保存固定域名";
+}
+
+function setTokenFormEditing(editing) {
+  if (remoteMutating || !remoteInitialLoaded) return;
+  const hasSavedTok = !!(remoteStateCache && remoteStateCache.has_tunnel_token);
+  resetTokenFormToSaved();
+  if (!editing && !hasSavedTok) {
+    selectedRemoteMode = (remoteStateCache && remoteStateCache.tunnel_mode === "token") ? "token" : "quick";
+    remoteTokenEditing = selectedRemoteMode === "token";
+  } else {
+    remoteTokenEditing = !!editing;
+  }
+  if (remoteStateCache) renderRemoteConfig(remoteStateCache, "local");
+  else renderRemoteModeControls();
+}
+
+function renderRemoteConfig(rem, syncKind = "status") {
+  if (!rem) return;
+  const wasFirstLoad = !remoteInitialLoaded;
+  const prevKeyDirty = !wasFirstLoad && isWebKeyDirty();
+  remoteInitialLoaded = true;
+  if (!remoteMutating) setRemoteControlsDisabled(false);
+
+  if (syncKind !== "local") {
+    const prevWebKey = remoteStateCache && remoteStateCache.web_key;
+    remoteStateCache = Object.assign({}, remoteStateCache || {}, rem);
+    if (!rem.web_key && prevWebKey) {
+      remoteStateCache.web_key = prevWebKey;
+    }
+  }
+
+  const guideAddr = document.getElementById("remote-guide-addr");
+  if (guideAddr && (rem.local_host_port || rem.local_port)) {
+    guideAddr.textContent = rem.local_host_port || ("127.0.0.1:" + rem.local_port);
+  }
+
+  if (syncKind === "full" || syncKind === "key") {
+    const keyEl = document.getElementById("cfg-remote-webkey");
+    if (keyEl && remoteStateCache.web_key && (wasFirstLoad || syncKind === "key" || (!prevKeyDirty && document.activeElement !== keyEl))) {
+      keyEl.value = remoteStateCache.web_key;
+    }
+    syncWebKeyEditActions();
+    if (syncKind === "key") return;
+  }
+
+  const notifyEl = document.getElementById("cfg-tunnel-notify");
+  if (notifyEl && document.activeElement !== notifyEl) {
+    notifyEl.checked = rem.tunnel_notify_owner !== false;
+  }
+
+  if (wasFirstLoad || syncKind === "tunnel") {
+    selectedRemoteMode = rem.tunnel_mode === "token" ? "token" : "quick";
+    remoteTokenEditing = selectedRemoteMode === "token" && !rem.has_tunnel_token;
+    resetTokenFormToSaved();
+  } else if (syncKind !== "local" && !remoteTokenEditing) {
+    selectedRemoteMode = rem.tunnel_mode === "token" ? "token" : "quick";
+    if (selectedRemoteMode === "token" && !rem.has_tunnel_token) {
+      remoteTokenEditing = true;
+      resetTokenFormToSaved();
+    }
+  }
+
+  const swEl = document.getElementById("cfg-tunnel-enabled");
+  if (swEl) swEl.checked = !!rem.tunnel_enabled;
+
+  renderRemoteModeControls();
+  const showTokenForm = isTokenFormVisible();
+
+  const offDesc = document.getElementById("remote-off-desc");
+  if (offDesc) {
+    if (rem.tunnel_enabled || showTokenForm) {
+      offDesc.style.display = "none";
+    } else {
+      offDesc.style.display = "block";
+      if (selectedRemoteMode === "token" && rem.has_tunnel_token) {
+        const domainNote = rem.tunnel_public_url ? `（${rem.tunnel_public_url}）` : "";
+        offDesc.textContent = `已保存固定域名 Token${domainNote}，开启右上角开关即可建立公网连接。`;
+      } else {
+        offDesc.textContent = "开启右上角开关后自动分配免费 HTTPS 临时域名并生成扫码二维码，手机登录后可将工作事项一键移交电脑本地 Orca。";
+      }
+    }
+  }
+
+  const tun = rem.tunnel || {};
+  const badge = document.getElementById("remote-tunnel-badge");
+  const liveBox = document.getElementById("remote-live-box");
+  clearRemotePollTimer();
+
+  if (!rem.tunnel_enabled) {
+    if (badge) { badge.className = "badge badge-gray"; badge.textContent = "未开启"; }
+    if (liveBox) { liveBox.style.display = "none"; liveBox.innerHTML = ""; }
+    return;
+  }
+
+  const st = tun.state || "starting";
+  if (st === "connected") {
+    if (badge) { badge.className = "badge badge-green"; badge.textContent = tun.mode === "token" ? "固定域名已连接" : "临时域名已就绪"; }
+  } else if (st === "installing") {
+    if (badge) { badge.className = "badge badge-amber"; badge.textContent = "正在下载组件…"; }
+    scheduleRemotePoll(2000);
+  } else if (st === "error") {
+    if (badge) { badge.className = "badge badge-rose"; badge.textContent = "连接异常"; }
+    scheduleRemotePoll(4000);
+  } else {
+    if (badge) { badge.className = "badge badge-amber"; badge.textContent = "正在建立隧道…"; }
+    scheduleRemotePoll(2000);
+  }
+
+  if (!liveBox) return;
+  // Hide live status / error banner while the fixed-domain editor form is open (avoids duplicate edit buttons and stale-config reconnects).
+  if (showTokenForm) {
+    liveBox.style.display = "none";
+    liveBox.innerHTML = "";
+    return;
+  }
+
+  const pubURL = String(tun.public_url || "").trim();
+  if (st === "error") {
+    liveBox.style.display = "flex";
+    liveBox.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%">
+        <div style="font-size:12.5px;color:var(--rose);line-height:1.5;flex:1;min-width:200px">隧道异常：${esc(tun.last_error || "请检查网络连接或代理设置")}</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+          <button type="button" class="btn" style="height:28px;padding:0 11px;font-size:12px" onclick="reconnectRemoteTunnel()">重新连接</button>
+        </div>
+      </div>`;
+  } else if (st === "connected" && pubURL) {
+    const qrHtml = rem.qr_data_url
+      ? `<img class="remote-qr-img" src="${esc(rem.qr_data_url)}" alt="远程访问二维码">`
+      : "";
+    const subHint = tun.mode === "token"
+      ? "固定域名重启永久不变，手机扫码登录一次保持 400 天（可添加到主屏幕）；点击工作事项「在 Orca 中接管 ↗」即可同步至手机端 Orca"
+      : "电脑或服务重启后临时域名会更新（新域名需输一次密钥）；手机登录后点击工作事项「在 Orca 中接管 ↗」即可同步至手机端 Orca";
+    liveBox.style.display = "flex";
+    liveBox.innerHTML = `
+      ${qrHtml}
+      <div style="flex:1;min-width:200px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span style="font-size:12px;font-weight:600;color:var(--ink-2)">手机扫码或打开下方 HTTPS 域名远程访问控制台</span>
+          <span class="info-tip tip-left" tabindex="0" data-tip="${esc(subHint)}">i</span>
+        </div>
+        <div>
+          <a href="${esc(safeHref(pubURL))}" target="_blank" rel="noreferrer" style="font-family:var(--font-mono);font-size:13.5px;font-weight:600;color:var(--sky-ink);word-break:break-all">${esc(pubURL)} ↗</a>
+        </div>
+      </div>`;
+  } else if (st === "connected" && tun.mode === "token") {
+    liveBox.style.display = "flex";
+    liveBox.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%">
+        <div style="font-size:12.5px;color:var(--ink-2);line-height:1.5">✓ 固定域名隧道已建立连接（补充绑定的公网访问域名后可在此生成手机扫码二维码）</div>
+        <button type="button" class="btn" style="height:28px;padding:0 11px;font-size:12px" onclick="setTokenFormEditing(true)">填写公网域名</button>
+      </div>`;
+  } else {
+    const tip = st === "installing"
+      ? "正在首次自动下载并校验官方 cloudflared 组件（~/.bot-hub/bin/cloudflared），请稍候…"
+      : "正在建立 Cloudflare 隧道并等待公网 DNS 生效，通常需要 5~12 秒…";
+    liveBox.style.display = "flex";
+    liveBox.innerHTML = `<div style="font-size:12.5px;color:var(--ink-2);line-height:1.5">${esc(tip)}</div>`;
+  }
+}
+
+async function loadRemoteStatusOnly() {
+  if (remoteMutating || !remoteInitialLoaded) return;
+  const seq = ++remoteReqSeq;
+  const res = await api("/api/remote/status");
+  if (remoteMutating || seq !== remoteReqSeq) return;
+  if (res && res.remote) renderRemoteConfig(res.remote, "status");
+}
+
+function copyTextValue(val, okMsg) {
+  if (!val) return;
+  navigator.clipboard.writeText(val).then(() => toast(okMsg || "已复制")).catch(() => toast("复制失败，请手动复制"));
+}
+
+function copyWebKey() {
+  const el = document.getElementById("cfg-remote-webkey");
+  const val = (el && el.value.trim()) || (remoteStateCache && remoteStateCache.web_key) || "";
+  copyTextValue(val, "已复制 Web 访问密钥");
+}
+
+async function saveCustomWebKey(silentToast = false) {
+  if (remoteMutating || !remoteInitialLoaded) return true;
+  const el = document.getElementById("cfg-remote-webkey");
+  const val = el ? el.value.trim() : "";
+  if (Array.from(val).length < 4) {
+    const msg = "Web 访问密钥长度至少为 4 个字符";
+    if (!silentToast) toast(msg);
+    throw new Error(msg);
+  }
+  const saved = String((remoteStateCache && remoteStateCache.web_key) || "").trim();
+  if (val === saved) {
+    syncWebKeyEditActions();
+    return true;
+  }
+  remoteMutating = true;
+  ++remoteReqSeq;
+  setRemoteControlsDisabled(true);
+  try {
+    const res = await api("/api/config/remote", {
+      method: "POST",
+      body: JSON.stringify({ web_key: val }),
+    });
+    renderRemoteConfig(res.remote, "key");
+    if (!silentToast) toast("✓ Web 访问密钥已更新（当前设备已自动续签）");
+    return true;
+  } catch (e) {
+    if (!silentToast) toast("保存失败：" + e.message);
+    throw e;
+  } finally {
+    remoteMutating = false;
+    setRemoteControlsDisabled(false);
+    syncWebKeyEditActions();
+  }
+}
+
+async function randomizeWebKey() {
+  if (remoteMutating || !remoteInitialLoaded) return;
+  const ok = await uiConfirm({
+    title: "随机重置密钥",
+    message: "确定重新随机生成 Web 访问密钥？重置后其他已登录的手机或浏览器需重新输入新密钥（当前浏览器保持登录）。",
+    confirmText: "随机重置",
+  });
+  if (!ok || remoteMutating) return;
+  remoteMutating = true;
+  ++remoteReqSeq;
+  setRemoteControlsDisabled(true);
+  try {
+    const res = await api("/api/config/remote", {
+      method: "POST",
+      body: JSON.stringify({ random_web_key: true }),
+    });
+    renderRemoteConfig(res.remote, "key");
+    toast("✓ 已生成并启用新随机密钥");
+  } catch (e) {
+    toast("重置失败：" + e.message);
+  } finally {
+    remoteMutating = false;
+    setRemoteControlsDisabled(false);
+    syncWebKeyEditActions();
+  }
+}
+
+async function switchTunnelMode(mode) {
+  if (remoteMutating || !remoteInitialLoaded) return;
+  const next = mode === "token" ? "token" : "quick";
+  if (next === selectedRemoteMode) return;
+
+  const savedMode = (remoteStateCache && remoteStateCache.tunnel_mode) === "token" ? "token" : "quick";
+  const hasSavedTok = !!(remoteStateCache && remoteStateCache.has_tunnel_token);
+
+  // Switching to "token" when no token has ever been saved yet: open clean form locally without breaking active quick tunnel.
+  if (next === "token" && !hasSavedTok) {
+    selectedRemoteMode = "token";
+    remoteTokenEditing = true;
+    resetTokenFormToSaved(savedMode !== "token");
+    renderRemoteConfig(remoteStateCache, "local");
+    const tokEl = document.getElementById("cfg-tunnel-token");
+    if (tokEl) setTimeout(() => tokEl.focus(), 20);
+    return;
+  }
+
+  // Switching back to the already-active backend mode (e.g. user opened empty token form and clicked back to quick).
+  if (next === savedMode) {
+    selectedRemoteMode = next;
+    remoteTokenEditing = false;
+    resetTokenFormToSaved();
+    renderRemoteConfig(remoteStateCache, "local");
+    return;
+  }
+
+  selectedRemoteMode = next;
+  remoteTokenEditing = false;
+  resetTokenFormToSaved();
+  remoteMutating = true;
+  ++remoteReqSeq;
+  setRemoteControlsDisabled(true);
+  try {
+    const res = await api("/api/config/remote", {
+      method: "POST",
+      body: JSON.stringify({ tunnel_mode: next }),
+    });
+    renderRemoteConfig(res.remote, "tunnel");
+    toast(next === "token" ? "已切换为永久固定域名" : "已切换为免注册临时域名");
+  } catch (e) {
+    selectedRemoteMode = savedMode;
+    renderRemoteConfig(remoteStateCache, "local");
+    toast("切换失败：" + e.message);
+  } finally {
+    remoteMutating = false;
+    setRemoteControlsDisabled(false);
+  }
+}
+
+async function toggleTunnelNotify(checked) {
+  const el = document.getElementById("cfg-tunnel-notify");
+  if (remoteMutating || !remoteInitialLoaded) {
+    if (el) el.checked = !!(remoteStateCache ? remoteStateCache.tunnel_notify_owner !== false : !checked);
+    return;
+  }
+  remoteMutating = true;
+  ++remoteReqSeq;
+  setRemoteControlsDisabled(true);
+  try {
+    const res = await api("/api/config/remote", {
+      method: "POST",
+      body: JSON.stringify({ tunnel_notify_owner: !!checked }),
+    });
+    renderRemoteConfig(res.remote, "status");
+    toast("✓ 通知偏好已更新");
+  } catch (e) {
+    if (el) el.checked = !checked;
+    toast("保存失败：" + e.message);
+  } finally {
+    remoteMutating = false;
+    setRemoteControlsDisabled(false);
+  }
+}
+
+async function buildFixedTunnelPayloadOrNull(includeModeOverride = false) {
+  const tokEl = document.getElementById("cfg-tunnel-token");
+  const pubEl = document.getElementById("cfg-tunnel-puburl");
+  const tokVal = tokEl ? tokEl.value.trim() : "";
+  const pubVal = pubEl ? pubEl.value.trim() : "";
+  const hasSavedTok = !!(remoteStateCache && remoteStateCache.has_tunnel_token);
+  if (!tokVal && !hasSavedTok) {
+    toast("请先填写 Cloudflare Tunnel Token");
+    if (tokEl) tokEl.focus();
+    return null;
+  }
+  const latestSavedPub = String((remoteStateCache && remoteStateCache.tunnel_public_url) || "");
+  const basePub = String(remoteTokenEditBase.pubURL || "");
+  const pubChangedByMe = pubVal !== basePub;
+  let forceOverwrite = false;
+  if (pubChangedByMe && latestSavedPub !== basePub && latestSavedPub !== pubVal) {
+    const overwrite = await uiConfirm({
+      title: "检测到其他设备刚更新了域名",
+      message: `其他设备已将公网访问域名更新为「${latestSavedPub || "空"}」，确定用当前输入的「${pubVal || "空"}」覆盖吗？`,
+      confirmText: "确认覆盖",
+    });
+    if (!overwrite) return null;
+    forceOverwrite = true;
+  }
+  const payload = {};
+  if (includeModeOverride || remoteTokenEditBase.explicitModeSwitch) {
+    payload.tunnel_mode = "token";
+  }
+  if (tokVal) payload.tunnel_token = tokVal;
+  if (pubChangedByMe) {
+    payload.tunnel_public_url = pubVal;
+    payload.expected_tunnel_public_url = basePub;
+    if (forceOverwrite) payload.force_overwrite = true;
+  }
+  return payload;
+}
+
+async function postRemotePayloadWithConflictRetry(payload) {
+  try {
+    return await api("/api/config/remote", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  } catch (e) {
+    if (e && e.status === 409 && e.data && e.data.conflict) {
+      if (e.data.remote) {
+        remoteStateCache = Object.assign({}, remoteStateCache || {}, e.data.remote);
+      }
+      const curServerPub = String((e.data && e.data.current_public_url) || "");
+      const myPub = String(payload.tunnel_public_url || "");
+      if (curServerPub === myPub) {
+        const restPayload = Object.assign({}, payload);
+        delete restPayload.tunnel_public_url;
+        delete restPayload.expected_tunnel_public_url;
+        delete restPayload.force_overwrite;
+        if (Object.keys(restPayload).length === 0) {
+          return { ok: true, remote: e.data.remote || remoteStateCache };
+        }
+        return await api("/api/config/remote", {
+          method: "POST",
+          body: JSON.stringify(restPayload),
+        });
+      }
+      const overwrite = await uiConfirm({
+        title: "检测到其他设备刚更新了域名",
+        message: `其他设备刚刚将公网访问域名更新为「${curServerPub || "空"}」，确定用当前输入的「${myPub || "空"}」覆盖吗？`,
+        confirmText: "确认覆盖",
+      });
+      if (!overwrite) {
+        const abortErr = new Error("已取消覆盖其他设备的最新配置");
+        abortErr.userAborted = true;
+        throw abortErr;
+      }
+      const retryPayload = Object.assign({}, payload, { force_overwrite: true });
+      return await api("/api/config/remote", {
+        method: "POST",
+        body: JSON.stringify(retryPayload),
+      });
+    }
+    throw e;
+  }
+}
+
+async function toggleRemoteTunnel(enabled) {
+  const swEl = document.getElementById("cfg-tunnel-enabled");
+  if (remoteMutating || !remoteInitialLoaded) {
+    if (swEl) swEl.checked = !!(remoteStateCache && remoteStateCache.tunnel_enabled);
+    return;
+  }
+
+  let payload = { tunnel_enabled: !!enabled };
+  // If user selected fixed-domain mode (or edited token/domain) while off and directly flips the switch ON, save & enable atomically!
+  if (enabled && isTokenFormVisible()) {
+    const fixed = await buildFixedTunnelPayloadOrNull(selectedRemoteMode === "token");
+    if (!fixed) {
+      if (swEl) swEl.checked = false;
+      return;
+    }
+    payload = Object.assign({}, fixed, { tunnel_enabled: true });
+  }
+
+  remoteMutating = true;
+  ++remoteReqSeq;
+  setRemoteControlsDisabled(true);
+  try {
+    const res = await postRemotePayloadWithConflictRetry(payload);
+    remoteTokenEditing = false;
+    renderRemoteConfig(res.remote, "tunnel");
+    toast(enabled ? "已开启远程 Web 访问，正在连接 Cloudflare…" : "已关闭远程 Web 访问");
+  } catch (e) {
+    if (swEl) swEl.checked = !!(remoteStateCache && remoteStateCache.tunnel_enabled);
+    if (remoteStateCache) renderRemoteConfig(remoteStateCache, "local");
+    if (!e.userAborted) toast(e.message);
+  } finally {
+    remoteMutating = false;
+    setRemoteControlsDisabled(false);
+  }
+}
+
+async function applyFixedTunnelConfig(silentToast = false) {
+  if (remoteMutating || !remoteInitialLoaded) return false;
+  const payload = await buildFixedTunnelPayloadOrNull(false);
+  if (!payload) {
+    if (silentToast) throw new Error("请填写 Cloudflare Tunnel Token");
+    return false;
+  }
+  // Nothing actually changed in in-place edit mode: simply close the form without touching backend mode.
+  if (Object.keys(payload).length === 0) {
+    remoteTokenEditing = false;
+    if (remoteStateCache) renderRemoteConfig(remoteStateCache, "local");
+    return true;
+  }
+
+  remoteMutating = true;
+  ++remoteReqSeq;
+  setRemoteControlsDisabled(true);
+  try {
+    const res = await postRemotePayloadWithConflictRetry(payload);
+    remoteTokenEditing = false;
+    renderRemoteConfig(res.remote, "tunnel");
+    if (!silentToast) {
+      const en = !!(res && res.remote && res.remote.tunnel_enabled);
+      toast(en && res.remote.tunnel_mode === "token" ? "✓ 固定域名已保存并开始连接" : "✓ 固定域名配置已保存");
+    }
+    return true;
+  } catch (e) {
+    if (remoteStateCache) renderRemoteConfig(remoteStateCache, "local");
+    if (!silentToast && !e.userAborted) toast("保存失败：" + e.message);
+    throw e;
+  } finally {
+    remoteMutating = false;
+    setRemoteControlsDisabled(false);
+  }
+}
+
+async function reconnectRemoteTunnel() {
+  if (remoteMutating || !remoteInitialLoaded) return;
+  remoteMutating = true;
+  ++remoteReqSeq;
+  setRemoteControlsDisabled(true);
+  try {
+    const res = await api("/api/config/remote", {
+      method: "POST",
+      body: JSON.stringify({ reconnect: true }),
+    });
+    renderRemoteConfig(res.remote, "status");
+    const reason = String((res && res.reconnect_reason) || "");
+    if (res && res.reconnected) {
+      toast("正在重新建立隧道连接…");
+    } else if (reason === "already_connected") {
+      toast("✓ 隧道已恢复正常连接");
+    } else if (reason === "installing") {
+      toast("正在下载 cloudflared 组件，请稍候…");
+    } else if (reason === "disabled") {
+      toast("远程 Web 访问当前已关闭");
+    } else if (reason.startsWith("rate_limited:")) {
+      const secs = reason.split(":")[1] || "20";
+      toast(`处于 Cloudflare 频率限制冷却中，请约 ${secs} 秒后再试或切换为固定域名`);
+    } else if (reason === "missing_token") {
+      setTokenFormEditing(true);
+      toast("请先填写 Cloudflare Tunnel Token");
+    } else {
+      toast("隧道状态已同步");
+    }
+  } catch (e) {
+    toast("重连失败：" + e.message);
+  } finally {
+    remoteMutating = false;
+    setRemoteControlsDisabled(false);
+  }
+}
+
+async function logoutWebConsole() {
+  try {
+    await api("/api/auth/logout", { method: "POST", body: "{}" });
+  } catch (_) {}
+  window.location.reload();
+}
+
 function resetDefaultNoProxy() {
   const def = (configCache && configCache.network && configCache.network.default_no_proxy)
     || "127.0.0.1,localhost,::1,.feishu.cn,.larksuite.com,.larkoffice.com,.dingtalk.com";
@@ -5758,6 +6551,32 @@ async function autoSaveSystemConfig() {
     flashSaveStatus(stKey, "保存失败", "err");
     toast("保存失败：" + e.message);
   }
+}
+
+async function saveAllSystemConfig() {
+  if (currentTab === "system" && remoteInitialLoaded) {
+    try {
+      if (isWebKeyDirty()) {
+        await saveCustomWebKey(true);
+      }
+      if (isTokenFormVisible()) {
+        const tokEl = document.getElementById("cfg-tunnel-token");
+        const pubEl = document.getElementById("cfg-tunnel-puburl");
+        const tokVal = tokEl ? tokEl.value.trim() : "";
+        const pubVal = pubEl ? pubEl.value.trim() : "";
+        const basePub = String(remoteTokenEditBase.pubURL || "");
+        const hasSavedTok = !!(remoteStateCache && remoteStateCache.has_tunnel_token);
+        if (tokVal || pubVal !== basePub || !hasSavedTok) {
+          await applyFixedTunnelConfig(true);
+        }
+      }
+    } catch (e) {
+      flashSaveStatus("system", "保存失败", "err");
+      if (!e.userAborted) toast("保存失败：" + e.message);
+      return;
+    }
+  }
+  await autoSaveSystemConfig();
 }
 
 function roleToListenAndCasual(role) {
@@ -7861,21 +8680,43 @@ function isEditingApprovalDraft() {
   return !!(active && active.classList && active.classList.contains("pc-draft-textarea"));
 }
 
+let refreshInFlight = false;
+let refreshQueued = false;
+
 function refreshActiveViews() {
   clearTimeout(refreshCoalesceTimer);
-  refreshCoalesceTimer = setTimeout(() => {
-    loadStatus().catch(() => {});
-    if (currentTab === "monitor") loadMonitorView(false).catch(() => {});
-    if (currentTab === "messages") loadMessages().catch(() => {});
-    if (currentTab === "approvals" && !isEditingApprovalDraft()) loadApprovals().catch(() => {});
-    if (currentTab === "todos" && !editingTodoId) loadTodos().catch(() => {});
-    if (currentTab === "works") loadWorks().catch(() => {});
-    if (currentTab === "crons") loadCrons().catch(() => {});
-    if (currentTab === "personal") loadPersonalView().catch(() => {});
+  refreshCoalesceTimer = setTimeout(async () => {
+    if (refreshInFlight) {
+      refreshQueued = true;
+      return;
+    }
+    refreshInFlight = true;
+    try {
+      const jobs = [loadStatus().catch(() => {})];
+      if (currentTab === "monitor") jobs.push(loadMonitorView(false).catch(() => {}));
+      if (currentTab === "messages") jobs.push(loadMessages().catch(() => {}));
+      if (currentTab === "approvals" && !isEditingApprovalDraft()) jobs.push(loadApprovals().catch(() => {}));
+      if (currentTab === "todos" && !editingTodoId) jobs.push(loadTodos().catch(() => {}));
+      if (currentTab === "works") jobs.push(loadWorks().catch(() => {}));
+      if (currentTab === "crons") jobs.push(loadCrons().catch(() => {}));
+      if (currentTab === "personal") jobs.push(loadPersonalView().catch(() => {}));
+      if (currentTab === "system") jobs.push(loadRemoteStatusOnly().catch(() => {}));
+      await Promise.all(jobs);
+    } finally {
+      refreshInFlight = false;
+      if (refreshQueued) {
+        refreshQueued = false;
+        refreshActiveViews();
+      }
+    }
   }, 120);
 }
 
+const IS_QUICK_TUNNEL_HOST = typeof location !== "undefined" &&
+  String(location.hostname || "").toLowerCase().endsWith(".trycloudflare.com");
+
 function ensureSSEAlive() {
+  if (IS_QUICK_TUNNEL_HOST) return;
   if (!activeSSE || activeSSE.readyState === EventSource.CLOSED) {
     initSSE();
   }
@@ -7883,8 +8724,9 @@ function ensureSSEAlive() {
 
 function initSSE() {
   clearTimeout(sseRetryTimer);
-  if (activeSSE) { try { activeSSE.close(); } catch (_) {} }
-  const es = new EventSource("/api/events?token=" + encodeURIComponent(CSRF));
+  if (activeSSE) { try { activeSSE.close(); } catch (_) {} activeSSE = null; }
+  if (IS_QUICK_TUNNEL_HOST) return;
+  const es = new EventSource("/api/events");
   activeSSE = es;
   let openedOnce = false;
   es.onopen = () => {
@@ -7913,6 +8755,8 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     ensureSSEAlive();
     refreshActiveViews();
+  } else {
+    clearRemotePollTimer();
   }
 });
 window.addEventListener("focus", () => {
@@ -7924,7 +8768,7 @@ setInterval(() => {
     ensureSSEAlive();
     refreshActiveViews();
   }
-}, 15000);
+}, IS_QUICK_TUNNEL_HOST ? 6000 : 15000);
 
 // --- Monitor Dashboard ---
 let monitorWindow = "24h";

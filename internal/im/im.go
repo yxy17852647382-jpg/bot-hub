@@ -106,6 +106,8 @@ type Client interface {
 	StartWS(ctx context.Context) error
 	SendText(ctx context.Context, receiveIDType, receiveID, text string) (string, error)
 	ReplyText(ctx context.Context, messageID, text string, replyInThread bool) (string, error)
+	SendPlainText(ctx context.Context, receiveIDType, receiveID, text string) (string, error)
+	ReplyPlainText(ctx context.Context, messageID, text string, replyInThread bool) (string, error)
 	SendCard(ctx context.Context, receiveIDType, receiveID string, card map[string]any) (string, error)
 	UpdateCard(ctx context.Context, messageID string, card map[string]any) error
 	AddReaction(ctx context.Context, messageID, emojiType string) (string, error)

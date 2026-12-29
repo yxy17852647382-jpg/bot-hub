@@ -124,9 +124,10 @@ func buildMemeHTTPClient(cfg *config.Config, timeout time.Duration) *http.Client
 	tr := &http.Transport{}
 	px := ""
 	if cfg != nil {
-		px = strings.TrimSpace(cfg.Proxy.HTTPSProxy)
+		pxSnap := cfg.ProxySnapshot()
+		px = strings.TrimSpace(pxSnap.HTTPSProxy)
 		if px == "" {
-			px = strings.TrimSpace(cfg.Proxy.HTTPProxy)
+			px = strings.TrimSpace(pxSnap.HTTPProxy)
 		}
 	}
 	if px == "" {

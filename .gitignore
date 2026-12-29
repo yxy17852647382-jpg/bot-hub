@@ -18,6 +18,7 @@ config.toml
 # OS / IDE
 .DS_Store
 .idea/
+.openidea/
 .vscode/
 .agentsroom/
 .ai/

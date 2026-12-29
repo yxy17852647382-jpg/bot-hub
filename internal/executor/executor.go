@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -299,40 +298,24 @@ func (e *DirectExecutor) resolveRunDir(req RunRequest) string {
 }
 
 func (e *DirectExecutor) resolveBinary(eng string) string {
+	bins := e.cfg.BinariesSnapshot()
 	switch eng {
 	case config.EngineAntigravity:
-		if e.cfg.Binaries.Antigravity != "" {
-			return e.cfg.Binaries.Antigravity
+		if bins.Antigravity != "" {
+			return bins.Antigravity
 		}
 		return config.DetectBinary("agy")
 	case config.EngineClaude:
-		if e.cfg.Binaries.Claude != "" {
-			return e.cfg.Binaries.Claude
+		if bins.Claude != "" {
+			return bins.Claude
 		}
 		return config.DetectBinary("claude")
 	default:
-		if e.cfg.Binaries.Codex != "" {
-			return e.cfg.Binaries.Codex
+		if bins.Codex != "" {
+			return bins.Codex
 		}
 		return config.DetectBinary("codex")
 	}
-}
-
-func detectLocalProxy() string {
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return v
-		}
-	}
-	for _, port := range []int{7901, 7890, 7897, 1087} {
-		addr := fmt.Sprintf("127.0.0.1:%d", port)
-		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return "http://" + addr
-		}
-	}
-	return ""
 }
 
 func buildProxyEnv(cfg *config.Config) []string {
@@ -350,13 +333,16 @@ func buildProxyEnv(cfg *config.Config) []string {
 		}
 		env = append(env, p+v)
 	}
-	httpPx := strings.TrimSpace(cfg.Proxy.HTTPProxy)
-	httpsPx := strings.TrimSpace(cfg.Proxy.HTTPSProxy)
-	if httpPx == "" && httpsPx == "" {
-		if auto := detectLocalProxy(); auto != "" {
-			httpPx = auto
-			httpsPx = auto
-		}
+	var px config.ProxyConfig
+	if cfg != nil {
+		px = cfg.ProxySnapshot()
+	}
+	httpPx := strings.TrimSpace(px.HTTPProxy)
+	httpsPx := strings.TrimSpace(px.HTTPSProxy)
+	effPx, _, effNoPx := config.ResolveEffectiveProxy(cfg)
+	if httpPx == "" && httpsPx == "" && effPx != "" {
+		httpPx = effPx
+		httpsPx = effPx
 	}
 	if httpPx != "" {
 		setKV("HTTP_PROXY", httpPx)
@@ -367,9 +353,9 @@ func buildProxyEnv(cfg *config.Config) []string {
 		setKV("https_proxy", httpsPx)
 		setKV("AGY_LLM_GATEWAY_PROXY_URL", httpsPx)
 	}
-	if cfg.Proxy.NoProxy != "" {
-		setKV("NO_PROXY", cfg.Proxy.NoProxy)
-		setKV("no_proxy", cfg.Proxy.NoProxy)
+	if effNoPx != "" {
+		setKV("NO_PROXY", effNoPx)
+		setKV("no_proxy", effNoPx)
 	}
 	return env
 }
@@ -402,15 +388,7 @@ func appendHostEnv(env []string, cfg *config.Config, req RunRequest) []string {
 		setKV("BOT_HUB_CHAT_TYPE", ct)
 	}
 	if cfg != nil {
-		host := strings.TrimSpace(cfg.Console.Host)
-		if host == "" || host == "0.0.0.0" {
-			host = "127.0.0.1"
-		}
-		port := cfg.Console.Port
-		if port <= 0 {
-			port = 8766
-		}
-		setKV("BOT_HUB_URL", fmt.Sprintf("http://%s:%d", host, port))
+		setKV("BOT_HUB_URL", cfg.LocalBaseURL())
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
@@ -566,7 +544,7 @@ func discoverCodexModels() []ModelMeta {
 }
 
 func discoverAgyModels(cfg *config.Config) []ModelMeta {
-	bin := cfg.Binaries.Antigravity
+	bin := cfg.BinariesSnapshot().Antigravity
 	if bin == "" {
 		bin = config.DetectBinary("agy")
 	}

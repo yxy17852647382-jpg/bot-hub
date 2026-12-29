@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,43 +55,17 @@ func cleanRepoSlug(s string) string {
 	return s
 }
 
-func buildUpdateHTTPClient(cfg *config.Config, timeout time.Duration) *http.Client {
+func buildUpdateHTTPClient(cfg *config.Config, timeout time.Duration) (*http.Client, error) {
 	tr := &http.Transport{
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 	}
-	proxyStr := ""
-	if cfg != nil {
-		proxyStr = strings.TrimSpace(cfg.Proxy.HTTPSProxy)
-		if proxyStr == "" {
-			proxyStr = strings.TrimSpace(cfg.Proxy.HTTPProxy)
-		}
+	proxyStr, _, noProxy := config.ResolveEffectiveProxy(cfg)
+	proxyFn, err := config.BuildProxyFunc(proxyStr, noProxy)
+	if err != nil {
+		return nil, err
 	}
-	if proxyStr == "" {
-		for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
-			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-				proxyStr = v
-				break
-			}
-		}
-	}
-	if proxyStr == "" {
-		for _, port := range []int{7901, 7890, 7897, 1087} {
-			addr := fmt.Sprintf("127.0.0.1:%d", port)
-			if c, err := net.DialTimeout("tcp", addr, 150*time.Millisecond); err == nil {
-				_ = c.Close()
-				proxyStr = "http://" + addr
-				break
-			}
-		}
-	}
-	if proxyStr != "" {
-		if u, err := url.Parse(proxyStr); err == nil {
-			tr.Proxy = http.ProxyURL(u)
-		}
-	} else {
-		tr.Proxy = http.ProxyFromEnvironment
-	}
-	return &http.Client{Timeout: timeout, Transport: tr}
+	tr.Proxy = proxyFn
+	return &http.Client{Timeout: timeout, Transport: tr}, nil
 }
 
 func normalizeSemver(v string) string {
@@ -171,7 +144,11 @@ func CheckUpdate(ctx context.Context, cfg *config.Config, currentVersion string,
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "bot-hub/"+currentVersion)
 
-	client := buildUpdateHTTPClient(cfg, 15*time.Second)
+	client, err := buildUpdateHTTPClient(cfg, 15*time.Second)
+	if err != nil {
+		info.Message = fmt.Sprintf("检查更新失败：%v", err)
+		return info
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		info.Message = fmt.Sprintf("检查更新失败：%v", err)
@@ -260,7 +237,10 @@ func ApplyUpdate(ctx context.Context, cfg *config.Config, currentVersion string)
 	}
 	req.Header.Set("User-Agent", "bot-hub/"+currentVersion)
 
-	client := buildUpdateHTTPClient(cfg, 180*time.Second)
+	client, err := buildUpdateHTTPClient(cfg, 180*time.Second)
+	if err != nil {
+		return info, fmt.Errorf("初始化代理客户端失败：%w", err)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return info, fmt.Errorf("下载更新包失败：%w", err)
@@ -388,31 +368,28 @@ func looksLikeExecutable(b []byte) bool {
 //     `launchctl kickstart -k` in its own process group (with retry on transient exit 37).
 //   - Standalone (`bot-hub serve`, Linux, or LaunchAgent disabled): gracefully releases the
 //     HTTP port/resources via beforeExec and replaces the process in-place with `syscall.Exec`.
-func ScheduleDaemonRestart(cfg *config.Config, beforeExec func()) {
-	go func() {
-		time.Sleep(700 * time.Millisecond)
-		if runtime.GOOS == "darwin" && IsLoaded() {
-			if cfg != nil && cfg.AutoStartEnabled() {
-				_, _ = Install(cfg)
-			}
-			target := uidDomain() + "/" + config.LaunchdLabel
-			script := fmt.Sprintf("sleep 0.3; launchctl kickstart -k %s || (sleep 1; launchctl kickstart -k %s)", target, target)
-			cmd := exec.Command("/bin/sh", "-c", script)
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			if err := cmd.Start(); err == nil {
-				return
-			}
+//
+// RestartCurrentDaemon is invoked synchronously on the main goroutine AFTER Serve() returns
+// and all child processes/resources have been cleaned up.
+func RestartCurrentDaemon(cfg *config.Config) error {
+	if runtime.GOOS == "darwin" && IsLoaded() {
+		if cfg != nil && cfg.AutoStartEnabled() {
+			_, _ = Install(cfg)
 		}
-		if beforeExec != nil {
-			beforeExec()
+		target := uidDomain() + "/" + config.LaunchdLabel
+		script := fmt.Sprintf("sleep 0.2; launchctl kickstart -k %s || (sleep 1; launchctl kickstart -k %s)", target, target)
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err == nil {
+			return nil
 		}
-		exePath, err := os.Executable()
-		if err != nil {
-			return
-		}
-		if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
-			exePath = resolved
-		}
-		_ = syscall.Exec(exePath, os.Args, os.Environ())
-	}()
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
+		exePath = resolved
+	}
+	return syscall.Exec(exePath, os.Args, os.Environ())
 }

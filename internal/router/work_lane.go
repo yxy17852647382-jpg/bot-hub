@@ -364,6 +364,24 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	if rc == nil {
 		rc = map[string]any{}
 	}
+	if existingSID, _ := rc["takeover_orca_session_id"].(string); (item.TakenOver || item.Status == "taken_over") && strings.TrimSpace(existingSID) != "" {
+		targetDir := bot.WorkspaceRoot
+		if targetDir == "" {
+			targetDir = bot.ConsultProject
+		}
+		resp := map[string]any{
+			"ok":              true,
+			"reused":          true,
+			"work_id":         workID,
+			"orca_session_id": strings.TrimSpace(existingSID),
+			"workspace_dir":   targetDir,
+			"work_item":       item,
+		}
+		if focusErr := r.orca.FocusSession(ctx, strings.TrimSpace(existingSID)); focusErr != nil {
+			resp["focus_warning"] = focusErr.Error()
+		}
+		return resp, nil
+	}
 	effEng, effMdl, effEff, _ := resolveSessionModel(bot, "write", rc)
 	if strings.TrimSpace(engine) != "" {
 		newEng := config.NormalizeEngine(engine, effEng)

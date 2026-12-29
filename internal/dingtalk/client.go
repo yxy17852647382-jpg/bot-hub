@@ -860,6 +860,35 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, _ boo
 	return "", fmt.Errorf("dingtalk session context not found for message %s", messageID)
 }
 
+func (c *BotClient) ReplyPlainText(ctx context.Context, messageID, text string, _ bool) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", nil
+	}
+	if raw, ok := c.msgHooks.Load(messageID); ok {
+		hk := raw.(cachedWebhook)
+		if hk.URL != "" && time.Now().Before(hk.ExpiresAt) {
+			body := map[string]any{
+				"msgtype": "text",
+				"text":    map[string]any{"content": text},
+			}
+			if err := c.postSessionWebhook(ctx, hk.URL, body); err == nil {
+				return "dt_reply_" + fmt.Sprintf("%d", time.Now().UnixNano()), nil
+			}
+		}
+		if hk.ChatType == "group" && hk.ChatID != "" {
+			return c.SendPlainText(ctx, "chat_id", hk.ChatID, text)
+		}
+		if hk.SenderID != "" {
+			return c.SendPlainText(ctx, "open_id", hk.SenderID, text)
+		}
+	}
+	return "", fmt.Errorf("dingtalk session context not found for message %s", messageID)
+}
+
+func (c *BotClient) SendPlainText(ctx context.Context, receiveIDType, receiveID, text string) (string, error) {
+	return c.sendOpenAPIText(ctx, receiveIDType, receiveID, text, true)
+}
+
 func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text string) (string, error) {
 	if strings.TrimSpace(receiveID) == "" || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("dingtalk target and text required")
@@ -879,6 +908,13 @@ func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text
 			}
 		}
 	}
+	return c.sendOpenAPIText(ctx, receiveIDType, receiveID, text, false)
+}
+
+func (c *BotClient) sendOpenAPIText(ctx context.Context, receiveIDType, receiveID, text string, forcePlain bool) (string, error) {
+	if strings.TrimSpace(receiveID) == "" || strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("dingtalk target and text required")
+	}
 	tok, err := c.getAccessToken(ctx)
 	if err != nil {
 		return "", err
@@ -886,7 +922,7 @@ func (c *BotClient) SendText(ctx context.Context, receiveIDType, receiveID, text
 
 	msgKey := "sampleText"
 	paramObj := map[string]any{"content": text}
-	if mdHintRe.MatchString(text) || strings.Contains(text, "\n") {
+	if !forcePlain && (mdHintRe.MatchString(text) || strings.Contains(text, "\n")) {
 		msgKey = "sampleMarkdown"
 		paramObj = map[string]any{
 			"title": buildMarkdownTitle(text),

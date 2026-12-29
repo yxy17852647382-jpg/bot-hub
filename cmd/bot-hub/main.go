@@ -27,6 +27,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/service"
 	"github.com/agent-bridge/bot-hub/internal/store"
 	"github.com/agent-bridge/bot-hub/internal/takeover"
+	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
 var Version = "v0.2.20"
@@ -56,6 +57,8 @@ func main() {
 		runService(args)
 	case "cron":
 		runCron(args)
+	case "web":
+		runWeb(args)
 	case "update":
 		runUpdate(args)
 	case "help", "--help", "-h":
@@ -89,6 +92,7 @@ Usage:
   bot-hub service <install|start|stop|restart|uninstall|status> [--config <path>]
                                                              Manage macOS LaunchAgent (com.agent.bridge.bot-hub)
   bot-hub cron <add|list|edit|run|enable|disable|del> [...]  Manage built-in scheduled jobs (replaces launchd/crontab)
+  bot-hub web [--set-key <key>] [--random-key] [--json]      View or update Web Console login key & remote tunnel info
   bot-hub update [--check] [--repo owner/repo] [--json]      Check or upgrade binary (preserves local config & DB)
   bot-hub version                                            Print version
 `)
@@ -108,7 +112,7 @@ func runInit(args []string) {
 		fatal(err)
 	}
 	service.EnsureDefaultAutoStart(cfg)
-	if err := cfg.Save(); err != nil {
+	if err := cfg.EnsurePersisted(); err != nil {
 		fatal(err)
 	}
 	report := service.RunDoctor(cfg)
@@ -116,11 +120,13 @@ func runInit(args []string) {
 		emitJSON(map[string]any{
 			"ok":          true,
 			"config_path": cfg.ConfigPath,
+			"web_key":     cfg.CurrentWebKey(),
 			"doctor":      report,
 		})
 		return
 	}
 	fmt.Printf("Initialized bot-hub at %s\n", cfg.ConfigPath)
+	fmt.Printf("Web Console Key: %s  (customize via: bot-hub web --set-key <key>)\n", cfg.CurrentWebKey())
 	for _, step := range report.NextSteps {
 		fmt.Printf("Next: %s\n", step)
 	}
@@ -188,13 +194,14 @@ func runFeishu(args []string) {
 			if *appID == "" || *appSecret == "" {
 				fatal(fmt.Errorf("app_id and app_secret are required"))
 			}
-			applyFeishuCredentials(cfg, *botName, *appID, *appSecret, *ownerOpenID, *brand)
-			if err := cfg.EnsureDirs(); err != nil {
+			savedCfg, err := config.UpdateDiskFile(*cfgPath, func(latest *config.Config) error {
+				applyFeishuCredentials(latest, *botName, *appID, *appSecret, *ownerOpenID, *brand)
+				return latest.EnsureDirs()
+			})
+			if err != nil {
 				fatal(err)
 			}
-			if err := cfg.Save(); err != nil {
-				fatal(err)
-			}
+			cfg = savedCfg
 			if *asJSON {
 				emitJSON(map[string]any{"event": "completed", "ok": true, "mode": "manual", "app_id": *appID, "config_path": cfg.ConfigPath})
 			} else {
@@ -245,13 +252,14 @@ func runFeishu(args []string) {
 			fatal(err)
 		}
 
-		applyFeishuCredentials(cfg, *botName, res.AppID, res.AppSecret, res.OwnerOpenID, res.Brand)
-		if err := cfg.EnsureDirs(); err != nil {
+		savedCfg, err := config.UpdateDiskFile(*cfgPath, func(latest *config.Config) error {
+			applyFeishuCredentials(latest, *botName, res.AppID, res.AppSecret, res.OwnerOpenID, res.Brand)
+			return latest.EnsureDirs()
+		})
+		if err != nil {
 			fatal(err)
 		}
-		if err := cfg.Save(); err != nil {
-			fatal(err)
-		}
+		cfg = savedCfg
 
 		if *asJSON {
 			emitJSON(map[string]any{
@@ -387,13 +395,14 @@ func runDingTalk(args []string) {
 			if *clientID == "" || *clientSecret == "" {
 				fatal(fmt.Errorf("client_id and client_secret are required"))
 			}
-			applyDingTalkCredentials(cfg, *botName, *clientID, *clientSecret, *ownerUserID)
-			if err := cfg.EnsureDirs(); err != nil {
+			savedCfg, err := config.UpdateDiskFile(*cfgPath, func(latest *config.Config) error {
+				applyDingTalkCredentials(latest, *botName, *clientID, *clientSecret, *ownerUserID)
+				return latest.EnsureDirs()
+			})
+			if err != nil {
 				fatal(err)
 			}
-			if err := cfg.Save(); err != nil {
-				fatal(err)
-			}
+			cfg = savedCfg
 			if *asJSON {
 				emitJSON(map[string]any{"ok": true, "mode": "bind", "platform": "dingtalk", "client_id": *clientID, "config_path": cfg.ConfigPath})
 				return
@@ -430,13 +439,14 @@ func runDingTalk(args []string) {
 		if err != nil {
 			fatal(err)
 		}
-		applyDingTalkCredentials(cfg, *botName, res.ClientID, res.ClientSecret, *ownerUserID)
-		if err := cfg.EnsureDirs(); err != nil {
+		savedCfg, err := config.UpdateDiskFile(*cfgPath, func(latest *config.Config) error {
+			applyDingTalkCredentials(latest, *botName, res.ClientID, res.ClientSecret, *ownerUserID)
+			return latest.EnsureDirs()
+		})
+		if err != nil {
 			fatal(err)
 		}
-		if err := cfg.Save(); err != nil {
-			fatal(err)
-		}
+		cfg = savedCfg
 		if *asJSON {
 			emitJSON(map[string]any{
 				"event":       "done",
@@ -535,20 +545,30 @@ func runService(args []string) {
 		}
 		fmt.Printf("Installed LaunchAgent: %s\n", p)
 	case "start":
+		if err := cfg.EnsurePersisted(); err != nil {
+			fatal(err)
+		}
 		if err := service.Start(cfg); err != nil {
 			fatal(err)
 		}
-		fmt.Printf("Started & verified healthy: %s (%s:%d)\n", config.LaunchdLabel, cfg.Console.Host, cfg.Console.Port)
+		cc := cfg.ConsoleSnapshot()
+		fmt.Printf("Started & verified healthy: %s (%s)\n", config.LaunchdLabel, cc.LocalBaseURL())
+		fmt.Printf("Web Key: %s  (customize via: bot-hub web --set-key <key>)\n", cc.WebKey)
 	case "stop":
 		if err := service.Stop(); err != nil {
 			fatal(err)
 		}
 		fmt.Printf("Stopped: %s\n", config.LaunchdLabel)
 	case "restart":
+		if err := cfg.EnsurePersisted(); err != nil {
+			fatal(err)
+		}
 		if err := service.Restart(cfg); err != nil {
 			fatal(err)
 		}
-		fmt.Printf("Restarted & verified healthy: %s (%s:%d)\n", config.LaunchdLabel, cfg.Console.Host, cfg.Console.Port)
+		cc := cfg.ConsoleSnapshot()
+		fmt.Printf("Restarted & verified healthy: %s (%s)\n", config.LaunchdLabel, cc.LocalBaseURL())
+		fmt.Printf("Web Key: %s  (customize via: bot-hub web --set-key <key>)\n", cc.WebKey)
 	case "uninstall":
 		if err := service.Uninstall(); err != nil {
 			fatal(err)
@@ -610,39 +630,72 @@ func runUpdate(args []string) {
 }
 
 func runServe(args []string) {
+	if err := serveMain(args); err != nil {
+		fatal(err)
+	}
+}
+
+func serveMain(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultConfigPath(), "config path")
 	_ = fs.Parse(args)
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
-		fatal(err)
+		return err
 	}
 	if err := cfg.EnsureDirs(); err != nil {
-		fatal(err)
+		return err
 	}
 	service.EnsureDefaultAutoStart(cfg)
+	if err := cfg.EnsurePersisted(); err != nil {
+		return fmt.Errorf("persist initial config: %w", err)
+	}
 
 	dbPath := filepath.Join(cfg.Service.StateDir, "bridge.sqlite3")
 	st, err := store.Open(dbPath)
 	if err != nil {
-		fatal(err)
+		return err
 	}
-	defer st.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	execEngine := executor.NewDirectExecutor(cfg)
-	defer execEngine.Close()
 	cls := executor.NewClassifier(cfg, execEngine)
 	orca := takeover.NewOrcaClient(cfg)
 	rt := router.New(cfg, st, execEngine, cls, orca)
 	rt.SetBaseContext(ctx)
-	defer rt.Shutdown()
 	cm := custody.NewManager(cfg, st, rt, cls)
 	sc := scheduler.New(cfg, st, execEngine, rt)
 	sc.SetPersonalSender(cm)
+
+	tm := tunnel.NewManager(
+		cfg,
+		func(ts tunnel.Status) {
+			st.Publish("tunnel", ts)
+		},
+		func(tCtx context.Context, pubURL string) {
+			rt.NotifyQuickTunnelReady(tCtx, pubURL)
+		},
+	)
+	rt.SetRemoteInfoProvider(func() (string, string, string) {
+		snap := tm.Snapshot()
+		return snap.PublicURL, snap.State, snap.Mode
+	})
+
+	var cleanupOnce sync.Once
+	cleanupAll := func() {
+		cleanupOnce.Do(func() {
+			stop()
+			tm.Stop()
+			sc.Stop()
+			rt.Shutdown()
+			execEngine.Close()
+			_ = st.Close()
+		})
+	}
+	defer cleanupAll()
 
 	var botMu sync.Mutex
 	botCancels := map[string]context.CancelFunc{}
@@ -694,8 +747,7 @@ func runServe(args []string) {
 				if realOpenID, _, err := cl.FetchBotOpenID(infoCtx); err == nil && realOpenID != "" {
 					if latest, ok := cfg.BotByID(b.BotID); ok && latest.BotOpenID != realOpenID {
 						latest.BotOpenID = realOpenID
-						cfg.UpsertBot(latest)
-						_ = cfg.Save()
+						_, _ = cfg.SaveBot(latest, nil)
 					}
 				}
 			}(bot, fsClient)
@@ -722,25 +774,32 @@ func runServe(args []string) {
 	if err := sc.Start(); err != nil {
 		log.Printf("WARN: scheduler start failed: %v", err)
 	}
-	defer sc.Stop()
 
 	srv, err := console.NewServer(cfg, st, rt, cm, sc, startBotWS)
 	if err != nil {
-		fatal(err)
+		return err
 	}
+	srv.SetTunnelManager(tm)
 	srv.SetVersion(Version)
 	srv.SetOnBotDeleted(stopBotWS)
-	srv.SetOnBeforeRestart(func() {
-		stop()
-		sc.Stop()
-		rt.Shutdown()
-		execEngine.Close()
-		_ = st.Close()
-	})
-	log.Printf("bot-hub %s serving console at http://%s:%d (state=%s)", Version, cfg.Console.Host, cfg.Console.Port, dbPath)
-	if err := srv.Start(ctx); err != nil {
-		fatal(err)
+	srv.SetOnRestartSignal(stop)
+
+	// Bind HTTP listener FIRST so port conflicts fail fast before spawning cloudflared.
+	ln, err := srv.Listen()
+	if err != nil {
+		return err
 	}
+	tm.Start(ctx)
+
+	log.Printf("bot-hub %s serving console at http://%s (state=%s)", Version, ln.Addr().String(), dbPath)
+	serveErr := srv.Serve(ctx, ln)
+
+	// Synchronously tear down child processes & DB on the main goroutine before restarting or exiting.
+	cleanupAll()
+	if srv.RestartRequested() {
+		return service.RestartCurrentDaemon(cfg)
+	}
+	return serveErr
 }
 
 func emitJSON(v any) {

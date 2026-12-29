@@ -645,6 +645,36 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, reply
 	return mid, nil
 }
 
+func (c *BotClient) SendPlainText(ctx context.Context, receiveIDType, receiveID, text string) (string, error) {
+	if c.api == nil {
+		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+	mid, code, msg, err := c.sendCreateRaw(ctx, receiveIDType, receiveID, larkim.MsgTypeText, string(contentBytes))
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("feishu send plain text failed (%d): %s", code, msg)
+	}
+	return mid, nil
+}
+
+func (c *BotClient) ReplyPlainText(ctx context.Context, messageID, text string, replyInThread bool) (string, error) {
+	if c.api == nil {
+		return "", fmt.Errorf("feishu api client not initialized")
+	}
+	contentBytes, _ := json.Marshal(map[string]string{"text": text})
+	mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeText, string(contentBytes), replyInThread)
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("feishu reply plain text failed (%d): %s", code, msg)
+	}
+	return mid, nil
+}
+
 func stripInternalCardMeta(card map[string]any) map[string]any {
 	if _, has := card["_meta"]; !has {
 		return card
