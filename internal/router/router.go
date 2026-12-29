@@ -15,6 +15,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/store"
 	"github.com/agent-bridge/bot-hub/internal/takeover"
+	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
 type PersonalDraftApprover interface {
@@ -65,8 +66,8 @@ type Router struct {
 
 	inFlightMsgs sync.Map // trigger_message_id -> struct{}
 
-	personalApprover   PersonalDraftApprover
-	remoteInfoProvider func() (publicURL, state, mode string)
+	personalApprover PersonalDraftApprover
+	tunnel           *tunnel.Manager
 }
 
 type peerBotStreak struct {
@@ -1817,28 +1818,29 @@ func isRuleIgnoreReason(reason string) bool {
 	}
 }
 
-// SetRemoteInfoProvider wires live Cloudflare Tunnel state into Router without cyclic package imports.
-func (r *Router) SetRemoteInfoProvider(fn func() (publicURL, state, mode string)) {
-	r.remoteInfoProvider = fn
-}
+func (r *Router) SetTunnelManager(tm *tunnel.Manager) { r.tunnel = tm }
 
-func (r *Router) buildOwnerWebSummary() string {
+// 仅由主人私聊指令调用。已主动关闭的公网访问始终保持关闭。
+func (r *Router) buildOwnerWebSummary(ctx context.Context) string {
 	cc := r.cfg.ConsoleSnapshot()
 	localURL := cc.LocalBaseURL()
-	pubURL, st, mode := "", "stopped", cc.TunnelMode
-	if r.remoteInfoProvider != nil {
-		pubURL, st, mode = r.remoteInfoProvider()
-	}
-	remoteLine := "未开启（可在控制台「系统配置 → 远程 Web 访问」一键开启 Cloudflare 免费域名）"
-	if cc.TunnelEnabled {
-		modeLabel := "免注册临时域名"
-		if mode == "token" {
-			modeLabel = "永久固定域名"
-		}
-		if pubURL != "" && st == "connected" {
-			remoteLine = fmt.Sprintf("%s (%s · 已连接)", pubURL, modeLabel)
-		} else {
-			remoteLine = fmt.Sprintf("连接中 (%s · 状态: %s)", modeLabel, st)
+	remoteLine := "已关闭，可在控制台「系统配置 → 远程 Web 访问」中开启"
+	if cc.TunnelEnabled && r.tunnel != nil {
+		s := r.tunnel.WebStatus(ctx)
+		switch {
+		case !s.Enabled:
+		case s.RetryAt > 0:
+			remoteLine = s.LastError
+		case s.State == "connected" && s.PublicURL != "":
+			remoteLine = s.PublicURL + "（已连接）"
+		case s.State == "connected":
+			remoteLine = "固定隧道已连接，请在系统配置中填写访问域名"
+		case s.State == "installing":
+			remoteLine = "正在安装隧道组件，请稍后再查"
+		case s.State == "error":
+			remoteLine = "暂时无法连接，请在系统配置中查看隧道状态"
+		default:
+			remoteLine = "正在检查或恢复原连接，请稍后再查"
 		}
 	}
 	return fmt.Sprintf("BotHub Web 控制台访问信息：\n本地地址: %s\n远程域名: %s\nWeb Key: %s\n\n提示: 登录后保持 400 天有效并随访问自动续期；可在「系统配置」或终端执行 bot-hub web --set-key <新密码> 自定义修改。", localURL, remoteLine, cc.WebKey)
@@ -1872,7 +1874,7 @@ func (r *Router) replyOwnerWebInfo(ctx context.Context, bot config.BotConfig, cl
 	sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
-	fullReply := r.buildOwnerWebSummary()
+	fullReply := r.buildOwnerWebSummary(sendCtx)
 	sendErr := sendPlainReplyOrDM(sendCtx, client, msg, fullReply)
 	senderName, chatName := r.resolveDisplayNames(sendCtx, bot, client, msg, config.GroupRule{}, true, true)
 
@@ -1915,9 +1917,9 @@ func (r *Router) NotifyQuickTunnelReady(ctx context.Context, pubURL string) {
 		if ctx.Err() != nil || !r.cfg.TunnelNotifyOwnerEnabled() {
 			return
 		}
-		if r.remoteInfoProvider != nil {
-			curURL, curState, curMode := r.remoteInfoProvider()
-			if curMode != "quick" || curState != "connected" || curURL != pubURL {
+		if r.tunnel != nil {
+			s := r.tunnel.Snapshot()
+			if s.Mode != "quick" || s.State != "connected" || s.PublicURL != pubURL {
 				return
 			}
 		}

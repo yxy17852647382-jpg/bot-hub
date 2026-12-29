@@ -6115,7 +6115,7 @@ function renderRemoteConfig(rem, syncKind = "status") {
       : "";
     const subHint = tun.mode === "token"
       ? "固定域名重启永久不变，手机扫码登录一次保持 400 天（可添加到主屏幕）；点击工作事项「在 Orca 中接管 ↗」即可同步至手机端 Orca"
-      : "电脑或服务重启后临时域名会更新（新域名需输一次密钥）；手机登录后点击工作事项「在 Orca 中接管 ↗」即可同步至手机端 Orca";
+      : "服务重启时优先沿用可用的旧地址。旧地址失效后自动恢复，主人也可以私聊机器人发送 /web 查询或重连。";
     liveBox.style.display = "flex";
     liveBox.innerHTML = `
       ${qrHtml}
@@ -6472,6 +6472,8 @@ async function reconnectRemoteTunnel() {
       toast("正在重新建立隧道连接…");
     } else if (reason === "already_connected") {
       toast("✓ 隧道已恢复正常连接");
+    } else if (reason === "starting") {
+      toast("正在检查或恢复原有隧道，请稍候…");
     } else if (reason === "installing") {
       toast("正在下载 cloudflared 组件，请稍候…");
     } else if (reason === "disabled") {

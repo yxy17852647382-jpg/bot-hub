@@ -13,6 +13,7 @@ import (
 
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/executor"
+	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
 func PlistPath() string {
@@ -208,6 +209,7 @@ func Restart(cfg *config.Config) error {
 	if _, err := Install(cfg); err != nil {
 		return err
 	}
+	tunnel.PrepareRestart(cfg)
 	_ = Stop()
 	time.Sleep(500 * time.Millisecond)
 	return Start(cfg)

@@ -111,6 +111,9 @@ func NewServer(
 
 func (s *Server) SetTunnelManager(tm *tunnel.Manager) {
 	s.tunnel = tm
+	if tm != nil {
+		tm.SetHandler(http.HandlerFunc(s.handleRoot))
+	}
 }
 
 func loadOrCreateToken(path string, byteLen int) (string, error) {
@@ -195,6 +198,7 @@ func (s *Server) requestSelfRestart() {
 	s.restartRequested.Store(true)
 	go func() {
 		time.Sleep(350 * time.Millisecond)
+		tunnel.PrepareRestart(s.cfg)
 		if s.onRestartSignal != nil {
 			s.onRestartSignal()
 		}

@@ -43,6 +43,12 @@ func main() {
 	switch sub {
 	case "version", "--version", "-v":
 		fmt.Printf("bot-hub %s\n", Version)
+	case "tunnel-connector":
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer cancel()
+		if err := tunnel.RunQuickConnector(ctx, args); err != nil {
+			fatal(err)
+		}
 	case "serve":
 		runServe(args)
 	case "init":
@@ -558,6 +564,9 @@ func runService(args []string) {
 		if err := service.Stop(); err != nil {
 			fatal(err)
 		}
+		if err := tunnel.StopQuickConnector(cfg); err != nil {
+			fatal(err)
+		}
 		fmt.Printf("Stopped: %s\n", config.LaunchdLabel)
 	case "restart":
 		if err := cfg.EnsurePersisted(); err != nil {
@@ -571,6 +580,9 @@ func runService(args []string) {
 		fmt.Printf("Web Key: %s  (customize via: bot-hub web --set-key <key>)\n", cc.WebKey)
 	case "uninstall":
 		if err := service.Uninstall(); err != nil {
+			fatal(err)
+		}
+		if err := tunnel.StopQuickConnector(cfg); err != nil {
 			fatal(err)
 		}
 		fmt.Printf("Uninstalled: %s\n", config.LaunchdLabel)
@@ -679,10 +691,7 @@ func serveMain(args []string) error {
 			rt.NotifyQuickTunnelReady(tCtx, pubURL)
 		},
 	)
-	rt.SetRemoteInfoProvider(func() (string, string, string) {
-		snap := tm.Snapshot()
-		return snap.PublicURL, snap.State, snap.Mode
-	})
+	rt.SetTunnelManager(tm)
 
 	var cleanupOnce sync.Once
 	cleanupAll := func() {
@@ -794,7 +803,7 @@ func serveMain(args []string) error {
 	log.Printf("bot-hub %s serving console at http://%s (state=%s)", Version, ln.Addr().String(), dbPath)
 	serveErr := srv.Serve(ctx, ln)
 
-	// Synchronously tear down child processes & DB on the main goroutine before restarting or exiting.
+	// 释放主服务资源，临时隧道保留短暂的重启接管窗口。
 	cleanupAll()
 	if srv.RestartRequested() {
 		return service.RestartCurrentDaemon(cfg)

@@ -2,9 +2,9 @@ package tunnel
 
 import (
 	"archive/tar"
-	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
@@ -43,6 +42,7 @@ type Status struct {
 	BinaryPath string `json:"binary_path,omitempty"`
 	Installed  bool   `json:"installed"`
 	LastError  string `json:"last_error,omitempty"`
+	RetryAt    int64  `json:"retry_at,omitempty"`
 	UpdatedAt  int64  `json:"updated_at"`
 }
 
@@ -71,6 +71,9 @@ type Manager struct {
 	lastErr      string
 	updatedAt    int64
 
+	handler        http.Handler
+	instance       string
+	check          chan chan bool
 	rateLimitHits  int
 	rateLimitUntil time.Time
 
@@ -84,7 +87,10 @@ func NewManager(cfg *config.Config, onChange func(Status), onQuickReady func(con
 		onChange:     onChange,
 		onQuickReady: onQuickReady,
 		baseCtx:      context.Background(),
+		stopped:      true,
 		state:        "stopped",
+		instance:     rand.Text(),
+		check:        make(chan chan bool),
 		updatedAt:    time.Now().Unix(),
 		verifiedBins: make(map[string]int64),
 	}
@@ -158,8 +164,15 @@ func (m *Manager) Start(ctx context.Context) {
 	if ctx != nil {
 		m.baseCtx = ctx
 	}
+	m.loadCooldownLocked()
 	m.stopped = false
 	m.mu.Unlock()
+	cc := m.cfg.ConsoleSnapshot()
+	if !cc.TunnelEnabled || cc.TunnelMode == "token" {
+		if err := StopQuickConnector(m.cfg); err != nil {
+			log.Printf("[tunnel] 清理旧隧道失败: %v", err)
+		}
+	}
 	m.Sync()
 }
 
@@ -197,6 +210,12 @@ func (m *Manager) Snapshot() Status {
 	bin := m.activeBin
 	lastErr := m.lastErr
 	upd := m.updatedAt
+	var retryAt int64
+	if cc.TunnelMode != "token" && cc.TunnelEnabled && st != "connected" && time.Now().Before(m.rateLimitUntil) {
+		st = "error"
+		retryAt = m.rateLimitUntil.Unix()
+		lastErr = rateLimitMessage(m.rateLimitUntil)
+	}
 	m.mu.Unlock()
 
 	if bin == "" {
@@ -218,6 +237,7 @@ func (m *Manager) Snapshot() Status {
 		Installed:  bin != "",
 		LastError:  lastErr,
 		UpdatedAt:  upd,
+		RetryAt:    retryAt,
 	}
 }
 
@@ -266,12 +286,16 @@ func (m *Manager) recordQuickRateLimit(retryAfterHeader string) time.Duration {
 	until := now.Add(wait)
 	if until.After(m.rateLimitUntil) {
 		m.rateLimitUntil = until
+		m.saveCooldownLocked()
 	}
 	return time.Until(m.rateLimitUntil)
 }
 
 func (m *Manager) clearRateLimit() {
 	m.mu.Lock()
+	if m.rateLimitHits != 0 || !m.rateLimitUntil.IsZero() {
+		_ = os.Remove(m.cooldownPath())
+	}
 	m.rateLimitHits = 0
 	m.rateLimitUntil = time.Time{}
 	m.mu.Unlock()
@@ -396,6 +420,10 @@ func (m *Manager) TryReconnect() (restarted bool, reason string, snap Status) {
 		m.mu.Unlock()
 		return false, "already_connected", m.Snapshot()
 	}
+	if m.state == "starting" && m.workerCancel != nil {
+		m.mu.Unlock()
+		return false, "starting", m.Snapshot()
+	}
 	if m.state == "installing" && m.workerCancel != nil {
 		m.mu.Unlock()
 		return false, "installing", m.Snapshot()
@@ -413,7 +441,7 @@ func (m *Manager) TryReconnect() (restarted bool, reason string, snap Status) {
 		}
 	}
 	if mode == "quick" && !m.rateLimitUntil.IsZero() {
-		if rem := time.Until(m.rateLimitUntil); rem > time.Second {
+		if rem := time.Until(m.rateLimitUntil); rem > 0 {
 			secs := int((rem + 999*time.Millisecond) / time.Second)
 			m.mu.Unlock()
 			return false, fmt.Sprintf("rate_limited:%d", secs), m.Snapshot()
@@ -536,80 +564,12 @@ func (m *Manager) resolveOrInstallBinary(ctx context.Context, gen uint64, repair
 	return installed, nil
 }
 
-func (m *Manager) runWorker(ctx context.Context, gen uint64, spec runSpec) {
-	repairedOnce := false
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		bin, binErr := m.resolveOrInstallBinary(ctx, gen, &repairedOnce)
-		if binErr != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			// Halt tight retry loops on unrecoverable binary/install errors until user toggles or reconnects.
-			m.updateForGen(gen, "error", "", "", binErr.Error(), true)
-			return
-		}
-
-		if spec.mode == "quick" {
-			if wait := m.remainingQuickRateLimit(); wait > 0 {
-				secs := int((wait + 999*time.Millisecond) / time.Second)
-				msg := fmt.Sprintf("申请免注册临时域名触发 Cloudflare 频率限制 (HTTP 429)，将在约 %d 秒后自动重试，也可切换为永久固定域名", secs)
-				if !m.updateForGen(gen, "error", "", bin, msg, false) {
-					return
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(wait):
-				}
-				if ctx.Err() != nil {
-					return
-				}
-			}
-		}
-
-		if !m.updateForGen(gen, "starting", "", bin, "", false) {
-			return
-		}
-
-		exitErr, sawRateLimit := m.execOnce(ctx, gen, bin, spec)
-		if ctx.Err() != nil {
-			return
-		}
-		errSummary := "cloudflared 隧道连接中断，正在重连"
-		if exitErr != nil {
-			errSummary = exitErr.Error()
-		}
-		backoff := 5 * time.Second
-		if sawRateLimit {
-			if wait := m.remainingQuickRateLimit(); wait > backoff {
-				backoff = wait
-			}
-			secs := int((backoff + 999*time.Millisecond) / time.Second)
-			errSummary = fmt.Sprintf("申请免注册临时域名触发 Cloudflare 频率限制 (HTTP 429)，将在约 %d 秒后自动重试，也可切换为永久固定域名", secs)
-		}
-		if !m.updateForGen(gen, "error", "", bin, errSummary, false) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-	}
-}
-
 type quickRelayState struct {
 	mu          sync.Mutex
-	saw429      bool
 	upstreamErr string
 }
 
-// startQuickServiceRelay starts a loopback-only proxy for cloudflared's `--quick-service` flag ONLY when an active proxy
-// applies to `api.trycloudflare.com`. Official cloudflared omits `Proxy: http.ProxyFromEnvironment` on its provisioning client;
-// this relay honors the resolved proxy without ever falling back to direct egress behind the user's back.
+// 统一通过本机中继申请新地址，直连和代理模式都读取上游 Retry-After。
 func startQuickServiceRelay(
 	ctx context.Context,
 	proxyURL string,
@@ -627,6 +587,7 @@ func startQuickServiceRelay(
 		return "", nil, nil, err
 	}
 	relaySt := &quickRelayState{}
+	hc.CheckRedirect = noRedirect
 
 	srv := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
@@ -677,9 +638,6 @@ func startQuickServiceRelay(
 
 			if resp.StatusCode == http.StatusTooManyRequests {
 				retryHdr := resp.Header.Get("Retry-After")
-				relaySt.mu.Lock()
-				relaySt.saw429 = true
-				relaySt.mu.Unlock()
 				if onRateLimit != nil {
 					onRateLimit(retryHdr)
 				}
@@ -713,485 +671,6 @@ func startQuickServiceRelay(
 		_ = srv.Serve(ln)
 	}()
 	return "http://" + ln.Addr().String(), relaySt, shutdown, nil
-}
-
-func (m *Manager) execOnce(ctx context.Context, gen uint64, bin string, spec runSpec) (runErr error, sawRateLimit bool) {
-	attemptCtx, cancelAttempt := context.WithCancel(ctx)
-	defer cancelAttempt()
-
-	var args []string
-	var closeRelay func()
-	var relaySt *quickRelayState
-	var quickPxURL, quickNoPx string
-	if spec.mode == "token" {
-		args = []string{"tunnel", "--no-autoupdate", "--protocol", "http2", "--metrics", "127.0.0.1:0", "run"}
-	} else {
-		localTarget := "http://" + spec.localAddr
-		args = []string{"tunnel", "--no-autoupdate", "--protocol", "http2", "--metrics", "127.0.0.1:0"}
-		var autoPx bool
-		quickPxURL, autoPx, quickNoPx = config.ResolveEffectiveProxy(m.cfg)
-		if quickPxURL != "" {
-			if _, pxErr := config.BuildProxyFunc(quickPxURL, quickNoPx); pxErr != nil {
-				return pxErr, false
-			}
-		}
-		if quickPxURL != "" && !config.ShouldBypassProxy("api.trycloudflare.com:443", quickNoPx) {
-			relayURL, rst, stopRelay, rErr := startQuickServiceRelay(attemptCtx, quickPxURL, autoPx, quickNoPx, func(ra string) {
-				m.recordQuickRateLimit(ra)
-			})
-			if rErr != nil {
-				return rErr, false
-			}
-			relaySt = rst
-			closeRelay = stopRelay
-			defer closeRelay()
-			args = append(args, "--quick-service", relayURL)
-		}
-		args = append(args, "--url", localTarget)
-	}
-
-	cmd := exec.Command(bin, args...)
-	cmd.Env = m.buildTunnelEnv(spec)
-
-	pr, pw := io.Pipe()
-	cmd.Stdout = pw
-	cmd.Stderr = pw
-
-	if err := cmd.Start(); err != nil {
-		_ = pw.Close()
-		_ = pr.Close()
-		return fmt.Errorf("启动 cloudflared 失败: %w", err), false
-	}
-
-	procDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			if cmd.Process != nil {
-				_ = cmd.Process.Signal(syscall.SIGTERM)
-				select {
-				case <-procDone:
-				case <-time.After(2 * time.Second):
-					_ = cmd.Process.Kill()
-				}
-			}
-		case <-procDone:
-		}
-	}()
-
-	var publishMu sync.Mutex
-	var stateMu sync.Mutex
-	var pendingQuickURL string
-	var quickPublicReady bool
-	var quickPublicVerified bool
-	var hasEdgeConn bool
-	var announcedQuickURL string
-	var lastErrLine string
-	var logSaw429 bool
-	metricsReadyCh := make(chan string, 1)
-	var metricsOnce sync.Once
-	quickURLCh := make(chan string, 1)
-	var quickURLOnce sync.Once
-
-	isProcStopped := func() bool {
-		select {
-		case <-procDone:
-			return true
-		default:
-			return attemptCtx.Err() != nil
-		}
-	}
-
-	syncLiveState := func() {
-		publishMu.Lock()
-		defer publishMu.Unlock()
-		if isProcStopped() {
-			return
-		}
-
-		stateMu.Lock()
-		connected := hasEdgeConn && (spec.mode == "token" || (pendingQuickURL != "" && quickPublicReady))
-		verified := quickPublicVerified
-		pubURL := ""
-		shouldNotify := false
-		if connected {
-			if spec.mode == "quick" {
-				pubURL = pendingQuickURL
-				if pubURL != "" && pubURL != announcedQuickURL {
-					announcedQuickURL = pubURL
-					shouldNotify = true
-				}
-			} else {
-				pubURL = strings.TrimSpace(m.cfg.ConsoleSnapshot().TunnelPublicURL)
-			}
-		}
-		stateMu.Unlock()
-
-		targetState := "starting"
-		if connected {
-			targetState = "connected"
-		}
-		if !m.updateForGen(gen, targetState, pubURL, bin, "", false) {
-			return
-		}
-		if connected && spec.mode == "quick" {
-			m.clearRateLimit()
-		}
-		if shouldNotify && m.onQuickReady != nil {
-			if verified {
-				log.Printf("[tunnel] Cloudflare Quick Tunnel connected (public DNS & HTTPS verified): %s", pubURL)
-			} else {
-				log.Printf("[tunnel] Cloudflare Quick Tunnel connected (public probe timed out after 18s, releasing): %s", pubURL)
-			}
-			go m.onQuickReady(attemptCtx, pubURL)
-		}
-	}
-
-	// For Quick Tunnels, newly provisioned *.trycloudflare.com subdomains take ~4-12s to propagate DNS & Edge TLS.
-	// Delay exposing `connected` until DNS + HTTPS /favicon.svg actually responds (preventing browser NXDOMAIN negative caching),
-	// bounded strictly by an 18s wall-clock window.
-	pubProbeDone := make(chan struct{})
-	go func() {
-		defer close(pubProbeDone)
-		if spec.mode != "quick" {
-			return
-		}
-		var candidateURL string
-		select {
-		case <-attemptCtx.Done():
-			return
-		case <-procDone:
-			return
-		case candidateURL = <-quickURLCh:
-		}
-		parsed, err := url.Parse(candidateURL)
-		if err != nil || parsed.Hostname() == "" {
-			return
-		}
-		hostname := parsed.Hostname()
-		probeClient, cErr := newHTTPClientWithProxy(quickPxURL, quickNoPx, 3*time.Second)
-		if cErr != nil {
-			log.Printf("[tunnel] public readiness probe skipped client init (%v), waiting 18s window fallback", cErr)
-		}
-		probeTarget := strings.TrimRight(candidateURL, "/") + "/favicon.svg"
-
-		markReady := func(verified bool) {
-			if isProcStopped() {
-				return
-			}
-			changed := false
-			stateMu.Lock()
-			if !isProcStopped() && pendingQuickURL == candidateURL && !quickPublicReady {
-				quickPublicReady = true
-				quickPublicVerified = verified
-				changed = true
-			}
-			stateMu.Unlock()
-			if changed {
-				syncLiveState()
-			}
-		}
-
-		windowCtx, cancelWindow := context.WithTimeout(attemptCtx, 18*time.Second)
-		defer cancelWindow()
-
-		if probeClient == nil {
-			select {
-			case <-attemptCtx.Done():
-			case <-procDone:
-			case <-windowCtx.Done():
-				if attemptCtx.Err() == nil && !isProcStopped() {
-					markReady(false)
-				}
-			}
-			return
-		}
-
-		queryDoHReady := func() bool {
-			checkEndpoint := func(endpoint string) (ready bool, netOK bool) {
-				reqCtx, reqCancel := context.WithTimeout(windowCtx, 2*time.Second)
-				defer reqCancel()
-				req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-				if rErr != nil {
-					return false, false
-				}
-				req.Header.Set("Accept", "application/dns-json")
-				req.Header.Set("User-Agent", "bot-hub-tunnel-readiness/1.0")
-				resp, hErr := probeClient.Do(req)
-				if hErr != nil {
-					return false, false
-				}
-				defer resp.Body.Close()
-				if resp.StatusCode != http.StatusOK {
-					return false, false
-				}
-				var payload struct {
-					Status int `json:"Status"`
-					Answer []struct {
-						Type int    `json:"type"`
-						Data string `json:"data"`
-					} `json:"Answer"`
-				}
-				if decErr := json.NewDecoder(io.LimitReader(resp.Body, 16*1024)).Decode(&payload); decErr != nil {
-					return false, false
-				}
-				if payload.Status == 0 {
-					for _, ans := range payload.Answer {
-						if ans.Type == 1 && strings.TrimSpace(ans.Data) != "" {
-							return true, true
-						}
-					}
-				}
-				return false, true
-			}
-			cfURL := "https://cloudflare-dns.com/dns-query?name=" + url.QueryEscape(hostname) + "&type=A"
-			if ok, reachable := checkEndpoint(cfURL); reachable {
-				return ok
-			}
-			if windowCtx.Err() != nil {
-				return false
-			}
-			aliURL := "https://dns.alidns.com/resolve?name=" + url.QueryEscape(hostname) + "&type=1"
-			ok, _ := checkEndpoint(aliURL)
-			return ok
-		}
-
-		// Wait briefly before the first public DoH check so Cloudflare's DNS edge publishes the new subdomain,
-		// avoiding premature system DNS lookups that could trigger a 60s SOA NXDOMAIN negative cache on local resolvers.
-		select {
-		case <-attemptCtx.Done():
-			return
-		case <-procDone:
-			return
-		case <-windowCtx.Done():
-			return
-		case <-time.After(2200 * time.Millisecond):
-		}
-
-		dohConfirmed := false
-		for attempt := 0; ; attempt++ {
-			if attempt > 0 {
-				select {
-				case <-attemptCtx.Done():
-					return
-				case <-procDone:
-					return
-				case <-windowCtx.Done():
-					if attemptCtx.Err() == nil && !isProcStopped() {
-						markReady(false)
-					}
-					return
-				case <-time.After(1300 * time.Millisecond):
-				}
-			}
-			if !dohConfirmed {
-				dohConfirmed = queryDoHReady()
-			}
-			if dohConfirmed && windowCtx.Err() == nil {
-				favCtx, favCancel := context.WithTimeout(windowCtx, 2500*time.Millisecond)
-				req, rErr := http.NewRequestWithContext(favCtx, http.MethodGet, probeTarget, nil)
-				if rErr == nil {
-					req.Header.Set("User-Agent", "bot-hub-tunnel-readiness/1.0")
-					resp, hErr := probeClient.Do(req)
-					if resp != nil {
-						_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-						_ = resp.Body.Close()
-					}
-					if hErr == nil && resp != nil && resp.StatusCode == http.StatusOK {
-						favCancel()
-						markReady(true)
-						return
-					}
-				}
-				favCancel()
-			}
-			if windowCtx.Err() != nil {
-				if attemptCtx.Err() == nil && !isProcStopped() {
-					markReady(false)
-				}
-				return
-			}
-		}
-	}()
-
-	// Probe cloudflared's built-in local /ready endpoint once metrics server binds 127.0.0.1:<port>
-	probeDone := make(chan struct{})
-	go func() {
-		defer close(probeDone)
-		var metricsHost string
-		select {
-		case <-ctx.Done():
-			return
-		case <-procDone:
-			return
-		case addr := <-metricsReadyCh:
-			metricsHost = strings.TrimSuffix(addr, "/metrics")
-		}
-		readyURL := "http://" + metricsHost + "/ready"
-		hc := &http.Client{
-			Timeout:   1500 * time.Millisecond,
-			Transport: &http.Transport{Proxy: nil},
-		}
-		consecutiveFail := 0
-		ticker := time.NewTicker(3 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-procDone:
-				return
-			case <-ticker.C:
-				resp, err := hc.Get(readyURL)
-				readyOK := err == nil && resp != nil && resp.StatusCode == http.StatusOK
-				if resp != nil {
-					_ = resp.Body.Close()
-				}
-				changed := false
-				stateMu.Lock()
-				if readyOK {
-					consecutiveFail = 0
-					if !hasEdgeConn {
-						hasEdgeConn = true
-						changed = true
-					}
-				} else {
-					consecutiveFail++
-					if consecutiveFail >= 2 && hasEdgeConn {
-						hasEdgeConn = false
-						changed = true
-					}
-				}
-				stateMu.Unlock()
-				if changed {
-					syncLiveState()
-				}
-			}
-		}
-	}()
-
-	scanDone := make(chan struct{})
-	go func() {
-		defer close(scanDone)
-		defer pr.Close()
-		scanner := bufio.NewScanner(pr)
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 256*1024)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			if mAddr := metricsServerRe.FindString(line); mAddr != "" {
-				metricsOnce.Do(func() {
-					metricsReadyCh <- mAddr
-				})
-			}
-			needSync := false
-			if spec.mode == "quick" {
-				if match := quickTunnelURLRe.FindString(line); match != "" {
-					stateMu.Lock()
-					if pendingQuickURL != match {
-						pendingQuickURL = match
-						quickPublicReady = false
-						quickPublicVerified = false
-						needSync = true
-					}
-					stateMu.Unlock()
-					quickURLOnce.Do(func() {
-						quickURLCh <- match
-					})
-				}
-			}
-			lower := strings.ToLower(line)
-			// Check "unregistered" BEFORE "registered" because "unregistered" contains the substring "registered"!
-			if strings.Contains(lower, "unregistered tunnel connection") {
-				stateMu.Lock()
-				if hasEdgeConn {
-					hasEdgeConn = false
-					needSync = true
-				}
-				stateMu.Unlock()
-			} else if strings.Contains(lower, "registered tunnel connection") {
-				stateMu.Lock()
-				if !hasEdgeConn {
-					hasEdgeConn = true
-					needSync = true
-				}
-				stateMu.Unlock()
-			}
-			if needSync {
-				syncLiveState()
-				if closeRelay != nil {
-					stateMu.Lock()
-					readyClose := pendingQuickURL != ""
-					stateMu.Unlock()
-					if readyClose {
-						closeRelay()
-					}
-				}
-			}
-			if strings.Contains(lower, "quick tunnel provisioning failed with status 429") {
-				stateMu.Lock()
-				logSaw429 = true
-				stateMu.Unlock()
-				if relaySt == nil {
-					m.recordQuickRateLimit("")
-				}
-				continue
-			}
-			if strings.Contains(lower, "err ") || strings.Contains(lower, "error") ||
-				strings.Contains(lower, "unauthorized") || strings.Contains(lower, "failed to") ||
-				strings.Contains(lower, "failed with") || strings.Contains(lower, "provisioning failed") {
-				msg := line
-				if rs := []rune(msg); len(rs) > 220 {
-					msg = string(rs[:220]) + "…"
-				}
-				stateMu.Lock()
-				lastErrLine = msg
-				stateMu.Unlock()
-			}
-		}
-	}()
-
-	waitErr := cmd.Wait()
-	close(procDone)
-	cancelAttempt()
-	_ = pw.Close()
-	<-scanDone
-	<-probeDone
-	<-pubProbeDone
-
-	if ctx.Err() != nil {
-		return nil, false
-	}
-
-	var relay429 bool
-	var relayErr string
-	if relaySt != nil {
-		relaySt.mu.Lock()
-		relay429 = relaySt.saw429
-		relayErr = relaySt.upstreamErr
-		relaySt.mu.Unlock()
-	}
-	stateMu.Lock()
-	detail := lastErrLine
-	hit429 := relay429 || logSaw429
-	stateMu.Unlock()
-
-	if hit429 {
-		return fmt.Errorf("申请免注册临时域名触发 Cloudflare 频率限制 (HTTP 429)"), true
-	}
-	if relayErr != "" {
-		return fmt.Errorf("%s", relayErr), false
-	}
-	if detail != "" {
-		return fmt.Errorf("%s", detail), false
-	}
-	if waitErr != nil {
-		return fmt.Errorf("cloudflared 退出: %w", waitErr), false
-	}
-	return fmt.Errorf("cloudflared 已退出"), false
 }
 
 func (m *Manager) buildTunnelEnv(spec runSpec) []string {
