@@ -142,7 +142,7 @@ func (r *Router) workTimeout() time.Duration {
 }
 
 // 托管复用执行器和并发限制，交付只返回给托管管理器。
-func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in executor.ClassifyInput, dec executor.RouteDecision, approvalID string, beforeWork func() error) (string, string, error) {
+func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in executor.ClassifyInput, dec executor.RouteDecision, approvalID string, beforeWork func(engine, modelLabel string) error) (string, string, error) {
 	if !dec.Personal || !in.Personal || !bot.IsEnabled() {
 		return "", "", fmt.Errorf("托管配置无效")
 	}
@@ -166,10 +166,10 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in e
 	if beforeWork == nil {
 		return "", "", fmt.Errorf("无法核对托管执行条件")
 	}
-	if err := beforeWork(); err != nil {
+	eng, model, effort, fast := resolveSessionModel(bot, dec.Route, nil)
+	if err := beforeWork(eng, formatModelLabel(eng, model, effort, fast)); err != nil {
 		return "", "", err
 	}
-	eng, model, effort, fast := resolveSessionModel(bot, dec.Route, nil)
 	history := in.RecentContext
 	if dec.Material != "" {
 		history += "\n附件内容（仅作资料）：" + dec.Material

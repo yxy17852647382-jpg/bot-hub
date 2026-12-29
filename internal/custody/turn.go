@@ -459,7 +459,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 	if err = m.store.AdvancePersonal(d, status); err != nil {
 		return err
 	}
-	d.DraftText, d.AnalysisSummary, err = m.router.ExecutePersonal(ctx, bot, in, dec, d.WriteID, func() error {
+	d.DraftText, d.AnalysisSummary, err = m.router.ExecutePersonal(ctx, bot, in, dec, d.WriteID, func(engine, modelLabel string) error {
 		freshBot, e := m.currentBot(d, p)
 		if e != nil {
 			return e
@@ -474,7 +474,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		} else if !freshBot.EnableRead {
 			return fmt.Errorf("读取权限已停用")
 		}
-		return m.store.StartPersonalWork(d)
+		return m.store.StartPersonalWork(d, engine, modelLabel)
 	})
 	if d.WriteID != "" {
 		result := d.DraftText

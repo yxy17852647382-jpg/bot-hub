@@ -340,6 +340,7 @@ func (s *Store) initSchema() error {
 			work_id TEXT NOT NULL DEFAULT '',
 			session_id TEXT NOT NULL DEFAULT '',
 			session_engine TEXT NOT NULL DEFAULT '',
+			model_label TEXT NOT NULL DEFAULT '',
 			superseded_by TEXT NOT NULL DEFAULT '',
 			error_text TEXT NOT NULL DEFAULT '',
 			is_external INTEGER NOT NULL DEFAULT 0,
@@ -367,7 +368,7 @@ func (s *Store) initSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN missed_grace_minutes INTEGER NOT NULL DEFAULT 720`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN fast_override INTEGER NOT NULL DEFAULT -1`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_job_runs ADD COLUMN delivered_json TEXT NOT NULL DEFAULT '[]'`)
-	for _, col := range []string{"is_external INTEGER NOT NULL DEFAULT 0", "route_kind TEXT NOT NULL DEFAULT ''", "plan_json TEXT NOT NULL DEFAULT ''", "topic_key TEXT NOT NULL DEFAULT ''", "source_ms INTEGER NOT NULL DEFAULT 0", "write_id TEXT NOT NULL DEFAULT ''"} {
+	for _, col := range []string{"is_external INTEGER NOT NULL DEFAULT 0", "route_kind TEXT NOT NULL DEFAULT ''", "plan_json TEXT NOT NULL DEFAULT ''", "topic_key TEXT NOT NULL DEFAULT ''", "source_ms INTEGER NOT NULL DEFAULT 0", "write_id TEXT NOT NULL DEFAULT ''", "model_label TEXT NOT NULL DEFAULT ''"} {
 		if _, err := s.db.Exec("ALTER TABLE personal_drafts ADD COLUMN " + col); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return err
 		}
@@ -400,6 +401,9 @@ type MessageRecord struct {
 	SentMessageID    string      `json:"sent_message_id"`
 	RepliedAt        float64     `json:"replied_at"`
 	ApprovalState    string      `json:"approval_state,omitempty"`
+	ApprovalScope    string      `json:"approval_scope,omitempty"`
+	ApprovalExpires  float64     `json:"approval_expires,omitempty"`
+	ApprovalActor    string      `json:"approval_actor,omitempty"`
 	DecidedAt        float64     `json:"decided_at,omitempty"`
 	RecordID         string      `json:"record_id"`
 	CreatedAt        float64     `json:"created_at"`

@@ -117,14 +117,56 @@ func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 		if item.Source == "personal" {
 			continue
 		}
-		ct := "group"
 		if item.VisibilityScope == "owner_only" {
-			ct = "p2p"
+			item.SourceChatName = item.SenderName
+		} else {
+			item.SourceChatName = s.friendlyChatName(item.BotID, item.SourceChatID, item.SourceChatName, "group")
 		}
-		item.SourceChatName = s.friendlyChatName(item.BotID, item.SourceChatID, item.SourceChatName, ct)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, page)
+}
+
+// 从工作事项直接定位原审批，不受审批列表分页、机器人筛选或其他待办的影响。
+func (s *Server) handleWorkApproval(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	bot, work, target := q.Get("bot_id"), q.Get("work_id"), q.Get("target")
+	if bot == "" || work == "" || target == "" {
+		http.Error(w, "缺少事项或审批编号", http.StatusBadRequest)
+		return
+	}
+	page, err := s.store.WorkSummaries(store.ConversationFilter{BotID: bot, WorkID: work, Limit: 1})
+	if err != nil {
+		http.Error(w, "读取事项失败", http.StatusInternalServerError)
+		return
+	}
+	if len(page.Items) == 1 {
+		item := page.Items[0]
+		switch target {
+		case item.PendingID:
+			a, err := s.store.GetApproval(target)
+			if err != nil {
+				http.Error(w, "读取审批失败", http.StatusInternalServerError)
+				return
+			}
+			if a != nil && a.BotID == bot && a.Status == "pending" {
+				writeJSON(w, 200, map[string]any{"approval": a})
+				return
+			}
+		case item.ReplyDraftID:
+			d, err := s.store.GetPersonalDraft(target)
+			if err != nil {
+				http.Error(w, "读取回复失败", http.StatusInternalServerError)
+				return
+			}
+			if d != nil && d.BotID == bot && d.WorkID == work && (d.Status == "pending" || d.Status == "approval_needed") {
+				writeJSON(w, 200, map[string]any{"draft": d})
+				return
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"resolved": true})
 }
 
 func (s *Server) handleTurnImage(w http.ResponseWriter, r *http.Request) {

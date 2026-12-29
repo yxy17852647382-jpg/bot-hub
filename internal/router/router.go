@@ -1999,13 +1999,12 @@ func formatModelLabel(engine, model, effort string, fast bool) string {
 	if m := strings.TrimSpace(model); m != "" {
 		parts = append(parts, m)
 	}
-	if eng != config.EngineAntigravity {
-		if ef := strings.TrimSpace(effort); ef != "" {
-			parts = append(parts, ef)
-		}
-		if fast {
-			parts = append(parts, "Fast")
-		}
+	if ef := strings.TrimSpace(effort); ef != "" {
+		parts = append(parts, ef)
+	}
+	// 只有 Codex 驱动会把快速模式传给模型服务。
+	if eng == config.EngineCodex && fast {
+		parts = append(parts, "Fast")
 	}
 	return strings.Join(parts, " / ")
 }

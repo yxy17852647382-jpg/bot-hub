@@ -1367,7 +1367,7 @@
     .drawer-header, .drawer-body, .drawer-footer { padding-left: 16px; padding-right: 16px; }
   }
 
-  .list-toolbar > div,.work-meta,.history-label,.work-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .list-toolbar > div,.work-meta,.history-label { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .list-toolbar > div > span { width:26px; font-size:11.5px; color:var(--ink-3); }
   .list-toolbar .seg-group,.list-toolbar select { flex:1; min-width:0; }
   .list-toolbar .seg-btn { flex:1; padding:5px 0; min-width:0; justify-content:center; font-size:12px; }
@@ -1382,18 +1382,52 @@
   #work-heading h3 { margin:0 0 5px; font-size:17px; overflow-wrap:anywhere; }
   #work-heading summary,.turn-info summary { cursor:pointer; color:var(--ink-2); font-size:12px; }
   .work-meta { gap:8px; overflow-wrap:anywhere; }
-  .work-actions { padding:10px 0 2px; }
-  .work-actions select { width:auto; max-width:100%; height:31px; font-size:12px; }
-  #work-flow { padding:18px clamp(12px,3vw,44px) 36px; overscroll-behavior:contain; }
+  .work-title,.approval-nav { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+  .work-title h3 { flex:1 1 135px; min-width:0; }
+  .work-title .btn { white-space:nowrap; }
+  .work-row .msg-who { font-size:14px; }
+  .work-row .msg-time { white-space:nowrap; }
+  .work-contact { display:inline-flex; min-width:0; align-items:center; gap:5px; color:var(--ink-2); font-size:12px; }
+  .work-contact svg { flex:none; color:var(--ink-3); }
+  .work-contact span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .work-contact span:last-child { flex-shrink:0; max-width:55%; }
+  .work-contact span:only-of-type { max-width:calc(100% - 21px); }
+  .work-row .work-contact { display:flex; margin:4px 0 8px; }
+  #view-approvals.focused #bot-tabs-approvals, #view-approvals.focused .container-narrow > div:has(#appr-status-filters) { display:none!important; }
+  #view-approvals.focused .container-narrow { max-width:790px; margin:auto; }
+  .approval-sheet h3 { margin:0; font-size:18px; overflow-wrap:anywhere; }
+  .approval-sheet dl { display:grid; grid-template-columns:68px minmax(0,1fr); gap:14px; margin:18px 0; padding:18px 0; border-block:1px solid var(--border); font-size:13px; }
+  .approval-sheet dt,.approval-sheet .item-actions span { color:var(--ink-3); }
+  .approval-sheet dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .approval-sheet .item-actions { justify-content:flex-end; flex-wrap:wrap; }
+  .approval-sheet .item-actions span { margin-right:auto; font-size:12px; }
+  .work-approval { margin:10px auto; font-size:12px; color:var(--ink-3); overflow-wrap:anywhere; }
+  .work-approval summary { display:flex; cursor:pointer; align-items:center; gap:7px; flex-wrap:wrap; justify-content:center; }
+  .work-approval summary::-webkit-details-marker { display:none; }
+  .work-approval summary:after { content:"⌄"; }
+  .work-approval[open] summary:after { transform:rotate(180deg); }
+  .work-approval .approved { color:var(--emerald-ink); }
+  .work-approval .waiting { color:var(--amber-ink); }
+  .work-approval > div { width:fit-content; max-width:100%; margin:9px auto; background:var(--surface-subtle); color:var(--ink-2); border-radius:8px; padding:10px 14px; }
+  .work-approval p { margin:3px 0; }
+  .history-heading { font-weight:600; font-size:14px; margin:0 auto 12px; max-width:850px; }
+  .history-heading span { font-weight:400; font-size:12px; color:var(--ink-3); }
+  .work-info,.turn-divider,.work-note { max-width:850px; margin:15px auto; font-size:12px; color:var(--ink-3); }
+  .turn-divider { text-align:center; display:flex; align-items:center; gap:12px; }
+  .turn-divider:before,.turn-divider:after { content:""; flex:1; height:1px; background:var(--border-soft); }
+  .work-note { text-align:center; color:var(--ink-2); }
+  .work-info { padding-top:14px; border-top:1px solid var(--border); display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); gap:10px; color:var(--ink-2); overflow-wrap:anywhere; }
+  .work-info span { color:var(--ink-3); margin-right:10px; }
+  #work-flow { background:var(--surface); padding:18px clamp(12px,3vw,44px) 36px; overscroll-behavior:contain; }
   #work-flow .turn { max-width:850px; margin:0 auto 18px; padding:6px; border-radius:12px; scroll-margin:16px; }
   #work-flow .highlight { outline:2px solid #70c4b9; background:#f0faf6; }
   .history-label { gap:6px; line-height:1.5; }
   .turn-reply .history-label { justify-content:flex-end; }
-  .turn-bubble { width:fit-content; max-width:92%; padding:11px 15px; margin:7px 0 13px; color:var(--ink); border-radius:3px 12px 12px 12px; background:var(--surface); border:1px solid var(--border); white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; font-size:13.5px; }
+  .turn-bubble { width:fit-content; max-width:92%; padding:11px 15px; margin:7px 0 13px; color:var(--ink); border-radius:3px 12px 12px 12px; background:var(--surface-subtle); border:1px solid var(--border); white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; font-size:13.5px; }
   .turn-reply .turn-bubble { margin-left:auto; border-radius:12px 3px 12px 12px; background:var(--accent-teal-soft); border-color:#d5ede6; }
   .turn-event,.turn-info { font-size:12px; color:var(--ink-2); text-align:center; padding:8px 0 12px; overflow-wrap:anywhere; }
   .turn-event.failed { color:var(--rose-ink); }
-  .turn-info { text-align:right; padding:0; }
+  .turn-info { text-align:right; padding:0; overflow-wrap:anywhere; }
   .more-rows { display:block; margin:10px auto; }
   #work-new { position:absolute; bottom:12px; align-self:center; }
   #work-new[hidden],.back-list { display:none; }
@@ -1793,7 +1827,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">工作事项</h1>
-          <span class="info-tip tip-left" data-tip="展示机器人和个人托管实际执行的读取与写入。只识别意图、闲聊或等待写入审批时不创建事项。">i</span>
+          <span class="info-tip tip-left" data-tip="展示读取排查和写入修改。写入发起审批后可在这里查看进度，审批中心统一处理。待审批不计入运行量。">i</span>
         </div>
         <button class="btn" onclick="loadWorks()">刷新</button>
       </div>
@@ -1801,7 +1835,7 @@
       <div class="messages-split">
         <div class="list-pane">
           <div class="list-toolbar" id="work-filters">
-            <input id="work-search" type="search" placeholder="搜索事项编号、标题、摘要或会话…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
+            <input id="work-search" type="search" placeholder="搜索事项、发起人、会话或审批单…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
             <div><span>会话</span><div class="seg-group" data-param="chat_type" role="group" aria-label="会话">
               <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
               <button type="button" class="seg-btn" value="group" aria-pressed="false">群聊</button>
@@ -2599,7 +2633,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.26</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.27</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -3140,7 +3174,7 @@
 <script>
 const CSRF = "__FOB_CSRF_TOKEN__";
 let currentTab = "messages";
-let selectedWorkId = "", workFocus = "";
+let selectedWorkId = "", workFocus = "", workJump = "";
 let workRequest = 0, historyRequest = 0, messageRequest = 0, workSearchTimer;
 let messageCursor = "", workCursor = "", olderCursor = "", workFilterKey = "", messageFilterKey = "";
 let workHistory = [], historyEvents = [], fromReview = false;
@@ -3471,6 +3505,7 @@ const STATUS_META = {
 };
 
 const WORK_STATUS_META = {
+  pending_approval: STATUS_META.pending_approval,
   running: { label: "进行中", cls: "badge-blue" },
   done: STATUS_META.done,
   terminated: STATUS_META.terminated,
@@ -3493,6 +3528,7 @@ function switchTab(tab, push = true) {
     tab = "models";
     botSubTab = "prefs";
   }
+  if (tab !== "approvals") approvalTarget = null;
   currentTab = tab;
   if (push) history.replaceState(null, "", "/" + tab);
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
@@ -3781,7 +3817,7 @@ function renderDetail(m) {
   if (!m) return;
   const hasOrca = !!(configCache && configCache.orca_available);
   const historyBtn = m.work_id ? `<button class="btn" onclick="openWorkHistory('${esc(m.work_id)}','${esc(m.record_id)}')">查看所属事项 ↗</button>` : "";
-  const actionBtn = (m.work_open && hasOrca)
+  const actionBtn = (m.work_open && hasOrca && m.approval_state!=="pending")
     ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${esc(m.work_id)}', this)">在 Orca 中接管 ↗</button>`
     : "";
   // 草稿、审批提示与失败回执不能冒充已发送的回复。
@@ -3820,12 +3856,6 @@ function stripMarkdownPreview(text, maxLen = 160) {
   return s;
 }
 
-function scopeLabel(scope) {
-  if (scope === "owner_only") return "私人域";
-  if (scope === "work_internal") return "工作域";
-  return scope || "-";
-}
-
 function approvalStatusBadge(st) {
   if (st === "pending") return '<span class="badge badge-amber">待审批</span>';
   if (st === "approved") return '<span class="badge badge-blue">已批准</span>';
@@ -3837,6 +3867,8 @@ function approvalStatusBadge(st) {
 }
 
 let copyTarget = /^#copy=(D-[A-Z0-9]+)$/.exec(location.hash)?.[1];
+let approvalTarget = null;
+let approvalRequest = 0;
 let approvalTypeFilter = "";
 let approvalStatusFilter = "pending";
 
@@ -3872,6 +3904,7 @@ function renderCodeApprovalCard(a) {
             <code>${esc(a.action_id)}</code>
             <span class="item-title">${esc(a.summary)}</span>
           </div>
+          ${a.action_type==="personal_write" ? '<div class="item-summary">本次只批准写入，代发回复需要另行确认。</div>' : ""}
           ${a.payload?.clean_text ? `<div class="pc-draft-quote">${esc(a.payload.clean_text)}</div>` : ""}
           ${a.risk_reason ? `<div class="item-summary" style="color:var(--amber-ink)">原因：${esc(a.risk_reason)}</div>` : ""}
           ${(a.payload && a.payload.owner_approval_note) ? `<div class="item-summary" style="color:var(--ink)">附加说明：${esc(a.payload.owner_approval_note)}</div>` : ""}
@@ -3881,6 +3914,7 @@ function renderCodeApprovalCard(a) {
             <span>来源：${esc(a.chat_name)}</span>
             <span class="sep">·</span>
             <span>${fmtTime(a.created_at)}</span>
+            ${a.status === "pending" && a.expires_at ? `<span>到期时间 ${fmtTime(a.expires_at)}</span>` : ""}
           </div>
         </div>
         <div class="item-actions">
@@ -3980,8 +4014,84 @@ function renderPersonalDraftApprovalCard(d) {
     </div>`;
 }
 
+function goToApproval(target) {
+  const w = worksCache.find(item => item.work_id === selectedWorkId);
+  if (!w || !target) return;
+  approvalTarget = { bot_id:w.bot_id, work_id:w.work_id, target };
+  switchTab("approvals");
+}
+
+function showApprovalList() {
+  approvalTarget = null;
+  botTabFilter.approvals = "";
+  approvalTypeFilter = "";
+  approvalStatusFilter = "";
+  document.querySelectorAll("#appr-type-filters button").forEach(b => b.classList.toggle("active", !b.dataset.kind));
+  document.querySelectorAll("#appr-status-filters button").forEach(b => b.classList.toggle("active", !b.dataset.st));
+  loadApprovals();
+}
+
+function returnToWork() {
+  const id = approvalTarget?.work_id;
+  if (!id) return;
+  openWorkHistory(id, "", fromReview);
+}
+
+function renderFocusedApproval(a) {
+  const personal = a.action_type === "personal_write";
+  const bot = findBotById(a.bot_id);
+  const platform = bot?.platform ? platformLabel(bot.platform)+" · " : "";
+  const origin = a.payload?.chat_type==="p2p" ? "私聊" : a.chat_name || "原会话";
+  const fields = [
+    ["发起人", a.requester_name || "未记录"],
+    ["来源", platform + origin + (personal ? " · 个人托管" : " · 机器人")],
+    ["原始请求", a.payload?.clean_text || a.summary],
+    ["申请范围", a.payload?.target || a.summary],
+    ["风险说明", a.risk_reason],
+    ["附加说明", a.payload?.owner_approval_note],
+    ["提交时间", fmtTime(a.created_at)],
+    ["审批到期", a.expires_at ? fmtTime(a.expires_at) : "未设置"]
+  ];
+  return `<div class="card approval-sheet">
+    <div class="work-title"><h3>${esc(a.summary)}</h3>${approvalStatusBadge(a.status)}</div>
+    <div class="work-meta">写入审批 · ${esc(a.action_id)}</div>
+    <dl>${fields.filter(([,v])=>v).map(([label,value])=>`<dt>${label}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+    <div class="item-actions">
+      ${personal ? '<span>本次只批准写入，代发回复需要另行确认。</span>' : ""}
+      <button class="btn btn-danger" onclick="decideApproval('${esc(a.action_id)}',false)">拒绝</button>
+      <button class="btn btn-blue" onclick="decideApproval('${esc(a.action_id)}',true)">同意写入</button>
+    </div>
+  </div>`;
+}
+
+async function loadApprovalTarget(target, req) {
+  const box = document.getElementById("approvals-box");
+  const nav = '<div class="approval-nav"><button class="btn" onclick="returnToWork()">‹ 返回工作事项</button><button class="btn" onclick="showApprovalList()">全部审批</button></div>';
+  if (box.dataset.target !== target.target) {
+    box.dataset.target = target.target;
+    box.innerHTML = nav + '<div class="empty">正在读取审批…</div>';
+    box.closest(".scroll-pane").scrollTop = 0;
+  }
+  try {
+    const res = await api("/api/approvals/target?" + new URLSearchParams(target));
+    if (req !== approvalRequest || target !== approvalTarget) return;
+    if (res.draft && isEditingApprovalDraft()) return;
+    const card = res.approval ? renderFocusedApproval(res.approval)
+      : res.draft ? renderPersonalDraftApprovalCard(res.draft)
+      : '<div class="card">该申请已处理或失效，请返回工作事项查看最新状态。</div>';
+    box.innerHTML = nav + card;
+  } catch (e) {
+    if (req === approvalRequest && target === approvalTarget) box.innerHTML = nav + '<div class="empty">读取审批失败，请刷新重试。</div>';
+  }
+}
+
 async function loadApprovals() {
+  const req = ++approvalRequest;
+  document.getElementById("view-approvals").classList.toggle("focused", !!approvalTarget);
+  if (approvalTarget) return loadApprovalTarget(approvalTarget, req);
+  document.getElementById("approvals-box").removeAttribute("data-target");
   await ensureBotsLoaded();
+  if (req !== approvalRequest) return;
   const botId = copyTarget ? "" : (botTabFilter.approvals || "");
   const needCode = !approvalTypeFilter || approvalTypeFilter === "code";
   const needDrafts = !approvalTypeFilter || approvalTypeFilter === "personal";
@@ -3997,6 +4107,7 @@ async function loadApprovals() {
     needDrafts ? api("/api/personal/state" + (draftQs.toString() ? ("?" + draftQs.toString()) : "")) : Promise.resolve({ drafts: [] }),
   ]);
 
+  if (req !== approvalRequest || currentTab !== "approvals") return;
   const unified = [];
   for (const a of (codeRes.items || [])) {
     unified.push({
@@ -4007,6 +4118,7 @@ async function loadApprovals() {
     });
   }
   for (const d of (draftRes.drafts || [])) {
+    if (d.write_id && !d.draft_text) continue;
     if (["queued","routing","working","writing","awaiting_write"].includes(d.status) || (!d.draft_text && (d.status==="silent" || (!d.route_kind && d.status!=="failed")))) continue;
     unified.push({
       kind: "draft",
@@ -4063,8 +4175,12 @@ async function decideApproval(id, approve) {
     else toast("审批未执行：" + ((res && (res.error || res.reason)) || st || "该审批单已处理或已过期"));
   } catch (e) {
     toast("操作失败：" + e.message);
+    if (currentTab === "approvals") loadApprovals();
+    return;
   }
-  loadApprovals(); loadStatus();
+  if (approvalTarget?.target === id && currentTab === "approvals") returnToWork();
+  else if (currentTab === "approvals") loadApprovals();
+  loadStatus();
 }
 
 function setTodoFilter(st) {
@@ -4381,15 +4497,11 @@ async function takeoverWorkInOrca(workId, btnEl) {
   if (!workId || takingOverWorkIds.has(workId)) return;
   takingOverWorkIds.add(workId);
   if (btnEl) btnEl.disabled = true;
-  const engEl = document.getElementById("wk-eng-" + workId);
-  const mdlEl = document.getElementById("wk-mdl-" + workId);
-  const engine = engEl ? engEl.value : "";
-  const model = mdlEl ? mdlEl.value : "";
   toast("正在按需拉起 Orca 并创建接管对话…");
   try {
     const res = await api("/api/works/takeover", {
       method: "POST",
-      body: JSON.stringify({ work_id: workId, engine, model }),
+      body: JSON.stringify({ work_id: workId }),
     });
     if (res.ok) {
       if (res.focus_warning) {
@@ -4602,55 +4714,35 @@ async function copyFeishuPermsJSON() {
   }
 }
 
-async function onWorkSessionModelChange(workId, engineChanged) {
-  const engEl = document.getElementById("wk-eng-" + workId);
-  const mdlEl = document.getElementById("wk-mdl-" + workId);
-  if (!engEl || !mdlEl) return;
-  const eng = engEl.value || "codex";
-  if (engineChanged) {
-    await ensureModelCatalog(false).catch(() => null);
-    const list = getModelsForEngine(eng);
-    const defM = getDefaultModelForEngine(eng);
-    populateGroupedModelSelect(mdlEl, list, defM);
-  }
-  const mdl = mdlEl.value || "";
-  try {
-    await api("/api/works/model", {
-      method: "POST",
-      body: JSON.stringify({ work_id: workId, engine: eng, model: mdl }),
-    });
-    const label = eng === "antigravity" ? "AGY" : (eng === "claude" ? "Claude" : "Codex");
-    toast(`事项 ${workId} 已切换为 ${label} · ${mdl || "默认"}`);
-  } catch (e) {
-    toast("切换模型失败：" + e.message);
-  }
-}
-
-async function copyWorkHandoff(workId) {
-  try {
-    const res = await api("/api/works/handoff?work_id=" + encodeURIComponent(workId));
-    if (res && res.prompt) {
-      await navigator.clipboard.writeText(res.prompt);
-      toast(`已复制事项 ${workId} 的完整接管上下文与工作区路径`);
-    } else {
-      toast("获取上下文失败：" + ((res && res.error) || "未知错误"));
-    }
-  } catch (e) {
-    toast("复制失败：" + e.message);
-  }
-}
-
-function openWorkHistory(id, recordId) {
+function openWorkHistory(id, recordId, viaReview = true) {
   document.getElementById("work-search").value = "";
   botTabFilter.works = "";
   workFilters.querySelector("select").value = "";
   workFilters.querySelectorAll('button[value=""]').forEach(selectFilterButton);
-  fromReview = true;
+  fromReview = viaReview;
+  workJump = id;
   selectedWorkId = id;
   workFocus = recordId;
   workFilterKey = "";
   document.getElementById("view-works").classList.add("reading");
   switchTab("works");
+}
+
+function workTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const options = d.toDateString() === new Date().toDateString()
+    ? {hour:"2-digit", minute:"2-digit"} : {month:"2-digit",day:"2-digit"};
+  return d.toLocaleString("zh-CN",options);
+}
+
+function workContact(w) {
+  const dm = w.visibility_scope === "owner_only";
+  const sender = displaySenderName({sender_name:w.sender_name || (dm ? w.source_chat_name : ""), chat_type:dm?"p2p":"group"});
+  const group = w.source_chat_name && !isRawIdText(w.source_chat_name) ? w.source_chat_name : "群聊";
+  const path = dm ? '<circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/>'
+    : '<circle cx="9" cy="7" r="3.6"/><path d="M2 20v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 4a3.6 3.6 0 0 1 0 7M18 14a5 5 0 0 1 4 5v1"/>';
+  return `<span class="work-contact" title="${dm?"私聊":"群聊"}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" role="img" aria-label="${dm?"私聊":"群聊"}">${path}</svg>${dm?"":`<span>${esc(group)}</span> · `}<span>${esc(sender)}</span></span>`;
 }
 
 function clearWorkDetail() {
@@ -4677,7 +4769,7 @@ async function loadWorks(more = false) {
     if (key !== workFilterKey) {
       worksCache = [];
       clearWorkDetail();
-      if (!workFocus) {
+      if (!workJump) {
         fromReview=false;
         selectedWorkId = "";
         document.getElementById("view-works").classList.remove("reading");
@@ -4698,7 +4790,7 @@ async function loadWorks(more = false) {
     workCursor = res.next_cursor;
     if (!worksCache.length) {
       clearWorkDetail();
-      selectedWorkId = workFocus = "";
+      selectedWorkId = workFocus = workJump = "";
       box.innerHTML = '<div class="empty">暂无匹配的工作事项</div>';
       document.getElementById("view-works").classList.remove("reading");
       return;
@@ -4709,10 +4801,14 @@ async function loadWorks(more = false) {
     }
     box.innerHTML = worksCache.map(w => `
       <button type="button" class="msg-row work-row ${w.work_id===selectedWorkId?'active':''}" data-id="${esc(w.work_id)}" onclick="selectWork(this.dataset.id)">
-        <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><span class="msg-time">${w.taken_over ? "Orca 接管中" : w.turns+" 轮"} · ${fmtTime(w.updated_at)}</span></span>
-        <span class="msg-excerpt" style="display:block">${esc(w.source_chat_name)} · ${esc(stripMarkdownPreview(w.summary,100))}</span>
+        <span class="msg-top"><span class="msg-who">${esc(w.title || w.work_id)}</span><time class="msg-time" title="${fmtTime(w.updated_at)}">${workTime(w.updated_at)}</time></span>
+        ${workContact(w)}
         ${messageTags(w, WORK_STATUS_META)}
       </button>`).join("") + (workCursor ? '<button class="btn more-rows" onclick="loadWorks(true)">加载更多</button>' : "");
+    if (workJump) {
+      box.querySelector(".work-row.active")?.scrollIntoView({block:"nearest"});
+      workJump="";
+    }
     if (!more) await loadWorkDetail();
   } catch(e) {
     if (req !== workRequest) return;
@@ -4735,46 +4831,25 @@ function selectWork(id) {
 }
 
 function workHeading(w) {
-  const head=document.getElementById("work-heading");
-  const id=esc(w.work_id);
-  const eng=w.engine||"codex";
-  const key=JSON.stringify([w,fromReview,!!configCache?.orca_available]);
+  const head = document.getElementById("work-heading");
+  const key = JSON.stringify([w,fromReview,!!configCache?.orca_available]);
   if (head.dataset.key===key && head.firstElementChild) return;
-  const expanded=head.querySelector("details")?.open;
   head.dataset.key=key;
-  const personal = w.source === "personal";
-  const explanation = personal ? w.summary : w.closed ? "话题已关闭，后续消息不会自动续接此事项。"
-    : w.status === "terminated" ? "本轮已停止，后续消息仍可继续跟进。" : "";
-  const copy = `<button class="btn" onclick="copyWorkHandoff('${id}')">复制上下文</button>`;
-  const manage = w.taken_over
-    ? `<button class="btn" onclick="releaseWorkTakeover('${id}')">交回 Bot</button>`
-    : configCache?.orca_available ? `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>` : "";
+  const id = esc(w.work_id);
+  let action = "";
+  if (w.pending_id || w.reply_draft_id) {
+    action = `<button class="btn btn-primary" data-target="${esc(w.pending_id || w.reply_draft_id)}" onclick="goToApproval(this.dataset.target)">${w.pending_id?"去审批":"确认回复"} ↗</button>`;
+  } else if (w.source==="bot" && !w.closed && !w.provisional) {
+    if (w.taken_over) action = `<button class="btn" onclick="releaseWorkTakeover('${id}')">交回机器人</button>`;
+    else if (configCache?.orca_available) action = `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>`;
+  }
+  const platform = w.platform ? platformLabel(w.platform) : "未知平台";
   head.innerHTML=`<button class="btn back-list" onclick="document.getElementById('view-works').classList.remove('reading')">‹ 返回事项</button>
-    <h3>${esc(w.title || id)}</h3>
-    ${messageTags(w, WORK_STATUS_META)}
-    <div class="work-meta">
-      ${w.taken_over ? '<span class="badge badge-purple">Orca 接管中</span>' : ""}
-      <span>${esc(w.source_chat_name)}</span><code>${id}</code><span>${w.turns} 轮</span>
-      ${fromReview?'<button class="btn" onclick="switchTab(\'messages\')">返回审查</button>':''}
-      ${personal ? "" : w.closed ? copy : `<details ${expanded?'open':''} ontoggle="if(this.open) loadWorkModels('${id}')">
-        <summary>事项管理</summary>
-        <div class="work-actions"><span>${esc(scopeLabel(w.visibility_scope))}</span>
-          <select aria-label="事项引擎" id="wk-eng-${id}" onchange="onWorkSessionModelChange('${id}',true)">${renderEngineOptionsHTML(eng,true)}</select>
-          <select aria-label="事项模型" id="wk-mdl-${id}" onchange="onWorkSessionModelChange('${id}',false)"></select>
-          ${copy}${manage}
-        </div>
-      </details>`}
+    <div class="work-title"><h3>${esc(w.title||id)}</h3>${action}</div>
+    <div class="work-meta">${platform} · ${workContact(w)}${w.taken_over?'<span class="badge badge-purple">Orca 接管中</span>':""}
+      ${fromReview?'<button class="btn" onclick="switchTab(\'messages\')">返回审查</button>':""}
     </div>
-    ${explanation ? `<div class="work-meta">${explanation}</div>` : ""}`;
-}
-
-async function loadWorkModels(id) {
-  await ensureModelCatalog(false).catch(()=>null);
-  const w=worksCache.find(x=>x.work_id===id);
-  const el=document.getElementById("wk-mdl-"+id);
-  if (!el||!w||selectedWorkId!==id) return;
-  const eng=w.engine||"codex";
-  populateGroupedModelSelect(el,getModelsForEngine(eng),w.model||getDefaultModelForEngine(eng));
+    ${messageTags(w,WORK_STATUS_META)}`;
 }
 
 function latestTurn() {
@@ -4783,22 +4858,55 @@ function latestTurn() {
   document.getElementById("work-new").hidden=true;
 }
 
-function turnHTML(t) {
+function workApproval(t) {
+  if (!t.approval_id) return "";
+  const state=t.approval_state;
+  const title={pending:"等待本人批准",approved:"写入已批准",rejected:"已拒绝，未写入",expired:"已过期，未写入",cancelled:"已取消，未写入"}[state] || "写入审批";
+  const when=state==="pending" && t.approval_expires ? fmtTime(t.approval_expires)+" 到期" : fmtTime(t.decided_at || (state==="expired"?t.approval_expires:0));
+  return `<details class="work-approval"><summary><b class="${state==="approved"?"approved":state==="pending"?"waiting":""}">${title}</b>
+      <span>${esc(t.approval_id)}</span>${when==="-"?"":`<span>${when}</span>`}</summary>
+    <div><p>申请人　${esc(displaySenderName(t))}</p>
+      ${t.approval_actor?`<p>处理方　${esc(t.approval_actor)}</p>`:""}
+      ${t.approval_scope?`<p>申请内容　${esc(t.approval_scope)}</p>`:""}</div>
+  </details>`;
+}
+
+function turnHTML(t, multiTurn) {
   const personal=t.source==="personal";
+  const model=t.model_label?.trim();
   const bot=personal?"本人账号代发":resolveBotDisplayName("",t.bot_id);
-  const approval={pending:"等待审批",approved:"已批准",rejected:"未批准",expired:"已过期"}[t.approval_state];
-  const result=t.status==="running"?"正在处理…":t.status==="taken_over"?"Orca 已接管，机器人暂停回复":t.status==="cancelled"?"本轮已停止":"暂无回复";
-  const label=personal || t.status!=="failed" ? "" : t.replied_at ? "执行异常" : "发送失败，未送达";
   const reply=t.replied_at && t.status!=="pending_approval" ? t.reply_text : "";
+  const status = t.status==="failed" && !personal ? (t.replied_at?"执行异常":"回复未送达")
+    : t.status==="cancelled" && (!t.approval_id || t.approval_state==="approved") ? "本轮已停止"
+    : t.status==="taken_over" ? "Orca 已接管，机器人暂停回复" : "";
   return `<section class="turn" data-record="${esc(t.record_id)}">
-    <div class="history-label"><b>${esc(displaySenderName(t))}</b><time>${fmtTime(t.created_at)}</time>${reviewBadge(ROUTE_META[t.route], "意图类型")}</div>
+    <div class="history-label"><b>${esc(displaySenderName(t))}</b><time>${fmtTime(t.created_at)}</time></div>
     <div class="turn-bubble">${turnBody(t)}</div>
-    ${approval?`<div class="turn-event">${t.decided_at?fmtTime(t.decided_at):""}　${approval} · ${esc(t.approval_id)}</div>`:""}
-    ${label?`<div class="turn-event failed">${label}</div>`:""}
-    ${reply?`<div class="turn-reply"><div class="history-label">${esc(bot)} ${t.replied_at?fmtTime(t.replied_at):""} ${reviewBadge(STATUS_META[t.status], "处理状态")}</div>
-       <div class="turn-bubble">${esc(reply)}</div></div>`:(approval||personal)?"":`<div class="turn-event">${result}</div>`}
-    ${t.model_label?`<details class="turn-info"><summary>执行信息</summary>${esc(t.model_label)} · ${(t.duration_ms/1000).toFixed(1)} 秒</details>`:""}
+    ${workApproval(t)}
+    ${status?`<div class="turn-event">${status}</div>`:""}
+    ${reply?`<div class="turn-reply"><div class="history-label"><time>${fmtTime(t.replied_at)}</time> <b>${esc(bot)}</b></div>
+       <div class="turn-bubble">${esc(reply)}</div></div>`:""}
+    ${multiTurn && model ? `<div class="turn-info">本轮模型　${esc(model)}</div>` : ""}
   </section>`;
+}
+
+function workFooter(w) {
+  const last=workHistory.at(-1);
+  let note="";
+  if (w.closed) note="话题已关闭，后续消息不会自动续接此事项。";
+  else if(w.source==="personal" && !w.pending_id && !["expired","rejected","cancelled"].includes(last?.approval_state)) note=w.summary;
+  else if(w.status==="done" && last?.status==="failed" && last.route==="write") note="写入已完成，回复未送达，请勿重复执行。";
+  else if(w.status==="terminated" && !last?.approval_id) note="本轮已停止，后续消息仍可继续跟进。";
+  const info = [
+    ["事项编号",w.work_id],["最后更新",fmtTime(w.updated_at)]
+  ];
+  if (!w.pending_id && !w.provisional) {
+    const reply = w.reply_draft_id ? "待本人确认" : last?.replied_at ? "已送达"
+      : w.status==="running" ? "待回复" : w.status==="done" && last?.status==="failed" ? "发送失败" : "未发送";
+    if (w.turns === 1 && last?.model_label?.trim()) info.unshift(["本轮模型",last.model_label.trim()]);
+    info.unshift(["回复状态",reply]);
+  }
+  return `${note?`<p class="work-note">${esc(note)}</p>`:""}<div class="work-info">${info.map(([k,v])=>`<div><span>${k}</span>${esc(v)}</div>`).join("")}</div>`;
 }
 
 async function loadWorkDetail(older=false) {
@@ -4820,17 +4928,19 @@ async function loadWorkDetail(older=false) {
     const merged=new Map((older?fresh.concat(previous):previous.concat(fresh)).map(t=>[t.record_id,t]));
     workHistory=[...merged.values()].sort((a,b)=>a.created_at-b.created_at||a.record_id.localeCompare(b.record_id));
     if(older || previous.length===0 || fresh.some(t=>t.record_id===previous[0]?.record_id)) olderCursor=before;
-    if (!older && !workFocus && flow.firstChild && JSON.stringify(previous)===JSON.stringify(workHistory) && JSON.stringify(events)===JSON.stringify(historyEvents)) return;
+    const detailKey=JSON.stringify(w);
+    if (!older && !workFocus && flow.firstChild && flow.dataset.key===detailKey && JSON.stringify(previous)===JSON.stringify(workHistory) && JSON.stringify(events)===JSON.stringify(historyEvents)) return;
+    flow.dataset.key=detailKey;
     historyEvents=events;
     const atEnd=flow.scrollHeight-flow.scrollTop-flow.clientHeight<50;
     const pos=flow.scrollTop,height=flow.scrollHeight;
-    const lines=workHistory.map(t=>({at:t.created_at,html:turnHTML(t)}));
+    const lines=workHistory.map((t,i)=>({at:t.created_at,html:(i?`<div class="turn-divider">第 ${Math.max(1,w.turns-workHistory.length+i+1)} 轮</div>`:"")+turnHTML(t, w.turns > 1)}));
     for (const e of events) {
       if (olderCursor && e.created_at<workHistory[0]?.created_at) continue;
       lines.push({at:e.created_at,html:`<div class="turn-event">${fmtTime(e.created_at)} · ${e.kind==="takeover"?"Orca 已接管":"已交回机器人"}</div>`});
     }
-    flow.innerHTML=(olderCursor?'<button class="btn more-rows" onclick="loadWorkDetail(true)">加载更早记录</button>':'')+
-      (lines.length?lines.sort((a,b)=>a.at-b.at).map(v=>v.html).join(""):'<div class="empty">暂无可展示的会话记录</div>');
+    flow.innerHTML=`<div class="history-heading">对话记录 <span>${w.turns} 轮</span></div>`+(olderCursor?'<button class="btn more-rows" onclick="loadWorkDetail(true)">加载更早记录</button>':'')+
+      (lines.length?lines.sort((a,b)=>a.at-b.at).map(v=>v.html).join(""):'<div class="empty">暂无可展示的会话记录</div>')+workFooter(w);
     const target=workFocus && [...flow.querySelectorAll(".turn")].find(v=>v.dataset.record===workFocus);
     workFocus="";
     if(target){
@@ -8821,7 +8931,8 @@ async function sendPersonalDraft(draftId) {
     });
     if (!res.ok) { toast(res.error || "发送失败"); return; }
     toast("已以你的身份发送");
-    if (currentTab === "approvals") await loadApprovals();
+    if (currentTab === "approvals" && approvalTarget?.target === draftId) returnToWork();
+    else if (currentTab === "approvals") await loadApprovals();
     if (currentTab === "personal") await loadPersonalView();
     loadStatus().catch(() => {});
   } catch (e) {
@@ -8837,7 +8948,8 @@ async function todoPersonalDraft(draftId) {
     });
     if (!res.ok) { toast(res.error || "操作失败"); return; }
     toast("已收入跟进");
-    if (currentTab === "approvals") await loadApprovals();
+    if (currentTab === "approvals" && approvalTarget?.target === draftId) returnToWork();
+    else if (currentTab === "approvals") await loadApprovals();
     if (currentTab === "personal") await loadPersonalView();
     loadStatus().catch(() => {});
   } catch (e) {
@@ -8853,7 +8965,8 @@ async function ignorePersonalDraft(draftId) {
     });
     if (!res.ok) { toast(res.error || "操作失败"); return; }
     toast("该条草稿已静默处理");
-    if (currentTab === "approvals") await loadApprovals();
+    if (currentTab === "approvals" && approvalTarget?.target === draftId) returnToWork();
+    else if (currentTab === "approvals") await loadApprovals();
     if (currentTab === "personal") await loadPersonalView();
     loadStatus().catch(() => {});
   } catch (e) {
@@ -9127,8 +9240,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.26")
-    : `已暂停 · ${svc.version || "v0.2.26"}`;
+    ? (svc.version || "v0.2.27")
+    : `已暂停 · ${svc.version || "v0.2.27"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

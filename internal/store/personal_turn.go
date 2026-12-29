@@ -156,15 +156,15 @@ func (s *Store) NextPersonal() (*PersonalDraft, error) {
 }
 
 // 通过权限校验并拿到执行名额后才关联事项。恢复被中断的读取时沿用原编号。
-func (s *Store) StartPersonalWork(d *PersonalDraft) error {
+func (s *Store) StartPersonalWork(d *PersonalDraft, engine, modelLabel string) error {
 	id := d.WorkID
 	if id == "" {
 		id = newShortID("P")
 	}
-	res, err := s.db.Exec(`UPDATE personal_drafts SET work_id=?,updated_at=?
+	res, err := s.db.Exec(`UPDATE personal_drafts SET work_id=?,session_engine=?,model_label=?,updated_at=?
 		WHERE draft_id=? AND bot_id=? AND source_ms>0 AND is_external=0 AND work_id=?
 		AND ((route_kind='read' AND status='working') OR (route_kind='write' AND status='writing' AND write_id<>''))`,
-		id, nowFloat(), d.DraftID, d.BotID, d.WorkID)
+		id, engine, modelLabel, nowFloat(), d.DraftID, d.BotID, d.WorkID)
 	if err != nil {
 		return err
 	}
@@ -178,18 +178,18 @@ func (s *Store) StartPersonalWork(d *PersonalDraft) error {
 	return nil
 }
 
-// 旧记录只补有实际执行结果的内部读写。仅识别意图、拦截提示和未批准写入均不补。
+// 已发起正式写入审批即可展示，历史读取仍需有实际执行结果。只补编号，不恢复任务。
 func (s *Store) linkPreviousPersonalWork() error {
 	_, err := s.db.Exec(`UPDATE personal_drafts AS d SET work_id='P-' || substr(draft_id,3)
 		WHERE source_ms>0 AND work_id='' AND draft_id GLOB 'D-*' AND is_external=0
-		AND draft_text<>'' AND mode!='todo' AND json_valid(plan_json)
+		AND mode!='todo' AND json_valid(plan_json)
 		AND json_extract(plan_json,'$.Decision.Personal')=1
 		AND json_extract(plan_json,'$.Decision.Route')=route_kind
 		AND json_extract(plan_json,'$.Decision.Blocked')=''
-		AND (route_kind='read' OR (route_kind='write' AND EXISTS (
+		AND ((route_kind='read' AND draft_text<>'') OR (route_kind='write' AND EXISTS (
 			SELECT 1 FROM approvals a WHERE a.action_id=d.write_id AND a.bot_id=d.bot_id
 			AND a.trigger_message_id=d.trigger_message_id AND a.chat_id=d.chat_id
-			AND a.action_type='personal_write' AND a.status='approved')))`)
+			AND a.action_type='personal_write')))`)
 	return err
 }
 
@@ -216,12 +216,13 @@ func (s *Store) RequestPersonalWrite(d *PersonalDraft, a Approval) (Approval, er
 		return a, err
 	}
 	defer tx.Rollback()
+	a.WorkID = newShortID("P")
 	a, err = insertApproval(tx, a)
 	if err != nil {
 		return a, err
 	}
-	res, err := tx.Exec(`UPDATE personal_drafts SET status='awaiting_write',route_kind='write',write_id=?,topic_title=?,plan_json=?,todo_id=?,updated_at=?
-		WHERE draft_id=? AND status='routing'`, a.ActionID, d.TopicTitle, d.PlanJSON, d.TodoID, nowFloat(), d.DraftID)
+	res, err := tx.Exec(`UPDATE personal_drafts SET status='awaiting_write',route_kind='write',work_id=?,write_id=?,topic_title=?,plan_json=?,todo_id=?,updated_at=?
+		WHERE draft_id=? AND status='routing'`, a.WorkID, a.ActionID, d.TopicTitle, d.PlanJSON, d.TodoID, nowFloat(), d.DraftID)
 	if err != nil {
 		return a, err
 	}

@@ -49,7 +49,13 @@ func (r *Router) executeWorkTurn(
 		if access == "write" {
 			eng = bot.WriteAgent
 		}
+		// 首次写入获批后沿用审批阶段的展示编号，审批前不创建可续接的会话。
+		workID := ""
+		if approvalID != "" {
+			workID = store.WriteWorkID(approvalID)
+		}
 		created, err := r.store.CreateWorkItem(store.WorkItem{
+			WorkID:          workID,
 			BotID:           bot.BotID,
 			Title:           title,
 			Workspace:       "work",
@@ -65,6 +71,9 @@ func (r *Router) executeWorkTurn(
 			Status:          "running",
 		})
 		if err != nil {
+			if approvalID != "" {
+				r.store.CancelPendingWrite(approvalID)
+			}
 			return
 		}
 		item = &created
@@ -219,6 +228,8 @@ func (r *Router) executeWorkTurn(
 		}
 	}
 
+	// 工作结果与消息送达分开，已完成的写入不能因回信失败被误判为未执行。
+	executionStatus := status
 	var sentMID string
 	var sendErr error
 	if status != "cancelled" {
@@ -248,7 +259,7 @@ func (r *Router) executeWorkTurn(
 		sessID = item.SessionID
 	}
 	patch := store.WorkItemPatch{
-		Status:        &status,
+		Status:        &executionStatus,
 		Summary:       &sum,
 		SessionID:     &sessID,
 		Engine:        &eng,
@@ -386,7 +397,7 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 		}
 		return resp, nil
 	}
-	effEng, effMdl, effEff, _ := resolveSessionModel(bot, "write", rc)
+	effEng, effMdl, effEff, _ := resolveSessionModel(bot, item.Access, rc)
 	if strings.TrimSpace(engine) != "" {
 		newEng := config.NormalizeEngine(engine, effEng)
 		if newEng != effEng && strings.TrimSpace(model) == "" {

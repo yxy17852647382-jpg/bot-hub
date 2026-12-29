@@ -100,10 +100,21 @@ func (s *Store) MergeBotReceipts(botID, anchor, text string, ids []string) error
 	return tx.Commit()
 }
 
+// 审批中的首次写入尚无机器人会话。列表和执行器使用同一编号，已有话题始终复用原编号。
+const writeWorkPrefix = "W-"
+
+func WriteWorkID(approvalID string) string { return writeWorkPrefix + approvalID }
+
+const turnWorkID = `CASE WHEN route='write' AND work_id='' AND approval_id<>'' THEN '` + writeWorkPrefix + `'||approval_id
+	WHEN route IN ('read','write') THEN work_id ELSE '' END`
+
+const approvalStatus = `CASE WHEN status='pending' AND expires_at>0 AND expires_at<=unixepoch('now')
+	THEN 'expired' ELSE status END`
+
 // 审查按来源合并，审批只更新原草稿。排查依据、未发送的草稿和个人历史都不作为回复正文。
 const botReview = `SELECT record_id,created_at,bot_id,chat_id,chat_name,chat_type,sender_name,is_owner,
 	trigger_message_id,trigger_text,route,status,
-	reply_text,reaction,note,model_label,CASE WHEN route IN ('read','write') THEN work_id ELSE '' END AS work_id,
+	reply_text,reaction,note,model_label,` + turnWorkID + ` AS work_id,
 	backend,approval_id,duration_ms,replied_at,
 	media_json,'bot' AS source,'' AS mode FROM conversation_turns`
 
@@ -146,12 +157,12 @@ const allReview = botReview + `
 	     WHEN status='sent' THEN '已发送回复'
 	     WHEN json_valid(plan_json) THEN coalesce(json_extract(plan_json,'$.Decision.Reason'),'')
 	     ELSE '' END,
-	'',work_id,'local',write_id,0,CASE WHEN status='sent' THEN updated_at ELSE 0 END,'[]','personal',mode
+	model_label,work_id,'local',write_id,0,CASE WHEN status='sent' THEN updated_at ELSE 0 END,'[]','personal',mode
 	FROM personal_drafts d WHERE source_ms>0 AND NOT EXISTS (
 		SELECT 1 FROM conversation_turns t WHERE t.trigger_message_id=d.trigger_message_id AND d.chat_id IN (t.chat_id,'dt:'||t.chat_id))`
 
 var reviewStatuses = []string{"running", "pending", "handled", "silent", "terminated", "failed"}
-var workStatuses = []string{"running", "done", "terminated", "failed"}
+var workStatuses = []string{"pending_approval", "running", "done", "terminated", "failed"}
 
 func newStatusCounts(statuses []string) map[string]int {
 	counts := make(map[string]int, len(statuses))
@@ -195,13 +206,16 @@ func reviewCTE(workHistory bool) string {
 	source, outcome, note := allReview, reviewOutcome, reviewNote
 	if workHistory {
 		source, note = botReview+` WHERE route IN ('read','write') UNION ALL `+personalWorkHistory, "r.note"
-		outcome = `CASE WHEN r.status='pending_approval' AND a.status='expired' THEN 'cancelled' ELSE r.status END`
+		outcome = `CASE WHEN r.status='pending_approval' AND a.status IN ('expired','rejected','cancelled') THEN 'cancelled'
+			WHEN r.status='pending_approval' AND a.status='approved' THEN 'running' ELSE r.status END`
 	}
 	return `WITH records AS (` + source + `), review AS (
-		SELECT r.*, coalesce(a.status,'') AS approval_state,coalesce(a.decided_at,0) AS decided_at,` + outcome + ` AS outcome, ` + note + ` AS detail
+		SELECT r.*, coalesce(a.status,'') AS approval_state,coalesce(a.decided_at,0) AS decided_at,
+		coalesce(a.expires_at,0) AS approval_expires, coalesce(a.scope,'') AS approval_scope,
+		CASE WHEN a.decided_by='console' THEN '控制台' WHEN a.decided_by<>'' THEN '本人' ELSE '' END AS approval_actor,` + outcome + ` AS outcome, ` + note + ` AS detail
 		FROM records r LEFT JOIN (
-			SELECT action_id,bot_id,decided_at,CASE WHEN status='pending' AND expires_at>0 AND expires_at<=unixepoch('now')
-			THEN 'expired' ELSE status END AS status FROM approvals
+			SELECT action_id,bot_id,decided_at,expires_at,decided_by,` + approvalStatus + ` AS status,
+				CASE WHEN json_valid(payload_json) THEN coalesce(nullif(json_extract(payload_json,'$.target'),''),summary) ELSE summary END AS scope FROM approvals
 		) a ON a.action_id=r.approval_id AND a.bot_id=r.bot_id
 	) `
 }
@@ -268,7 +282,7 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 	}
 	rows, err := s.db.Query(cte+`SELECT t.record_id,t.created_at,t.bot_id,t.chat_id,t.chat_name,t.chat_type,t.sender_name,t.is_owner,
 	t.trigger_message_id,t.trigger_text,t.route,t.outcome,t.reply_text,t.reaction,t.detail,t.model_label,t.work_id,t.backend,t.approval_id,t.duration_ms,t.replied_at,
-	t.approval_state,t.decided_at,t.media_json,t.source,
+	t.approval_state,t.decided_at,t.approval_expires,t.approval_scope,t.approval_actor,t.media_json,t.source,
 	EXISTS(SELECT 1 FROM work_sessions w WHERE w.work_id=t.work_id AND w.bot_id=t.bot_id AND w.status!='closed')
 	FROM review t`+where+
 		" ORDER BY t.created_at DESC,t.record_id DESC LIMIT ?", append(args, f.Limit+1)...)
@@ -283,7 +297,7 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		}
 		var m MessageRecord
 		var media string
-		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &media, &m.Source, &m.WorkOpen); err != nil {
+		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &m.ApprovalExpires, &m.ApprovalScope, &m.ApprovalActor, &media, &m.Source, &m.WorkOpen); err != nil {
 			return out, err
 		}
 		if err := json.Unmarshal([]byte(media), &m.Media); err != nil {
@@ -301,6 +315,10 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 }
 
 type WorkSummary struct {
+	SenderName      string  `json:"sender_name"`
+	PendingID       string  `json:"pending_id,omitempty"`
+	ReplyDraftID    string  `json:"reply_draft_id,omitempty"`
+	Provisional     bool    `json:"provisional,omitempty"`
 	Platform        string  `json:"platform,omitempty"`
 	Source          string  `json:"source"`
 	WorkID          string  `json:"work_id"`
@@ -332,20 +350,33 @@ func ValidWorkStatus(status string) bool {
 // 事项筛选与监控使用相同状态。关闭话题优先于残留的接管标记，历史轮次保留原始执行结果。
 const workStatus = `CASE
 	WHEN status IN ('closed','cancelled') THEN 'terminated'
-	WHEN ` + workTakenOver + ` OR status IN ('running','pending_approval') THEN 'running'
+	WHEN status='pending_approval' THEN 'pending_approval'
+	WHEN ` + workTakenOver + ` OR status='running' THEN 'running'
 	WHEN status='done' THEN 'done'
 	ELSE 'failed' END`
 
 // 托管每次独立执行一轮。工作完成与回复送达分开，不将托管内容混入机器人的续聊或接管上下文。
 const personalWorkFilter = `source_ms>0 AND work_id<>'' AND route_kind IN ('read','write')`
 
+const personalWorkRows = `(SELECT d.*,a.decision FROM personal_drafts d LEFT JOIN
+	(SELECT action_id,bot_id,` + approvalStatus + ` AS decision FROM approvals WHERE action_type='personal_write') a
+	ON a.action_id=d.write_id AND a.bot_id=d.bot_id WHERE ` + personalWorkFilter + `)`
+
 const personalWorkStatus = `CASE
+	WHEN status='awaiting_write' AND decision='pending' THEN 'pending_approval'
+	WHEN status='awaiting_write' AND decision='approved' THEN 'running'
+	WHEN status='awaiting_write' THEN 'terminated'
 	WHEN draft_text<>'' OR status='sent' THEN 'done'
 	WHEN status IN ('working','writing','queued','routing') THEN 'running'
 	WHEN status IN ('superseded','cancelled','silent','ignored') THEN 'terminated'
 	ELSE 'failed' END`
 
 const personalWorkSummary = `CASE
+	WHEN decision='rejected' THEN '写入申请已拒绝，未执行'
+	WHEN decision='expired' THEN '写入审批已过期，未执行'
+	WHEN decision='cancelled' THEN '写入申请已取消，未执行'
+	WHEN status='awaiting_write' AND decision='pending' THEN '等待本人批准，尚未写入'
+	WHEN status IN ('awaiting_write','queued','routing') AND decision='approved' THEN '已批准，等待执行'
 	WHEN status='sent' THEN '已完成并代发回复'
 	WHEN status='todo' THEN '已完成，已收入跟进'
 	WHEN status='sending' THEN '已完成，正在代发回复'
@@ -363,21 +394,53 @@ const personalWorkSummary = `CASE
 // 只展示原始请求与实际代发的正文，未发送的草稿和内部依据仍只在审批中心可见。
 const personalWorkHistory = `SELECT draft_id,source_ms/1000.0,bot_id,chat_id,chat_name,chat_type,sender_name,0,
 	trigger_message_id,trigger_text,route_kind,` + personalWorkStatus + `,
-	CASE WHEN status='sent' THEN sent_text ELSE '' END,'','','',work_id,'local',write_id,0,
+	CASE WHEN status='sent' THEN sent_text ELSE '' END,'','',model_label,work_id,'local',write_id,0,
 	CASE WHEN status='sent' THEN updated_at ELSE 0 END,'[]','personal',mode
-	FROM personal_drafts WHERE ` + personalWorkFilter
+	FROM ` + personalWorkRows
 
 // 列表、分页、筛选统计与监控使用同一组事项及执行状态。
-const workList = `WITH works AS (
-	SELECT work_id,bot_id,title,summary,source_chat_name,source_chat_id,visibility_scope,` + workStatus + ` AS state,
-		access,engine,raw_context_json,` + workTakenOver + ` AS managed,status='closed' AS closed,updated_at,'bot' AS source
-	FROM work_sessions WHERE access IN ('read','write')
+// 一项多次申请时优先定位未决审批。已执行的轮次由工作会话提供，不重复展示。
+const workList = `WITH requests AS (
+	SELECT t.bot_id,t.chat_id,t.chat_name,t.chat_type,t.sender_name,t.approval_id,t.work_id='' AS unbound,
+		coalesce(nullif(t.work_id,''),'` + writeWorkPrefix + `'||t.approval_id) AS work_id,
+		a.summary AS title, a.decision,
+		CASE WHEN t.status='cancelled' OR a.decision IN ('rejected','expired','cancelled') THEN 'terminated'
+			WHEN t.status='failed' THEN 'failed'
+			WHEN a.decision='pending' THEN 'pending_approval' ELSE 'running' END AS state,
+		max(t.created_at,a.created_at,coalesce(a.decided_at,0),CASE WHEN a.decision='expired' THEN a.expires_at ELSE 0 END) AS stamp
+	FROM conversation_turns t JOIN
+		(SELECT *,` + approvalStatus + ` AS decision FROM approvals WHERE action_type='work_write') a
+	ON a.bot_id=t.bot_id AND a.action_id=t.approval_id
+	WHERE t.route='write' AND (t.status IN ('pending_approval','cancelled') OR (t.status='failed' AND t.work_id=''))
+), ranked AS (
+	SELECT *,row_number() OVER(PARTITION BY bot_id,work_id ORDER BY state='pending_approval' DESC,stamp DESC,approval_id DESC) AS rn
+	FROM requests
+), sessions AS (
+	SELECT *,` + workStatus + ` AS state,` + workTakenOver + ` AS managed FROM work_sessions WHERE access IN ('read','write')
+), works AS (
+	SELECT s.work_id,s.bot_id,s.title,s.summary,s.source_chat_name,s.source_chat_id,s.visibility_scope,
+		coalesce(r.state,s.state) AS state,CASE WHEN r.work_id IS NULL THEN s.access ELSE 'write' END AS access,
+		s.engine,s.raw_context_json,s.managed,s.status='closed' AS closed,
+		max(s.updated_at,coalesce(r.stamp,0)) AS updated_at,'bot' AS source,
+		coalesce((SELECT t.sender_name FROM conversation_turns t WHERE t.work_id=s.work_id AND t.bot_id=s.bot_id
+			AND t.route IN ('read','write') ORDER BY t.created_at DESC,t.record_id DESC LIMIT 1),'') AS sender_name,
+		CASE WHEN r.state='pending_approval' THEN r.approval_id ELSE '' END AS pending_id,'' AS draft_id,coalesce(r.unbound,0) AS provisional
+	FROM sessions s LEFT JOIN ranked r ON r.rn=1 AND r.work_id=s.work_id AND r.bot_id=s.bot_id
+		AND s.status!='closed' AND (r.unbound OR r.state='pending_approval' OR r.stamp>=s.updated_at)
+	UNION ALL
+	SELECT r.work_id,r.bot_id,r.title,'',r.chat_name,r.chat_id,
+		CASE WHEN r.chat_type='p2p' THEN 'owner_only' ELSE 'work_internal' END,
+		r.state,'write','','{}',0,0,r.stamp,'bot',r.sender_name,
+		CASE WHEN r.state='pending_approval' THEN r.approval_id ELSE '' END,'',1
+	FROM ranked r WHERE rn=1 AND NOT EXISTS (SELECT 1 FROM work_sessions s WHERE s.work_id=r.work_id)
 	UNION ALL
 	SELECT work_id,bot_id,coalesce(nullif(topic_title,''),substr(trigger_text,1,60)),` + personalWorkSummary + `,
 		CASE WHEN chat_type='p2p' THEN coalesce(nullif(sender_name,''),'私聊对象') ELSE coalesce(nullif(chat_name,''),'群聊') END,
 		chat_id,CASE WHEN chat_type='p2p' THEN 'owner_only' ELSE 'work_internal' END,
-		` + personalWorkStatus + `,route_kind,session_engine,'{}',0,0,updated_at,'personal'
-	FROM personal_drafts WHERE ` + personalWorkFilter + `
+		` + personalWorkStatus + `,route_kind,session_engine,'{}',0,0,updated_at,'personal',sender_name,
+		CASE WHEN status='awaiting_write' AND decision='pending' THEN write_id ELSE '' END,
+		CASE WHEN status IN ('pending','approval_needed') AND draft_text<>'' THEN draft_id ELSE '' END,0
+	FROM ` + personalWorkRows + `
 ) `
 
 func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
@@ -408,7 +471,7 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 		args = append(args, scope)
 	}
 	if f.Query != "" {
-		where += " AND instr(lower(work_id||' '||title||' '||summary||' '||source_chat_name||' '||source_chat_id),?)>0"
+		where += " AND instr(lower(work_id||' '||title||' '||summary||' '||source_chat_name||' '||source_chat_id||' '||sender_name||' '||pending_id),?)>0"
 		args = append(args, strings.ToLower(f.Query))
 	}
 	if err := s.countStatuses(out.Counts, workList+"SELECT state,count(*) FROM works"+where+" GROUP BY 1", args); err != nil {
@@ -425,8 +488,8 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 	rows, err := s.db.Query(workList+`SELECT w.work_id,w.bot_id,w.title,w.summary,w.source_chat_name,w.source_chat_id,w.visibility_scope,w.state,w.access,
 	coalesce(json_extract(w.raw_context_json,'$.session_override.engine'),w.engine),
 	coalesce(json_extract(w.raw_context_json,'$.session_override.model'),''),
-	w.managed,w.closed,w.updated_at,w.source,
-	CASE WHEN w.source='personal' THEN 1 ELSE
+	w.managed,w.closed,w.updated_at,w.source,w.sender_name,w.pending_id,w.draft_id,w.provisional,
+	CASE WHEN w.source='personal' OR w.provisional THEN 1 ELSE
 		(SELECT count(*) FROM conversation_turns t WHERE t.bot_id=w.bot_id AND t.work_id=w.work_id AND t.route IN ('read','write')) END
 	FROM works w`+where+" ORDER BY updated_at DESC,work_id DESC LIMIT ?", append(args, f.Limit+1)...)
 	if err != nil {
@@ -439,7 +502,7 @@ func (s *Store) WorkSummaries(f ConversationFilter) (WorkPage, error) {
 			break
 		}
 		var w WorkSummary
-		if err := rows.Scan(&w.WorkID, &w.BotID, &w.Title, &w.Summary, &w.SourceChatName, &w.SourceChatID, &w.VisibilityScope, &w.Status, &w.Access, &w.Engine, &w.Model, &w.TakenOver, &w.Closed, &w.UpdatedAt, &w.Source, &w.Turns); err != nil {
+		if err := rows.Scan(&w.WorkID, &w.BotID, &w.Title, &w.Summary, &w.SourceChatName, &w.SourceChatID, &w.VisibilityScope, &w.Status, &w.Access, &w.Engine, &w.Model, &w.TakenOver, &w.Closed, &w.UpdatedAt, &w.Source, &w.SenderName, &w.PendingID, &w.ReplyDraftID, &w.Provisional, &w.Turns); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, w)

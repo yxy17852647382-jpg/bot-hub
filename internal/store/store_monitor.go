@@ -337,7 +337,9 @@ func (s *Store) QueryMonitorStats(window string, platforms map[string]string) (M
 			}
 		}
 	}
-	if rows, err := s.db.Query(`SELECT model_label, status, duration_ms FROM conversation_turns WHERE created_at >= ? AND model_label != ''`, since); err == nil {
+	if rows, err := s.db.Query(`SELECT model_label, status, duration_ms FROM conversation_turns WHERE created_at >= ? AND model_label != ''
+		UNION ALL SELECT model_label, `+personalWorkStatus+`, 0 FROM `+personalWorkRows+`
+		WHERE source_ms >= ? AND model_label != ''`, since, since*1000); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var ml, st string
