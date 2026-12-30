@@ -560,9 +560,22 @@ func (s *Store) FindQuotedWork(botID, chatID, mid string) (*WorkItem, error) {
 	return &item, nil
 }
 
+// HistoryResetMS 用于过滤重启后再次从平台读到的旧消息。
+func (s *Store) HistoryResetMS(botID, chatID, thread string) (int64, error) {
+	var ms int64
+	err := s.db.QueryRow(`SELECT coalesce(max(reset_ms),0) FROM history_resets WHERE bot_id=? AND chat_id=? AND thread_key=?`, botID, chatID, thread).Scan(&ms)
+	return ms, err
+}
+
+// ExcludeRecalledTurn 防止撤回消息在短期撤回标记过期后被本地历史补回。
+func (s *Store) ExcludeRecalledTurn(botID, chatID, mid string) error {
+	_, err := s.db.Exec(`UPDATE conversation_turns SET in_context=0 WHERE bot_id=? AND chat_id=? AND (trigger_message_id=? OR sent_message_id=?)`, botID, chatID, mid, mid)
+	return err
+}
+
 // RecentTurns 仅同步用户可见且已成功送达的轮次。事项用 work_id 隔离，普通对话按会话及话题隔离。
 func (s *Store) RecentTurns(botID, chatID, thread, workID string, after, before float64, limit int) []MessageRecord {
-	query := `SELECT sender_name,trigger_text,reply_text,route FROM conversation_turns
+	query := `SELECT sender_name,trigger_text,reply_text,route,trigger_message_id,sent_message_id,created_at,replied_at FROM conversation_turns
 		WHERE bot_id=? AND chat_id=? AND in_context=1 AND status='done' AND replied_at>? AND replied_at<?`
 	args := []any{botID, chatID, after, before}
 	if workID != "" {
@@ -580,7 +593,7 @@ func (s *Store) RecentTurns(botID, chatID, thread, workID string, after, before 
 	var turns []MessageRecord
 	for rows.Next() {
 		var t MessageRecord
-		if err := rows.Scan(&t.SenderName, &t.TriggerText, &t.ReplyText, &t.Route); err != nil {
+		if err := rows.Scan(&t.SenderName, &t.TriggerText, &t.ReplyText, &t.Route, &t.TriggerMessageID, &t.SentMessageID, &t.CreatedAt, &t.RepliedAt); err != nil {
 			return nil
 		}
 		turns = append(turns, t)

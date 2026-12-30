@@ -201,6 +201,7 @@ func (c *BotClient) GetReplyChain(ctx context.Context, parentID string, maxDepth
 
 		req := larkim.NewGetMessageReqBuilder().
 			MessageId(curID).
+			WithSenderName(true).
 			CardMsgContentType("raw_card_content").
 			UserIdType("open_id").
 			Build()
@@ -222,7 +223,7 @@ func (c *BotClient) GetReplyChain(ctx context.Context, parentID string, maxDepth
 			curID = strings.TrimSpace(strPtr(it.ParentId))
 			continue
 		}
-		hm, contentRaw := c.toHistoryMessage(ctx, it)
+		hm, contentRaw := c.toHistoryMessage(it)
 		if strings.TrimSpace(hm.Text) != "" {
 			rev = append(rev, hm)
 		}
@@ -268,6 +269,7 @@ func (c *BotClient) ListRecentMessages(ctx context.Context, containerType, conta
 	builder := larkim.NewListMessageReqBuilder().
 		ContainerIdType(containerType).
 		ContainerId(containerID).
+		WithSenderName(true).
 		SortType("ByCreateTimeDesc").
 		PageSize(min(limit+1, 50)).
 		CardMsgContentType("raw_card_content")
@@ -301,7 +303,7 @@ func (c *BotClient) ListRecentMessages(ctx context.Context, containerType, conta
 			if created <= 0 || created >= beforeMs {
 				continue
 			}
-			hm, _ := c.toHistoryMessage(ctx, it)
+			hm, _ := c.toHistoryMessage(it)
 			if strings.TrimSpace(hm.Text) != "" {
 				rev = append(rev, hm)
 			}
@@ -321,7 +323,7 @@ func (c *BotClient) ListRecentMessages(ctx context.Context, containerType, conta
 	return rev, nil
 }
 
-func (c *BotClient) toHistoryMessage(ctx context.Context, it *larkim.Message) (im.HistoryMessage, string) {
+func (c *BotClient) toHistoryMessage(it *larkim.Message) (im.HistoryMessage, string) {
 	msgType := strPtr(it.MsgType)
 	contentRaw := ""
 	if it.Body != nil {
@@ -333,30 +335,25 @@ func (c *BotClient) toHistoryMessage(ctx context.Context, it *larkim.Message) (i
 			mentions = append(mentions, Mention{Key: strPtr(m.Key), OpenID: strPtr(m.Id), Name: strPtr(m.Name)})
 		}
 	}
-	text := extractMessageText(msgType, contentRaw, mentions)
-	senderID := ""
-	senderType := ""
-	senderName := ""
+	text := historyText(msgType, contentRaw, mentions)
+	var senderID, senderType, senderName string
 	if it.Sender != nil {
 		senderID = strPtr(it.Sender.Id)
 		senderType = strPtr(it.Sender.SenderType)
+		senderName = strPtr(it.Sender.SenderName)
 	}
-	if senderType == "app" {
-		senderName = "机器人"
-	} else if senderID != "" {
-		// 优先命中本地缓存，避免历史拉取触发大量慢速联系人查询
+	if senderName == "" && senderID != "" {
 		if v, ok := c.nameCache.Load(senderID); ok {
-			senderName = v.(string)
-		} else {
-			rCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			senderName = c.ResolveUserName(rCtx, senderID)
-			cancel()
+			senderName, _ = v.(string)
 		}
 	}
-	if senderName == "" {
-		senderName = senderID
+	var updated int64
+	if it.Updated != nil && *it.Updated {
+		updated = parseCreateTimeMs(strPtr(it.UpdateTime))
 	}
 	return im.HistoryMessage{
+		UpdatedMS:    updated,
+		ChatID:       strPtr(it.ChatId),
 		MessageID:    strPtr(it.MessageId),
 		ParentID:     strPtr(it.ParentId),
 		RootID:       strPtr(it.RootId),

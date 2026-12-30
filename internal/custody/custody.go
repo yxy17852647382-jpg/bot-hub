@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -517,31 +518,6 @@ func truncateRunesCustody(s string, max int) string {
 	return string(r[:max]) + "…"
 }
 
-func formatChatContextPreview(lines []string, maxRunes int) string {
-	if len(lines) == 0 {
-		return ""
-	}
-	// Keep the most recent lines within maxRunes
-	var kept []string
-	total := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		ln := strings.TrimSpace(lines[i])
-		if ln == "" {
-			continue
-		}
-		rc := len([]rune(ln)) + 1
-		if total > 0 && total+rc > maxRunes {
-			break
-		}
-		kept = append(kept, ln)
-		total += rc
-	}
-	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
-		kept[i], kept[j] = kept[j], kept[i]
-	}
-	return strings.Join(kept, "\n")
-}
-
 // PollOnce 同步飞书私聊和群聊，普通群消息只做规则审查。
 func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	if !m.hasBoundBot() {
@@ -725,15 +701,21 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			ids = append(ids, it.MessageID)
 		}
 
-		// Pull recent bidirectional conversation history for accurate context and owner-reply detection
-		history, histErr := m.oauth.ListChatMessagesAsUser(ctx, tok, brand, cid, 15)
+		// 话题按 thread 查询，避免群里其他话题挤占最近消息的窗口。
+		thread := latest.ThreadID
+		if b.chatType == "p2p" {
+			thread = ""
+		}
+		history, histErr := m.oauth.ListConversationAsUser(ctx, tok, brand, cid, thread, 30, earliest.CreateTimeMs)
+		if histErr != nil && thread != "" {
+			history, histErr = m.oauth.ListConversationAsUser(ctx, tok, brand, cid, "", 30, earliest.CreateTimeMs)
+		}
 		if histErr != nil {
 			lastErr = errors.Join(lastErr, fmt.Errorf("读取会话历史失败: %w", histErr))
 			markDefer(b.chatType, earliest.CreateTimeMs)
 			continue
 		}
 		topicKey := topic(b.chatType, senderOpenID, latest.RootID, latest.ParentID)
-		history = filterFeishuHistory(history, latest, ownerOpenID)
 		ownerRepliedAfter := false
 		if ownerOpenID != "" && latest.CreateTimeMs > 0 {
 			for _, h := range history {
@@ -751,36 +733,9 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			continue
 		}
 
-		// Build formatted bidirectional context preview
-		ctxLines := make([]string, 0, len(history))
-		nameMemo := map[string]string{}
-		if senderOpenID != "" && senderName != "" && senderName != senderOpenID {
-			nameMemo[senderOpenID] = senderName
-		}
-		for _, h := range history {
-			if h.CreateTimeMs >= earliest.CreateTimeMs {
-				continue
-			}
-			who := h.SenderOpenID
-			if ownerOpenID != "" && h.SenderOpenID == ownerOpenID {
-				who = ownerDisplayName + "(我)"
-			} else if cached, ok := nameMemo[h.SenderOpenID]; ok {
-				who = cached
-			} else if clientForNames != nil && h.SenderOpenID != "" {
-				rn := strings.TrimSpace(clientForNames.ResolveUserNameInChat(ctx, cid, h.SenderOpenID))
-				if rn != "" {
-					nameMemo[h.SenderOpenID] = rn
-					who = rn
-				}
-			}
-			tPrefix := ""
-			if h.CreateTimeMs > 0 {
-				tPrefix = "[" + time.UnixMilli(h.CreateTimeMs).Format("15:04") + "] "
-			}
-			ctxLines = append(ctxLines, fmt.Sprintf("%s%s: %s", tPrefix, who, truncateRunesCustody(h.Text, 220)))
-		}
-		contextPreview := formatChatContextPreview(ctxLines, 1800)
-
+		contextPreview := m.feishuContext(ctx, tok, brand, latest, earliest.CreateTimeMs, ownerOpenID, ownerDisplayName, allItems, history)
+		// 仅扩大文本背景；附件仍只允许原会话、原发起人的近邻消息。
+		history = filterFeishuHistory(history, latest, ownerOpenID)
 		var combinedParts []string
 		for _, it := range b.items {
 			if t := strings.TrimSpace(it.Text); t != "" {
@@ -808,7 +763,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			}
 		}
 		// Also pick up up to 2 recent preceding media messages from history (e.g. user sent a screenshot, then asked a question)
-		refMs := latest.CreateTimeMs
+		refMs := earliest.CreateTimeMs
 		if refMs <= 0 {
 			refMs = time.Now().UnixMilli()
 		}
@@ -822,7 +777,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 				continue
 			}
 			if h.CreateTimeMs > 0 {
-				if h.CreateTimeMs > refMs {
+				if h.CreateTimeMs >= refMs {
 					continue
 				}
 				if refMs-h.CreateTimeMs > int64(3*time.Minute/time.Millisecond) {
@@ -846,7 +801,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, ChatAppLink: feishu.ChatAppLink(brand, cid), IsExternal: isExternal, TopicKey: topicKey, SourceMS: latest.CreateTimeMs}
 		if added, err := m.enqueue(d, ids, personalPlan{
-			Owner: ownerOpenID, AllowCasual: allowCasual, Attachments: attachments,
+			ThreadID: thread, Owner: ownerOpenID, AllowCasual: allowCasual, Attachments: attachments,
 			RecipientName: feishuRecipient(latest, ownerOpenID, ownerDisplayName),
 			SenderIsBot:   im.IsBotSender(latest.SenderType, senderOpenID),
 		}); err != nil {
@@ -1083,6 +1038,15 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		}
 
 		topicKey := topic(b.chatType, latest.SenderID, latest.RootID, latest.ParentID)
+		// 只使用本人登录的钉钉账号。平台回查失败时保留本次轮询已收到的上下文。
+		recent, _ := dingtalk.DWSConversation(ctx, bin, rawCID, latest.SenderID, b.chatType == "p2p", latest.ThreadID)
+		for i := range recent {
+			if recent[i].SenderID == openID {
+				recent[i].SenderID = st.UserID
+			}
+		}
+		window := slices.Concat(chatHistory[rawCID], recent)
+		contextPreview := m.dingTalkContext(latest, earliest.CreateMs, st.UserID, ownerName, window)
 		var history []dingtalk.DWSMessage
 		for _, h := range chatHistory[rawCID] {
 			if h.ParentID == latest.MessageID || inTopic(topicKey, h.SenderID, st.UserID, h.MessageID, h.RootID, h.ParentID) {
@@ -1118,23 +1082,6 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			continue
 		}
 
-		ctxLines := make([]string, 0, len(history))
-		for _, h := range history {
-			if h.CreateMs >= earliest.CreateMs {
-				continue
-			}
-			who := h.SenderName
-			if st.UserID != "" && h.SenderID == st.UserID {
-				who = ownerName + "(我)"
-			}
-			tPrefix := ""
-			if h.CreateMs > 0 {
-				tPrefix = "[" + time.UnixMilli(h.CreateMs).Format("15:04") + "] "
-			}
-			ctxLines = append(ctxLines, fmt.Sprintf("%s%s: %s", tPrefix, who, truncateRunesCustody(h.Text, 220)))
-		}
-		contextPreview := formatChatContextPreview(ctxLines, 1800)
-
 		// Collect media-bearing message IDs from current batch + closely preceding messages (within 3 min)
 		// and download them uniformly via official dws +messages-mget --download-resources.
 		var mediaMsgIDs []string
@@ -1145,7 +1092,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 				mediaMsgIDs = append(mediaMsgIDs, it.MessageID)
 			}
 		}
-		refMs := latest.CreateMs
+		refMs := earliest.CreateMs
 		if refMs <= 0 {
 			refMs = time.Now().UnixMilli()
 		}
@@ -1159,7 +1106,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 				continue
 			}
 			if h.CreateMs > 0 {
-				if h.CreateMs > refMs {
+				if h.CreateMs >= refMs {
 					continue
 				}
 				if refMs-h.CreateMs > int64(3*time.Minute/time.Millisecond) {
@@ -1183,7 +1130,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, TopicKey: topicKey, SourceMS: latest.CreateMs}
 		if added, err := m.enqueue(d, ids, personalPlan{
-			Owner: st.UserID, RecipientName: ownerName, AllowCasual: allowCasual, Attachments: attachments,
+			ThreadID: latest.ThreadID, Owner: st.UserID, RecipientName: ownerName, AllowCasual: allowCasual, Attachments: attachments,
 			SenderIsBot: im.IsBotSender(latest.SenderType, latest.SenderID),
 		}); err != nil {
 			return nil, err
@@ -1280,7 +1227,7 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 		if _, err = m.currentBot(before, plan); err != nil {
 			return err
 		}
-		if err = m.fresh(ctx, before, plan.Owner); err != nil {
+		if err = m.fresh(ctx, before, plan.Owner, plan.ThreadID); err != nil {
 			return err
 		}
 	} else if !strings.HasPrefix(before.ChatID, "dt:") {
@@ -1289,7 +1236,7 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 			return fmt.Errorf("请先核对飞书登录状态")
 		}
 		before.SourceMS = int64(before.CreatedAt * 1000)
-		if err = m.fresh(ctx, before, snap.OpenID); err != nil {
+		if err = m.fresh(ctx, before, snap.OpenID, ""); err != nil {
 			return err
 		}
 	}

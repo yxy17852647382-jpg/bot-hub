@@ -113,6 +113,7 @@ func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.
 }
 
 type personalPlan struct {
+	ThreadID      string `json:",omitempty"`
 	RecipientName string `json:",omitempty"`
 	SenderIsBot   bool
 	Owner         string
@@ -320,7 +321,7 @@ func (m *Manager) currentBot(d *store.PersonalDraft, p personalPlan) (config.Bot
 }
 
 // 下发操作和投递前核对本人身份及新消息，不能从排队时的上下文推断仍然有效。
-func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner string) error {
+func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner, thread string) error {
 	if owner == "" || d.SenderOpenID == "" || owner == d.SenderOpenID {
 		return fmt.Errorf("无法核对消息身份")
 	}
@@ -351,7 +352,7 @@ func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner strin
 			if err != nil {
 				return err
 			}
-			history, err := dingtalk.DWSRecent(ctx, bin, strings.TrimPrefix(d.ChatID, "dt:"), d.SenderOpenID, d.ChatType == "p2p")
+			history, err := dingtalk.DWSConversation(ctx, bin, strings.TrimPrefix(d.ChatID, "dt:"), d.SenderOpenID, d.ChatType == "p2p", thread)
 			if err != nil {
 				return fmt.Errorf("未能核对钉钉原会话")
 			}
@@ -381,7 +382,7 @@ func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner strin
 		if snap := m.oauth.TokenSnapshot(); snap == nil || snap.OpenID != owner {
 			return fmt.Errorf("飞书账号已变化")
 		}
-		history, err := m.oauth.ListChatMessagesAsUser(ctx, tok, brand, d.ChatID, 30)
+		history, err := m.oauth.ListConversationAsUser(ctx, tok, brand, d.ChatID, thread, 30, 0)
 		if err != nil {
 			return fmt.Errorf("未能核对原会话")
 		}
@@ -460,7 +461,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 	if d.RouteKind != dec.Route || !dec.Personal {
 		return fmt.Errorf("托管计划不匹配")
 	}
-	if err = m.fresh(ctx, d, p.Owner); err != nil {
+	if err = m.fresh(ctx, d, p.Owner, p.ThreadID); err != nil {
 		return err
 	}
 	if d.Mode == "todo" || d.Mode == "draft_todo" {
@@ -501,7 +502,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 			if !freshBot.EnableWrite {
 				return fmt.Errorf("写入权限已停用")
 			}
-			if err := m.fresh(ctx, d, p.Owner); err != nil {
+			if err := m.fresh(ctx, d, p.Owner, p.ThreadID); err != nil {
 				return err
 			}
 		} else if !freshBot.EnableRead {
@@ -522,7 +523,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 	if _, err = m.currentBot(d, p); err != nil {
 		return err
 	}
-	if err = m.fresh(ctx, d, p.Owner); err != nil {
+	if err = m.fresh(ctx, d, p.Owner, p.ThreadID); err != nil {
 		return err
 	}
 	if d.TodoID != "" {

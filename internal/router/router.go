@@ -46,9 +46,6 @@ type Router struct {
 	runMu sync.Mutex
 	turns []*activeTurn
 
-	resetMu   sync.Mutex
-	chatReset map[string]time.Time
-
 	recallMu sync.Mutex
 	recalled map[string]time.Time
 
@@ -103,7 +100,6 @@ func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, cls
 		readSem:          make(chan struct{}, rCap),
 		writeSem:         make(chan struct{}, wCap),
 		workLocks:        make(map[string]*sync.Mutex),
-		chatReset:        make(map[string]time.Time),
 		recalled:         make(map[string]time.Time),
 		ctxBuf:           newGroupContextBuffer(defaultContextBucketCap),
 		a2aStreak:        make(map[string]peerBotStreak),
@@ -218,6 +214,9 @@ func (r *Router) HandleMessageRecall(botID, chatID, messageID string) {
 	r.debouncer.RemoveByMessageID(bid, chatID, messageID)
 	r.ctxBuf.RemoveByMessageID(bid, chatID, messageID)
 	if messageID != "" {
+		if err := r.store.ExcludeRecalledTurn(bid, chatID, messageID); err != nil {
+			log.Printf("更新撤回消息的上下文失败：%v", err)
+		}
 		r.store.RecallPersonal(chatID, messageID)
 		now := time.Now()
 		r.recallMu.Lock()
@@ -833,80 +832,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 	}
 	merged = true
 
-	// Fetch quoted reply chain (prefer inline QuotedText from DingTalk, else walk parent_id chain via API)
-	quotedText := strings.TrimSpace(msg.QuotedText)
-	quoteTargetID := msg.ParentID
-	if quoteTargetID == "" && existing == nil && msg.RootID != "" {
-		quoteTargetID = msg.RootID
-	}
-	if quotedText == "" && client != nil && quoteTargetID != "" {
-		chain, qAtts, err := client.GetReplyChain(ctx, quoteTargetID, 6, attachDir)
-		if len(qAtts) > 0 {
-			attachments = append(attachments, qAtts...)
-		}
-		if err == nil && len(chain) > 0 {
-			quotedText = formatReplyChain(chain)
-			for _, hm := range chain {
-				if hm.MessageID != "" {
-					excludeIDs[hm.MessageID] = struct{}{}
-				}
-			}
-		} else if err != nil && len(qAtts) == 0 {
-			if qText, qType, qRaw, err2 := client.GetMessageDetail(ctx, quoteTargetID); err2 == nil {
-				quotedText = strings.TrimSpace(qText)
-				excludeIDs[quoteTargetID] = struct{}{}
-				if qType == "image" || qType == "file" || qType == "post" {
-					qAtts2 := client.DownloadAttachments(ctx, quoteTargetID, qType, qRaw, attachDir)
-					attachments = append(attachments, qAtts2...)
-				}
-			}
-		}
-	}
-
-	// Build group/thread prior context (memory buffer first, Feishu im/v1/messages API fallback when empty on new session)
-	chatContext := ""
-	bucketKey := contextBucketKey(bot.BotID, msg.ChatID, conversationThread(msg))
-	beforeMs := historyBeforeMs(batch)
-	var selected map[uint64]struct{}
-	if !isP2P && beforeMs > 0 {
-		var historyItems []im.HistoryMessage
-		historyItems, selected = r.ctxBuf.SnapshotBefore(bucketKey, beforeMs)
-		if len(historyItems) == 0 && existing == nil && client != nil {
-			containerType := "chat"
-			containerID := msg.ChatID
-			if strings.TrimSpace(msg.ThreadID) != "" {
-				containerType = "thread"
-				containerID = msg.ThreadID
-			}
-			hCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			if fetched, err := client.ListRecentMessages(hCtx, containerType, containerID, 15, beforeMs); err == nil && len(fetched) > 0 {
-				r.resetMu.Lock()
-				resetAt := r.chatReset[bucketKey]
-				r.resetMu.Unlock()
-				if !resetAt.IsZero() {
-					cutMs := resetAt.UnixMilli()
-					filtered := make([]im.HistoryMessage, 0, len(fetched))
-					for _, hm := range fetched {
-						if hm.CreateTimeMs > cutMs {
-							filtered = append(filtered, hm)
-						}
-					}
-					fetched = filtered
-				}
-				historyItems = fetched
-			}
-			cancel()
-		}
-		chatContext = formatHistoryContext(historyItems, excludeIDs, defaultHistoryMaxChars)
-	}
-	consumeContext := func() {
-		r.ctxBuf.Consume(bucketKey, selected)
-	}
-
-	// 同一话题的收发只保存一次；分类、闲聊、工作模式切换从同一个数据源取历史。
 	memoryThread := conversationThread(msg)
-	prior := r.store.RecentTurns(bot.BotID, msg.ChatID, memoryThread, "", 0, float64(beforeMs)/1000, 4)
-	priorChatMemory := formatTurns(prior, 2400)
 	// Non-blocking Typing emoji ACK (Feishu eyes / DingTalk 🤔 思考中)
 	var ack *im.TypingReactionAck
 	if r.cfg.Policy.TypingAckEnabled && (isP2P || isMentioned) {
@@ -942,7 +868,17 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		return
 	}
 
-	classifierContext := strings.TrimSpace(chatContext + "\n" + priorChatMemory)
+	// 只取一次历史，分类与实际执行共享同一时间截面。
+	beforeMs := historyBeforeMs(batch)
+	afterMs, err := r.store.HistoryResetMS(bot.BotID, msg.ChatID, memoryThread)
+	if err != nil {
+		review.Note = "无法确认上下文重置时间"
+		return
+	}
+	quotedText, quotedMedia := r.quotedHistory(ctx, client, msg, attachDir, afterMs, beforeMs, excludeIDs)
+	attachments = append(attachments, quotedMedia...)
+	bucketKey := contextBucketKey(bot.BotID, msg.ChatID, memoryThread)
+	chatContext := r.recentContext(ctx, bot, client, msg, bucketKey, afterMs, beforeMs, excludeIDs)
 	workChatContext := chatContext
 	attachments = im.MergeAttachments(attachments)
 
@@ -953,7 +889,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 		ChatName:      chatName,
 		Text:          cleanText,
 		SenderName:    senderName,
-		RecentContext: classifierContext,
+		RecentContext: chatContext,
 		QuotedText:    quotedText,
 		Attachments:   attachments,
 		IsMentioned:   isMentioned,
@@ -1088,14 +1024,12 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 				title = existing.Title
 			}
 			reason = strings.TrimSpace(existingNote + " " + reason)
-		} else if priorChatMemory != "" {
-			workChatContext = strings.TrimSpace(workChatContext + "\n【近期对话背景】\n" + priorChatMemory)
 		}
 		if access == "write" && !isOwner {
 			r.requestWriteApproval(ctx, bot, client, msg, cleanText, quotedText, workChatContext, attachments, senderName, chatName, title, workID)
 			return
 		}
-		r.executeWorkTurn(ctx, turn, bot, client, msg, cleanText, quotedText, workChatContext, consumeContext, attachments, senderName, chatName, isOwner, access, title, existing, reason, "")
+		r.executeWorkTurn(ctx, turn, bot, client, msg, cleanText, quotedText, workChatContext, attachments, senderName, chatName, isOwner, access, title, existing, reason, "")
 	}
 	switch dec.Route {
 	case "casual":
@@ -1109,12 +1043,11 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			botMemesOn = *bot.MemesEnabled
 		}
 		allowMeme := botMemesOn && client != nil
-		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, "chat:"+msg.ChatID+":casual:"+memoryThread, senderName, inText, classifierContext, attachments, dec, allowMeme)
+		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, "chat:"+msg.ChatID+":casual:"+memoryThread, senderName, inText, chatContext, attachments, dec, allowMeme)
 		if ctx.Err() != nil || r.isRecalled(msg.MessageID) {
 			review.Status, review.Note = "cancelled", "执行期间任务已取消或消息已撤回"
 			return
 		}
-		consumeContext()
 		reply := casualRes.Reply
 		memeQuery := casualRes.MemeQuery
 		status := "done"
@@ -1463,7 +1396,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 			go func() {
 				notice := fmt.Sprintf("%s%s已批准审批单 `%s`，正在工作区开始执行，完成后会直接回复结果。", mention, ownerLabel, appr.ActionID)
 				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
-				r.executeWorkTurn(r.baseCtx, nil, bot, client, msg, cleanText, quotedText, chatContext, nil, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID)
+				r.executeWorkTurn(r.baseCtx, nil, bot, client, msg, cleanText, quotedText, chatContext, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID)
 			}()
 		}
 	}

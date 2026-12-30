@@ -52,6 +52,7 @@ type DWSChatItem struct {
 }
 
 type DWSMessage struct {
+	ThreadID         string
 	RootID, ParentID string
 	MessageID        string
 	ChatID           string
@@ -345,13 +346,28 @@ func DWSSearchUsers(ctx context.Context, bin, query string) ([]DWSChatItem, erro
 }
 
 func dwsMessageRef(it map[string]any) DWSMessage {
-	return DWSMessage{
+	msg := DWSMessage{
+		ThreadID:  strField(it, "openConvThreadId"),
 		MessageID: firstNonEmpty(strField(it, "openMessageId"), strField(it, "messageId"), strField(it, "msgId"), strField(it, "id")),
 		RootID:    firstNonEmpty(strField(it, "openConvThreadId"), strField(it, "rootMessageId"), strField(it, "threadId")),
 		ParentID:  firstNonEmpty(strField(it, "parentMessageId"), strField(firstMap(it, "quotedMessage"), "messageId")),
 		SenderID:  firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenDingTalkId"), strField(it, "senderOpenId")),
 		CreateMs:  parseDWSCreateMs(it),
 	}
+	msg.ChatID = firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
+	msg.SenderType = strField(it, "senderType")
+	msg.SenderName = firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), strField(it, "sender"), msg.SenderID)
+	msg.ChatName = firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), strField(it, "title"), msg.ChatID)
+	msg.MessageType, msg.HasMedia = detectDWSMedia(it)
+	msg.Text = firstNonEmpty(strField(it, "text"), strField(it, "content"), strField(it, "summary"), strField(firstMap(it, "content"), "text"))
+	if msg.Text == "" && msg.HasMedia {
+		if msg.MessageType == "file" {
+			msg.Text = "[文件]"
+		} else {
+			msg.Text = "[图片]"
+		}
+	}
+	return msg
 }
 
 // 登录信息使用员工 ID，消息可能使用同一账号的开放 ID。仅在当前组织内映射。
@@ -406,7 +422,7 @@ func DWSListMessages(ctx context.Context, bin string, start, end time.Time) ([]D
 	seen := map[string]bool{}
 	for _, it := range items {
 		msg := dwsMessageRef(it)
-		msg.ChatID = firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
+
 		if msg.MessageID == "" || msg.ChatID == "" || msg.CreateMs <= 0 {
 			return nil, fmt.Errorf("钉钉消息缺少标识或时间")
 		}
@@ -436,18 +452,6 @@ func DWSListMessages(ctx context.Context, bin string, start, end time.Time) ([]D
 			id := firstNonEmpty(strField(u, "staffId"), strField(u, "openDingTalkId"), strField(u, "userId"), strField(u, "dingtalkId"))
 			if id != "" {
 				msg.Mentions = append(msg.Mentions, im.Mention{OpenID: id, Name: strField(u, "name")})
-			}
-		}
-		msg.SenderType = strField(it, "senderType")
-		msg.SenderName = firstNonEmpty(strField(it, "senderName"), strField(it, "senderNick"), strField(it, "sender"), msg.SenderID)
-		msg.ChatName = firstNonEmpty(strField(it, "conversationTitle"), strField(it, "chatName"), strField(it, "title"), msg.ChatID)
-		msg.MessageType, msg.HasMedia = detectDWSMedia(it)
-		msg.Text = firstNonEmpty(strField(it, "text"), strField(it, "content"), strField(it, "summary"), strField(firstMap(it, "content"), "text"))
-		if msg.Text == "" && msg.HasMedia {
-			if msg.MessageType == "file" {
-				msg.Text = "[文件]"
-			} else {
-				msg.Text = "[图片]"
 			}
 		}
 		out = append(out, msg)
@@ -493,16 +497,20 @@ func DWSReviewCards(ctx context.Context, bin string, ids []string) ([]im.ReviewC
 	return cards, nil
 }
 
-// 对待审批请求只回看目标会话，防止审批期间本人已回复或原消息撤回。
-func DWSRecent(ctx context.Context, bin, cid, sender string, dm bool) ([]DWSMessage, error) {
-	target := []string{"--conversation-id", cid}
-	if dm {
-		target = []string{"--user", sender}
-		if strings.HasPrefix(cid, "user:") {
-			target = []string{"--open-dingtalk-id", strings.TrimPrefix(cid, "user:")}
-		}
+// 读取目标会话，用于上下文与审批前的消息有效性检查。
+func DWSConversation(ctx context.Context, bin, cid, sender string, dm bool, thread string) ([]DWSMessage, error) {
+	args := []string{"chat", "message", "list"}
+	switch {
+	case dm && strings.HasPrefix(cid, "user:"):
+		args = append(args, "--open-dingtalk-id", strings.TrimPrefix(cid, "user:"))
+	case dm:
+		args = append(args, "--user", sender)
+	case thread != "":
+		args = []string{"chat", "thread", "list-replies", "--conversation-id", cid, "--topic-id", thread}
+	default:
+		args = append(args, "--conversation-id", cid)
 	}
-	raw, err := runDWS(ctx, bin, "chat", "message", "list", target[0], target[1], "--limit", "30", "--no-reactions", "--format", "json")
+	raw, err := runDWS(ctx, bin, append(args, "--limit", "30", "--format", "json")...)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +519,18 @@ func DWSRecent(ctx context.Context, bin, cid, sender string, dm bool) ([]DWSMess
 		if boolField(it, "recalled") || boolField(it, "deleted") {
 			continue
 		}
-		out = append(out, dwsMessageRef(it))
+		msg := dwsMessageRef(it)
+		if msg.ChatID != "" && msg.ChatID != cid && !strings.HasPrefix(cid, "user:") {
+			continue
+		}
+		msg.ChatID = cid
+		if thread != "" && !dm {
+			if msg.ThreadID != "" && msg.ThreadID != thread {
+				continue
+			}
+			msg.ThreadID, msg.RootID = thread, thread
+		}
+		out = append(out, msg)
 	}
 	return out, nil
 }
@@ -844,7 +863,7 @@ func extractArrayPayload(raw []byte) []map[string]any {
 		}
 		return arr
 	}
-	for _, k := range []string{"messages", "items", "users", "conversations", "chats", "data", "list", "results"} {
+	for _, k := range []string{"messages", "replies", "items", "users", "conversations", "chats", "data", "list", "results"} {
 		if rawList, ok := obj[k].([]any); ok && len(rawList) > 0 {
 			out := make([]map[string]any, 0, len(rawList))
 			for _, elem := range rawList {
@@ -855,7 +874,7 @@ func extractArrayPayload(raw []byte) []map[string]any {
 			return out
 		}
 		if sub, ok := obj[k].(map[string]any); ok {
-			for _, sk := range []string{"items", "users", "messages", "conversations", "chats", "list"} {
+			for _, sk := range []string{"items", "users", "messages", "replies", "conversations", "chats", "list"} {
 				if rawList, ok := sub[sk].([]any); ok {
 					out := make([]map[string]any, 0, len(rawList))
 					for _, elem := range rawList {

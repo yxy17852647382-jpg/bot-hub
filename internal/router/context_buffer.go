@@ -1,30 +1,27 @@
 package router
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/im"
 )
 
 const (
 	defaultContextBucketCap = 20
 	maxContextBuckets       = 256
-	defaultHistoryMaxChars  = 6000
 )
 
-type bufferedHistoryItem struct {
-	seq uint64
-	msg im.HistoryMessage
-}
-
-// groupContextBuffer 按群聊/话题分桶缓存未 @ 机器人的前置消息，
-// 在机器人被触发时一次性注入 Prompt 并按单调序号精确消费，避免误删并发新消息或无限增长。
+// 只缓存机器人实际收到的群聊和话题消息，按范围滚动保留，供平台回查缺失时补充。
 type groupContextBuffer struct {
 	mu      sync.Mutex
-	buckets map[string][]bufferedHistoryItem
+	buckets map[string][]im.HistoryMessage
 	touched map[string]uint64
 	seq     uint64
 	cap     int
@@ -35,7 +32,7 @@ func newGroupContextBuffer(bucketCap int) *groupContextBuffer {
 		bucketCap = defaultContextBucketCap
 	}
 	return &groupContextBuffer{
-		buckets: make(map[string][]bufferedHistoryItem),
+		buckets: make(map[string][]im.HistoryMessage),
 		touched: make(map[string]uint64),
 		cap:     bucketCap,
 	}
@@ -57,13 +54,13 @@ func (b *groupContextBuffer) Remember(bucketKey string, msg im.HistoryMessage) {
 	list := b.buckets[bucketKey]
 	if msg.MessageID != "" {
 		for _, existing := range list {
-			if existing.msg.MessageID == msg.MessageID {
+			if existing.MessageID == msg.MessageID {
 				return
 			}
 		}
 	}
 	b.seq++
-	list = append(list, bufferedHistoryItem{seq: b.seq, msg: msg})
+	list = append(list, msg)
 	if len(list) > b.cap {
 		list = list[len(list)-b.cap:]
 	}
@@ -85,45 +82,10 @@ func (b *groupContextBuffer) Remember(bucketKey string, msg im.HistoryMessage) {
 	}
 }
 
-// 消息入缓存的顺序可能与平台发送顺序不同，只消费本次实际选中的记录。
-func (b *groupContextBuffer) SnapshotBefore(bucketKey string, beforeMs int64) ([]im.HistoryMessage, map[uint64]struct{}) {
-	if b == nil || bucketKey == "" || beforeMs <= 0 {
-		return nil, nil
-	}
+func (b *groupContextBuffer) Snapshot(bucketKey string) []im.HistoryMessage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var out []im.HistoryMessage
-	selected := make(map[uint64]struct{})
-	for _, it := range b.buckets[bucketKey] {
-		if it.msg.CreateTimeMs <= 0 || it.msg.CreateTimeMs >= beforeMs {
-			continue
-		}
-		out = append(out, it.msg)
-		selected[it.seq] = struct{}{}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].CreateTimeMs < out[j].CreateTimeMs })
-	return out, selected
-}
-
-func (b *groupContextBuffer) Consume(bucketKey string, selected map[uint64]struct{}) {
-	if b == nil || len(selected) == 0 {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	list := b.buckets[bucketKey]
-	kept := list[:0]
-	for _, it := range list {
-		if _, used := selected[it.seq]; !used {
-			kept = append(kept, it)
-		}
-	}
-	if len(kept) == 0 {
-		delete(b.buckets, bucketKey)
-		delete(b.touched, bucketKey)
-		return
-	}
-	b.buckets[bucketKey] = kept
+	return slices.Clone(b.buckets[bucketKey])
 }
 
 func (b *groupContextBuffer) RemoveByMessageID(botID, chatID, messageID string) {
@@ -142,7 +104,7 @@ func (b *groupContextBuffer) RemoveByMessageID(botID, chatID, messageID string) 
 		filtered := list[:0]
 		changed := false
 		for _, it := range list {
-			if it.msg.MessageID == messageID {
+			if it.MessageID == messageID {
 				changed = true
 				continue
 			}
@@ -166,91 +128,73 @@ func (b *groupContextBuffer) Reset(key string) {
 	delete(b.touched, key)
 }
 
-// formatHistoryContext 将历史消息列表按时间正序格式化为紧凑上下文块，
-// 超出 maxChars 时优先保留最新的消息。
-func formatHistoryContext(items []im.HistoryMessage, excludeIDs map[string]struct{}, maxChars int) string {
-	if len(items) == 0 {
-		return ""
+// 引用与主帖单独保留，不受最近消息条数限制。
+func (r *Router) quotedHistory(ctx context.Context, client im.Client, msg im.IncomingMessage, dir string, after, before int64, exclude map[string]struct{}) (string, []im.Attachment) {
+	if msg.QuotedText != "" {
+		if r.isRecalled(msg.ParentID) {
+			return "", nil
+		}
+		if msg.ParentID != "" {
+			exclude[msg.ParentID] = struct{}{}
+		}
+		return r.RedactReviewText(msg.QuotedText), nil
 	}
-	if maxChars <= 0 {
-		maxChars = defaultHistoryMaxChars
+	if client == nil || (msg.ParentID == "" && msg.RootID == "") {
+		return "", nil
 	}
-	var lines []string
-	for _, it := range items {
-		if it.MessageID != "" {
-			if _, skip := excludeIDs[it.MessageID]; skip {
+	var quoted []im.HistoryMessage
+	var media []im.Attachment
+	for _, id := range []string{msg.ParentID, msg.RootID} {
+		if _, ok := exclude[id]; id == "" || ok || r.isRecalled(id) {
+			continue
+		}
+		chain, atts, _ := client.GetReplyChain(ctx, id, 6, dir)
+		prev := len(quoted)
+		for _, h := range chain {
+			if _, ok := exclude[h.MessageID]; ok || r.isRecalled(h.MessageID) || h.CreateTimeMs <= after || h.CreateTimeMs >= before || h.UpdatedMS >= before || !msg.InHistory(h) {
 				continue
 			}
+			exclude[h.MessageID] = struct{}{}
+			quoted = append(quoted, h)
 		}
-		text := strings.TrimSpace(it.Text)
-		if text == "" {
-			continue
+		if len(media) == 0 && len(chain) > 0 && len(chain) == len(quoted)-prev {
+			media = atts
 		}
-		name := strings.TrimSpace(it.SenderName)
-		if name == "" {
-			if it.SenderType == "app" {
-				name = "机器人"
-			} else {
-				name = it.SenderID
-			}
-		}
-		if name == "" {
-			name = "成员"
-		}
-		lines = append(lines, fmt.Sprintf("- %s：%s", name, text))
 	}
-	if len(lines) == 0 {
-		return ""
-	}
-
-	// 从最新消息反向累积，保证不超过 maxChars 字符上限
-	var kept []string
-	totalRunes := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		lineRunes := len([]rune(lines[i])) + 1
-		if totalRunes+lineRunes > maxChars && len(kept) > 0 {
-			break
-		}
-		if lineRunes > maxChars {
-			runes := []rune(lines[i])
-			kept = append(kept, string(runes[:maxChars])+"…")
-			break
-		}
-		kept = append(kept, lines[i])
-		totalRunes += lineRunes
-	}
-	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
-		kept[i], kept[j] = kept[j], kept[i]
-	}
-	return "【群聊/话题前置上下文（仅供参考）】\n" + strings.Join(kept, "\n")
+	sort.SliceStable(quoted, func(i, j int) bool { return quoted[i].CreateTimeMs < quoted[j].CreateTimeMs })
+	return r.RedactReviewText(im.FormatHistory(quoted, 6000)), media
 }
 
-// formatReplyChain 将引用回复链按时间正序格式化为文本。
-func formatReplyChain(chain []im.HistoryMessage) string {
-	if len(chain) == 0 {
-		return ""
+func (r *Router) recentContext(ctx context.Context, bot config.BotConfig, client im.Client, msg im.IncomingMessage, bucket string, after, before int64, exclude map[string]struct{}) string {
+	items := r.ctxBuf.Snapshot(bucket)
+	// 已送达的本机对话可在平台不支持回查或权限不足时补齐上下文。
+	prior := r.store.RecentTurns(bot.BotID, msg.ChatID, conversationThread(msg), "", float64(after)/1000, float64(before)/1000, im.HistoryLimit)
+	for _, t := range prior {
+		items = append(items,
+			im.HistoryMessage{MessageID: t.TriggerMessageID, RootID: conversationThread(msg), ThreadID: msg.ThreadID, SenderName: t.SenderName, Text: t.TriggerText, CreateTimeMs: int64(t.CreatedAt * 1000)},
+			im.HistoryMessage{MessageID: t.SentMessageID, RootID: conversationThread(msg), ThreadID: msg.ThreadID, SenderName: bot.Name, SenderType: "app", Text: t.ReplyText, CreateTimeMs: int64(t.RepliedAt * 1000)})
 	}
-	if len(chain) == 1 {
-		return strings.TrimSpace(chain[0].Text)
-	}
-	var lines []string
-	for i, it := range chain {
-		text := strings.TrimSpace(it.Text)
-		if text == "" {
-			continue
+	if client != nil && before > after {
+		kind, id := "chat", msg.ChatID
+		if msg.ChatType == "group" && msg.ThreadID != "" {
+			kind, id = "thread", msg.ThreadID
 		}
-		name := strings.TrimSpace(it.SenderName)
-		if name == "" {
-			if it.SenderType == "app" {
-				name = "机器人"
-			} else {
-				name = it.SenderID
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		fetched, _ := client.ListRecentMessages(hctx, kind, id, im.HistoryLimit, before)
+		cancel()
+		for _, h := range fetched {
+			// 私聊中的管理通知、密钥和审批卡不能进入历史，只从本地已完成的对话恢复机器人回答。
+			if msg.ChatType == "p2p" && ((im.IsBotSender(h.SenderType, h.SenderID) && h.SenderID != msg.SenderOpenID) || webCmdRe.MatchString(strings.TrimSpace(h.Text))) {
+				continue
 			}
+			items = append(items, h)
 		}
-		if name == "" {
-			name = "成员"
-		}
-		lines = append(lines, fmt.Sprintf("%d. [%s] %s", i+1, name, text))
 	}
-	return strings.Join(lines, "\n")
+	for _, h := range items {
+		if r.isRecalled(h.MessageID) {
+			exclude[h.MessageID] = struct{}{}
+		}
+	}
+	rows := msg.RecentHistory(items, after, before, exclude)
+	return r.RedactReviewText(im.FormatHistory(rows, im.HistoryBudget))
 }

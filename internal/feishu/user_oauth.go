@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -523,6 +524,7 @@ func (s *UserOAuthStore) SearchUsers(ctx context.Context, token, brand, query st
 type UserSearchMessage struct {
 	RootID, ParentID string
 	ThreadID         string
+	UpdatedMS        int64
 	MessageID        string
 	ChatID           string
 	ChatType         string
@@ -553,7 +555,7 @@ func (s *UserOAuthStore) MessageAvailable(ctx context.Context, token, brand, cha
 }
 
 func (s *UserOAuthStore) getMessageDetailAsUser(ctx context.Context, token, openBase, messageID, fallbackChatType string) (*UserSearchMessage, error) {
-	u := openBase + "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "?user_id_type=open_id&with_sender_name=true"
+	u := openBase + "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "?user_id_type=open_id&with_sender_name=true&card_msg_content_type=raw_card_content"
 	res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
 	if err != nil {
 		return nil, err
@@ -609,7 +611,12 @@ func parseUserMessage(m map[string]any, messageID, fallbackChatType string) (*Us
 	root, _ := m["root_id"].(string)
 	parent, _ := m["parent_id"].(string)
 	thread, _ := m["thread_id"].(string)
+	var updated int64
+	if m["updated"] == true {
+		updated = parseFeishuTimestampMs(m["update_time"])
+	}
 	return &UserSearchMessage{
+		UpdatedMS: updated,
 		ThreadID:  thread,
 		MessageID: messageID,
 		RootID:    root, ParentID: parent,
@@ -648,87 +655,83 @@ func parseFeishuTimestampMs(v any) int64 {
 	return 0
 }
 
-// ListChatMessagesAsUser fetches the most recent bidirectional messages in a chat using user_access_token,
-// returning them in chronological (oldest-first) order for context injection and owner-reply detection.
+// 历史里的卡片只读取可见正文，不执行卡片指令。
+func historyText(kind, raw string, mentions []Mention) string {
+	if kind == "interactive" {
+		if text := reviewCardText(raw, mentions); text != "" {
+			return text
+		}
+	}
+	return extractMessageText(kind, raw, mentions)
+}
+
 func (s *UserOAuthStore) ListChatMessagesAsUser(ctx context.Context, token, brand, chatID string, limit int) ([]UserSearchMessage, error) {
-	cid := strings.TrimSpace(chatID)
-	if cid == "" || strings.HasPrefix(cid, "open:") || strings.HasPrefix(cid, "dt:") {
+	return s.ListConversationAsUser(ctx, token, brand, chatID, "", limit, 0)
+}
+
+// 保留触发消息之后的记录供本人回复检测使用，模型上下文另按本轮开始时间截断。
+func (s *UserOAuthStore) ListConversationAsUser(ctx context.Context, token, brand, chatID, threadID string, limit int, beforeMs int64) ([]UserSearchMessage, error) {
+	if chatID == "" || strings.HasPrefix(chatID, "open:") || strings.HasPrefix(chatID, "dt:") {
 		return nil, nil
 	}
 	if limit <= 0 || limit > 30 {
-		limit = 15
+		limit = im.HistoryLimit
 	}
-	_, openBase := oauthDomains(brand)
-	u := fmt.Sprintf("%s/open-apis/im/v1/messages?container_id_type=chat&container_id=%s&page_size=%d&sort_type=ByCreateTimeDesc",
-		openBase, url.QueryEscape(cid), limit)
-	res, err := s.doUserJSON(ctx, http.MethodGet, u, token, nil)
-	if err != nil {
-		return nil, err
+	_, base := oauthDomains(brand)
+	q := url.Values{"container_id_type": {"chat"}, "container_id": {chatID}, "page_size": {strconv.Itoa(limit)}, "sort_type": {"ByCreateTimeDesc"},
+		"user_id_type": {"open_id"}, "with_sender_name": {"true"}, "card_msg_content_type": {"raw_card_content"}}
+	if threadID != "" {
+		q.Set("container_id_type", "thread")
+		q.Set("container_id", threadID)
 	}
-	data, _ := res["data"].(map[string]any)
-	rawItems, _ := data["items"].([]any)
-	out := make([]UserSearchMessage, 0, len(rawItems))
-	for i := len(rawItems) - 1; i >= 0; i-- {
-		m, ok := rawItems[i].(map[string]any)
-		if !ok {
-			continue
+	var out []UserSearchMessage
+	earlier := 0
+	for page := 0; page < 3; page++ {
+		res, err := s.doUserJSON(ctx, http.MethodGet, base+"/open-apis/im/v1/messages?"+q.Encode(), token, nil)
+		if err != nil {
+			return nil, err
 		}
-		if deleted, _ := m["deleted"].(bool); deleted {
-			continue
-		}
-		mid, _ := m["message_id"].(string)
-		msgType, _ := m["msg_type"].(string)
-		bodyMap, _ := m["body"].(map[string]any)
-		contentRaw, _ := bodyMap["content"].(string)
-		var mentions []Mention
-		if rawMentions, ok := m["mentions"].([]any); ok {
-			for _, item := range rawMentions {
-				mm, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				key, _ := mm["key"].(string)
-				name, _ := mm["name"].(string)
-				oid, _ := mm["id"].(string)
-				if oid == "" {
-					if idMap, ok := mm["id"].(map[string]any); ok {
-						oid, _ = idMap["open_id"].(string)
-					}
-				}
-				mentions = append(mentions, Mention{Key: key, OpenID: oid, Name: name})
+		data, _ := res["data"].(map[string]any)
+		rawItems, _ := data["items"].([]any)
+		for _, raw := range rawItems {
+			m, _ := raw.(map[string]any)
+			mid, _ := m["message_id"].(string)
+			msg, err := parseUserMessage(m, mid, "")
+			if err != nil || msg == nil || mid == "" || msg.ChatID != chatID {
+				continue
+			}
+			if msg.MessageType == "interactive" {
+				msg.Text = historyText(msg.MessageType, msg.ContentRaw, msg.Mentions)
+			}
+			if msg.Text == "" && len(ExtractMediaRefs(msg.MessageType, msg.ContentRaw)) > 0 {
+				msg.Text = "[附件]"
+			}
+			out = append(out, *msg)
+			if msg.CreateTimeMs < beforeMs {
+				earlier++
 			}
 		}
-		text := strings.TrimSpace(extractMessageText(msgType, contentRaw, mentions))
-		if text == "" && len(ExtractMediaRefs(msgType, contentRaw)) == 0 {
-			continue
+		next, _ := data["page_token"].(string)
+		if beforeMs <= 0 || earlier >= im.HistoryLimit || data["has_more"] != true || next == "" {
+			break
 		}
-		if text == "" {
-			if msgType == "file" {
-				text = "[文件]"
-			} else {
-				text = "[图片]"
-			}
-		}
-		senderMap, _ := m["sender"].(map[string]any)
-		senderID, _ := senderMap["id"].(string)
-		senderType, _ := senderMap["sender_type"].(string)
-		root, _ := m["root_id"].(string)
-		parent, _ := m["parent_id"].(string)
-		out = append(out, UserSearchMessage{
-			RootID: root, ParentID: parent,
-			MessageID:    mid,
-			ChatID:       cid,
-			SenderOpenID: senderID,
-			SenderName:   senderID,
-			SenderType:   senderType,
-			MessageType:  msgType,
-			ContentRaw:   contentRaw,
-			Text:         text,
-			Mentions:     mentions,
-			CreateTimeMs: parseFeishuTimestampMs(m["create_time"]),
-		})
+		q.Set("page_token", next)
 	}
+	slices.Reverse(out)
 	return out, nil
+}
+
+// 话题过长时主帖、直接引用可能不在最近一页。按本人权限补取，并核对会话归属。
+func (s *UserOAuthStore) HistoryMessageAsUser(ctx context.Context, token, brand, chatID, messageID string) *UserSearchMessage {
+	_, base := oauthDomains(brand)
+	msg, err := s.getMessageDetailAsUser(ctx, token, base, messageID, "")
+	if err != nil || msg == nil || msg.ChatID != chatID {
+		return nil
+	}
+	if msg.MessageType == "interactive" {
+		msg.Text = historyText(msg.MessageType, msg.ContentRaw, msg.Mentions)
+	}
+	return msg
 }
 
 // DownloadAttachmentsAsUser downloads images/files referenced in a Feishu message using the

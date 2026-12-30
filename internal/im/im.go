@@ -97,6 +97,8 @@ type ChatSummary struct {
 
 // HistoryMessage 表示一条可用于上下文注入的历史或引用消息。
 type HistoryMessage struct {
+	UpdatedMS    int64
+	ChatID       string
 	MessageID    string
 	ParentID     string
 	RootID       string

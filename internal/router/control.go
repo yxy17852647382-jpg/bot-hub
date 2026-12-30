@@ -216,9 +216,6 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 	}
 	bucket := contextBucketKey(bot.BotID, msg.ChatID, thread)
 	r.ctxBuf.Reset(bucket)
-	r.resetMu.Lock()
-	r.chatReset[bucket] = time.Now()
-	r.resetMu.Unlock()
 	return "已开启新话题，后续对话将使用全新上下文。"
 }
 

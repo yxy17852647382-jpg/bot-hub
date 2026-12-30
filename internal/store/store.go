@@ -90,6 +90,10 @@ func (s *Store) Publish(eventType string, data any) {
 func (s *Store) initSchema() error {
 	stmts := []string{
 		reviewCardSchema,
+		`CREATE TABLE IF NOT EXISTS history_resets (
+			bot_id TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', thread_key TEXT NOT NULL DEFAULT '',
+			reset_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot_id,chat_id,thread_key)
+		)`,
 		`CREATE INDEX IF NOT EXISTS idx_feishu_review_due ON feishu_review(next_at) WHERE next_at>0`,
 		`CREATE INDEX IF NOT EXISTS idx_feishu_review_root ON feishu_review(bot_id,chat_id,root_id)`,
 		`CREATE TABLE IF NOT EXISTS intent_events (
@@ -686,6 +690,11 @@ func (s *Store) ResetTopic(botID, chatID, thread, workID string, wholeDM bool) e
 	}
 	if _, err = tx.Exec(`UPDATE conversation_turns SET in_context=0 WHERE bot_id=? AND chat_id=? AND in_context=1
 		AND (? OR (?<>'' AND work_id=?) OR (?<>'' AND thread_key=? AND work_id=''))`, botID, chatID, wholeDM, workID, workID, thread, thread); err != nil {
+		return err
+	}
+	// 主动回查平台历史时也要尊重 /new，包括服务重启之后。
+	if _, err = tx.Exec(`INSERT OR REPLACE INTO history_resets(bot_id,chat_id,thread_key,reset_ms) VALUES(?,?,?,?)`,
+		botID, chatID, thread, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err == nil {
