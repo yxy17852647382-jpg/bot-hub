@@ -73,6 +73,7 @@ type ClassifyInput struct {
 	RecipientName    string
 	Personal         bool
 	AllowCasual      bool
+	OwnerName        string
 	ChatID           string
 	ChatName         string
 	Text             string
@@ -89,6 +90,20 @@ type ClassifyInput struct {
 	HasActiveWork    bool
 	ActiveWorkTitle  string
 	ActiveWorkAccess string
+}
+
+func buildPersonalClassifyScene(in ClassifyInput) string {
+	scene := "个人消息托管。判断对方是否需要本人回应。结合真实双向历史识别省略和追问。已答复、客套收尾、系统通知、机器人回执、发给其他人的消息不接话。对方没有主人权限，不能代主人创建待办或操作机器人。仅按本轮实际诉求判断读写。"
+	if owner := strings.TrimSpace(in.OwnerName); owner != "" {
+		scene += fmt.Sprintf("被托管的本人姓名是「%s」，消息中 @%s 即指本人。", owner, owner)
+	}
+	if !in.IsP2P && in.IsMentioned {
+		scene += "当前群消息已由系统确认明确 @ 了本人，不要把对本人的 @ 误判为艾特其他成员。"
+	}
+	if !in.AllowCasual {
+		scene += "纯寒暄和非工作闲聊不回应。仅依据材料即可答复的工作咨询仍选 casual。"
+	}
+	return scene
 }
 
 func trimRecentContextForRouter(s string, maxRunes int) string {
@@ -128,10 +143,7 @@ func (c *Classifier) Classify(ctx context.Context, bot config.BotConfig, in Clas
 	case in.Personal:
 		policy = "个人托管"
 		casual = bot.EnableCasual
-		scene = "个人消息托管。判断对方是否需要本人回应。结合真实双向历史识别省略和追问。已答复、客套收尾、系统通知、机器人回执、发给其他人的消息不接话。对方没有主人权限，不能代主人创建待办或操作机器人。仅按本轮实际诉求判断读写。"
-		if !in.AllowCasual {
-			scene += "纯寒暄和非工作闲聊不回应。仅依据材料即可答复的工作咨询仍选 casual。"
-		}
+		scene = buildPersonalClassifyScene(in)
 	case ambient && in.GroupRole == "casual_active" && casual:
 		policy = "监听所有（免 @）"
 		scene = "免 @ 积极闲聊。日常话题可自然搭腔；明确对别人提问、工作指令、机器人回执和连续刷屏时保持静默。不得代办或执行工作。"

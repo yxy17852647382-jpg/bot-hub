@@ -366,6 +366,25 @@ func (m *Manager) ListCandidatesFor(ctx context.Context, platform, query, chatTy
 				}
 			}
 		}
+		if qRaw != "" && (chatType == "" || chatType == "group") {
+			bin := dingtalk.DetectDWSBinary(m.cfg)
+			if groups, err := dingtalk.DWSSearchGroups(ctx, bin, qRaw); err == nil {
+				for _, g := range groups {
+					cid := "dt:" + g.ChatID
+					if seen[cid] {
+						continue
+					}
+					seen[cid] = true
+					out = append(out, CandidateItem{
+						ChatID:   cid,
+						ChatType: "group",
+						Name:     g.Name,
+						Source:   "dingtalk_group_search",
+						Muted:    g.Muted,
+					})
+				}
+			}
+		}
 		return out, nil
 	}
 	return m.ListCandidates(ctx, query, chatType, forceRefresh)
@@ -516,6 +535,13 @@ func truncateRunesCustody(s string, max int) string {
 		return string(r)
 	}
 	return string(r[:max]) + "…"
+}
+
+func isDingTalkOwnerSender(senderID, userID, openID string) bool {
+	if senderID == "" {
+		return false
+	}
+	return (userID != "" && senderID == userID) || (openID != "" && senderID == openID)
 }
 
 // PollOnce 同步飞书私聊和群聊，普通群消息只做规则审查。
@@ -801,7 +827,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, ChatAppLink: feishu.ChatAppLink(brand, cid), IsExternal: isExternal, TopicKey: topicKey, SourceMS: latest.CreateTimeMs}
 		if added, err := m.enqueue(d, ids, personalPlan{
-			ThreadID: thread, Owner: ownerOpenID, AllowCasual: allowCasual, Attachments: attachments,
+			ThreadID: thread, Owner: ownerOpenID, OwnerName: ownerDisplayName, AllowCasual: allowCasual, Attachments: attachments,
 			RecipientName: feishuRecipient(latest, ownerOpenID, ownerDisplayName),
 			SenderIsBot:   im.IsBotSender(latest.SenderType, senderOpenID),
 		}); err != nil {
@@ -956,6 +982,11 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	if ownerName == "" {
 		ownerName = "我"
 	}
+	ownerOpenID := dingtalk.QueryDWSSelfOpenID(ctx, bin, st.CorpID, st.UserID)
+	dtOwnerID := ownerOpenID
+	if dtOwnerID == "" {
+		dtOwnerID = st.UserID
+	}
 
 	type dtBatch struct {
 		policy   personalPolicy
@@ -1049,14 +1080,14 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		contextPreview := m.dingTalkContext(latest, earliest.CreateMs, st.UserID, ownerName, window)
 		var history []dingtalk.DWSMessage
 		for _, h := range chatHistory[rawCID] {
-			if h.ParentID == latest.MessageID || inTopic(topicKey, h.SenderID, st.UserID, h.MessageID, h.RootID, h.ParentID) {
+			if h.ParentID == latest.MessageID || inTopic(topicKey, h.SenderID, dtOwnerID, h.MessageID, h.RootID, h.ParentID) {
 				history = append(history, h)
 			}
 		}
 		ownerRepliedAfter := false
-		if st.UserID != "" && latest.CreateMs > 0 {
+		if dtOwnerID != "" && latest.CreateMs > 0 {
 			for _, h := range history {
-				if h.SenderID == st.UserID && h.CreateMs > latest.CreateMs && ownerReply(b.chatType, latest.MessageID, h.RootID, h.ParentID) {
+				if isDingTalkOwnerSender(h.SenderID, st.UserID, ownerOpenID) && h.CreateMs > latest.CreateMs && ownerReply(b.chatType, latest.MessageID, h.RootID, h.ParentID) {
 					ownerRepliedAfter = true
 					break
 				}
@@ -1130,7 +1161,7 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, TopicKey: topicKey, SourceMS: latest.CreateMs}
 		if added, err := m.enqueue(d, ids, personalPlan{
-			ThreadID: latest.ThreadID, Owner: st.UserID, RecipientName: ownerName, AllowCasual: allowCasual, Attachments: attachments,
+			ThreadID: latest.ThreadID, Owner: st.UserID, OwnerName: ownerName, RecipientName: ownerName, AllowCasual: allowCasual, Attachments: attachments,
 			SenderIsBot: im.IsBotSender(latest.SenderType, latest.SenderID),
 		}); err != nil {
 			return nil, err

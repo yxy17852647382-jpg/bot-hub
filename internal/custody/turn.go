@@ -115,6 +115,7 @@ func (m *Manager) receivePersonal(pc store.PersonalCustodyConfig, rules []store.
 type personalPlan struct {
 	ThreadID      string `json:",omitempty"`
 	RecipientName string `json:",omitempty"`
+	OwnerName     string `json:",omitempty"`
 	SenderIsBot   bool
 	Owner         string
 	AllowCasual   bool
@@ -289,6 +290,9 @@ func (m *Manager) startWorkers(ctx context.Context) {
 					d.ErrorText = err.Error()
 					if d.Status != "pending" {
 						_ = m.store.AdvancePersonal(d, "failed")
+					} else {
+						log.Printf("个人托管草稿 %s 自动处理未完成：%v", d.DraftID, err)
+						_ = m.store.UpdatePersonalDraftStatus(d.DraftID, "pending", "", "", err.Error())
 					}
 				}
 			}
@@ -346,8 +350,12 @@ func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner, thre
 		if !st.LoggedIn || st.UserID != owner {
 			return fmt.Errorf("钉钉账号已变化")
 		}
+		bin := dingtalk.DetectDWSBinary(m.cfg)
+		dtOwnerOpenID := dingtalk.QueryDWSSelfOpenID(ctx, bin, st.CorpID, st.UserID)
+		if isDingTalkOwnerSender(d.SenderOpenID, owner, dtOwnerOpenID) {
+			return fmt.Errorf("无法核对消息身份")
+		}
 		if d.Status == "pending" || d.Status == "writing" {
-			bin := dingtalk.DetectDWSBinary(m.cfg)
 			openID, err := dingtalk.DWSOwnerID(ctx, bin, st)
 			if err != nil {
 				return err
@@ -358,7 +366,7 @@ func (m *Manager) fresh(ctx context.Context, d *store.PersonalDraft, owner, thre
 			}
 			found := false
 			for _, h := range history {
-				if h.SenderID == openID {
+				if h.SenderID == openID || isDingTalkOwnerSender(h.SenderID, owner, dtOwnerOpenID) {
 					h.SenderID = owner
 				}
 				if h.MessageID == d.TriggerMessageID {
@@ -427,7 +435,12 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 	if err != nil {
 		return err
 	}
+	ownerName := strings.TrimSpace(p.OwnerName)
+	if ownerName == "" {
+		ownerName = strings.TrimSpace(bot.OwnerName)
+	}
 	in := executor.ClassifyInput{Personal: true, AllowCasual: p.AllowCasual, ChatID: d.ChatID, ChatName: d.ChatName,
+		OwnerName: ownerName, IsMentioned: d.ChatType != "p2p",
 		SenderIsBot: p.SenderIsBot, SenderID: d.SenderOpenID,
 		SenderName: d.SenderName, IsP2P: d.ChatType == "p2p", Text: d.TriggerText, RecentContext: d.ContextPreview, Attachments: p.Attachments}
 	if d.RouteKind == "" {

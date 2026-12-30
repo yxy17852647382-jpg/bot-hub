@@ -3141,6 +3141,7 @@
         <button type="button" class="btn" id="btn-pc-picker-refresh" style="min-width:84px;white-space:nowrap;flex-shrink:0" onclick="fetchPersonalPickerCandidates(true)">刷新列表</button>
       </div>
       <div id="pc-picker-list" style="height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
+      <div id="pc-picker-pager" style="display:none;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-3)"></div>
       <div style="display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end;padding-top:8px;border-top:1px solid var(--border-soft)">
         <div>
           <div class="field-label">特殊处理模式</div>
@@ -8215,6 +8216,8 @@ function switchPersonalPlatform(plat) {
     btn.classList.toggle("active", btn.getAttribute("data-pc-plat") === personalPlatform);
   });
   pcPickerCandidates = { p2p: null, group: null };
+  pcPickerRemoteResults = null;
+  pcPickerPage = 1;
   const fsQR = document.getElementById("pc-oauth-qr-box");
   const dtQR = document.getElementById("pc-dt-qr-box");
   if (fsQR) fsQR.style.display = "none";
@@ -8508,6 +8511,9 @@ function renderPersonalRulesTable(chatType, rules, bots, botPresence) {
 
 let pcPickerChatType = "p2p";
 let pcPickerCandidates = { p2p: null, group: null };
+let pcPickerRemoteResults = null;
+let pcPickerPage = 1;
+const pcPickerPageSize = 20;
 let pcPickerSelected = null;
 let pcPickerSearchTimer = null;
 let pcPickerReqSeq = 0;
@@ -8516,6 +8522,8 @@ let pcPickerComposing = false;
 function openPersonalPickerModal(chatType) {
   pcPickerChatType = chatType === "group" ? "group" : "p2p";
   pcPickerSelected = null;
+  pcPickerRemoteResults = null;
+  pcPickerPage = 1;
   const platName = personalPlatform === "dingtalk" ? "钉钉" : "飞书";
   const cfg = (personalStateCache && personalStateCache.config) || {};
   const isAllowlist = (pcPickerChatType === "group" ? (cfg.default_group_mode || "ignore") : (cfg.default_dm_mode || "ignore")) === "ignore";
@@ -8566,11 +8574,36 @@ function onPersonalPickerModeChange() {
   casEl.disabled = isIgnore;
 }
 
-function onPersonalPickerSearchInput() {
-  renderPersonalPickerList();
-  if (pcPickerChatType !== "p2p") return;
-  clearTimeout(pcPickerSearchTimer);
+function shouldUseRemotePersonalSearch(q) {
+  if (!q) return false;
+  return pcPickerChatType === "p2p" || (personalPlatform === "dingtalk" && pcPickerChatType === "group");
+}
+
+function getActivePersonalPickerItems() {
   const q = ((document.getElementById("pc-picker-search") || {}).value || "").trim();
+  if (shouldUseRemotePersonalSearch(q) && Array.isArray(pcPickerRemoteResults)) {
+    return pcPickerRemoteResults;
+  }
+  return Array.isArray(pcPickerCandidates[pcPickerChatType]) ? pcPickerCandidates[pcPickerChatType] : [];
+}
+
+function setPersonalPickerPage(page) {
+  pcPickerPage = Math.max(1, page);
+  renderPersonalPickerList();
+  const listEl = document.getElementById("pc-picker-list");
+  if (listEl) listEl.scrollTop = 0;
+}
+
+function onPersonalPickerSearchInput() {
+  pcPickerPage = 1;
+  const q = ((document.getElementById("pc-picker-search") || {}).value || "").trim();
+  if (!q) pcPickerRemoteResults = null;
+  renderPersonalPickerList();
+  if (!shouldUseRemotePersonalSearch(q)) {
+    clearTimeout(pcPickerSearchTimer);
+    return;
+  }
+  clearTimeout(pcPickerSearchTimer);
   pcPickerSearchTimer = setTimeout(() => {
     fetchPersonalPickerCandidates(false, q);
   }, 280);
@@ -8578,19 +8611,26 @@ function onPersonalPickerSearchInput() {
 
 async function fetchPersonalPickerCandidates(force, queryOverride = null) {
   const listEl = document.getElementById("pc-picker-list");
+  const pagerEl = document.getElementById("pc-picker-pager");
   const btn = document.getElementById("btn-pc-picker-refresh");
   const q = queryOverride !== null
     ? String(queryOverride).trim()
     : ((document.getElementById("pc-picker-search") || {}).value || "").trim();
-  const isRemoteContactSearch = pcPickerChatType === "p2p" && q.length > 0;
-  if (!force && !isRemoteContactSearch && Array.isArray(pcPickerCandidates[pcPickerChatType])) {
+  const isRemoteSearch = shouldUseRemotePersonalSearch(q);
+  if (force) {
+    pcPickerRemoteResults = null;
+    pcPickerPage = 1;
+  }
+  if (!force && !isRemoteSearch && Array.isArray(pcPickerCandidates[pcPickerChatType])) {
     renderPersonalPickerList();
     return;
   }
   const reqSeq = ++pcPickerReqSeq;
   const platName = personalPlatform === "dingtalk" ? "钉钉" : "飞书";
+  const targetLabel = pcPickerChatType === "group" ? "群聊" : "联系人";
+  if (pagerEl) pagerEl.style.display = "none";
   if (listEl) {
-    listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px">${isRemoteContactSearch ? `正在搜索${platName}联系人「${esc(q)}」…` : `正在从${platName}拉取列表…`}</div>`;
+    listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px">${isRemoteSearch ? `正在搜索${platName}${targetLabel}「${esc(q)}」…` : `正在从${platName}拉取列表…`}</div>`;
   }
   if (btn) { btn.disabled = true; btn.textContent = "拉取中…"; }
   try {
@@ -8599,13 +8639,21 @@ async function fetchPersonalPickerCandidates(force, queryOverride = null) {
       chat_type: pcPickerChatType,
     });
     if (force) qs.set("refresh", "1");
-    if (isRemoteContactSearch) qs.set("q", q);
+    if (isRemoteSearch) qs.set("q", q);
     const res = await api("/api/personal/candidates?" + qs.toString());
     if (reqSeq !== pcPickerReqSeq) return;
-    pcPickerCandidates[pcPickerChatType] = Array.isArray(res.items) ? res.items : [];
+    const items = Array.isArray(res.items) ? res.items : [];
+    if (isRemoteSearch) {
+      pcPickerRemoteResults = items;
+    } else {
+      pcPickerCandidates[pcPickerChatType] = items;
+      pcPickerRemoteResults = null;
+    }
+    pcPickerPage = 1;
     renderPersonalPickerList();
   } catch (e) {
     if (reqSeq !== pcPickerReqSeq) return;
+    if (pagerEl) pagerEl.style.display = "none";
     if (listEl) listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px;color:var(--rose-ink)">拉取失败：${esc(e.message)}</div>`;
   } finally {
     if (reqSeq === pcPickerReqSeq && btn) { btn.disabled = false; btn.textContent = "刷新列表"; }
@@ -8614,10 +8662,13 @@ async function fetchPersonalPickerCandidates(force, queryOverride = null) {
 
 function renderPersonalPickerList() {
   const listEl = document.getElementById("pc-picker-list");
+  const pagerEl = document.getElementById("pc-picker-pager");
   if (!listEl) return;
-  const all = Array.isArray(pcPickerCandidates[pcPickerChatType]) ? pcPickerCandidates[pcPickerChatType] : [];
-  const q = ((document.getElementById("pc-picker-search") || {}).value || "").trim().toLowerCase();
-  const filtered = q ? all.filter(it =>
+  const qRaw = ((document.getElementById("pc-picker-search") || {}).value || "").trim();
+  const q = qRaw.toLowerCase();
+  const usingRemote = shouldUseRemotePersonalSearch(qRaw) && Array.isArray(pcPickerRemoteResults);
+  const all = getActivePersonalPickerItems();
+  const filtered = (q && !usingRemote) ? all.filter(it =>
     String(it.name || "").toLowerCase().includes(q)
     || String(it.chat_id || "").toLowerCase().includes(q)
     || String(it.target_open_id || "").toLowerCase().includes(q)
@@ -8629,6 +8680,7 @@ function renderPersonalPickerList() {
   const botPresence = (personalStateCache && personalStateCache.bot_presence) || {};
 
   if (!filtered.length) {
+    if (pagerEl) pagerEl.style.display = "none";
     const platName = personalPlatform === "dingtalk" ? "钉钉" : "飞书";
     if (pcPickerChatType === "p2p" && !q) {
       listEl.innerHTML = `<div class="empty" style="height:100%;display:flex;align-items:center;justify-content:center;padding:16px">请在上方输入姓名或花名搜索${platName}联系人</div>`;
@@ -8637,7 +8689,11 @@ function renderPersonalPickerList() {
     }
     return;
   }
-  listEl.innerHTML = filtered.map(it => {
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pcPickerPageSize));
+  if (pcPickerPage > totalPages) pcPickerPage = totalPages;
+  const startIdx = (pcPickerPage - 1) * pcPickerPageSize;
+  const pageItems = filtered.slice(startIdx, startIdx + pcPickerPageSize);
+  listEl.innerHTML = pageItems.map(it => {
     const isSel = pcPickerSelected && pcPickerSelected.chat_id === it.chat_id;
     const exists = existingSet.has(it.chat_id);
     const mono = groupMonogram(it.name, it.chat_id);
@@ -8657,10 +8713,24 @@ function renderPersonalPickerList() {
         ${exists ? '<span class="badge badge-blue" style="font-size:10.5px">已配置</span>' : (isSel ? '<span class="badge badge-green" style="font-size:10.5px">已选中</span>' : '')}
       </div>`;
   }).join("");
+  if (pagerEl) {
+    if (totalPages > 1) {
+      pagerEl.style.display = "flex";
+      pagerEl.innerHTML = `
+        <span>共 ${filtered.length} 条 · 第 ${pcPickerPage} / ${totalPages} 页</span>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn" style="padding:3px 10px;font-size:12px" onclick="setPersonalPickerPage(${pcPickerPage - 1})" ${pcPickerPage <= 1 ? "disabled" : ""}>上一页</button>
+          <button type="button" class="btn" style="padding:3px 10px;font-size:12px" onclick="setPersonalPickerPage(${pcPickerPage + 1})" ${pcPickerPage >= totalPages ? "disabled" : ""}>下一页</button>
+        </div>`;
+    } else {
+      pagerEl.style.display = "flex";
+      pagerEl.innerHTML = `<span>共 ${filtered.length} 条</span><span></span>`;
+    }
+  }
 }
 
 function selectPersonalPickerItem(chatId) {
-  const all = Array.isArray(pcPickerCandidates[pcPickerChatType]) ? pcPickerCandidates[pcPickerChatType] : [];
+  const all = getActivePersonalPickerItems();
   pcPickerSelected = all.find(x => x.chat_id === chatId) || null;
   const confirmBtn = document.getElementById("btn-pc-picker-confirm");
   if (confirmBtn) confirmBtn.disabled = !pcPickerSelected;

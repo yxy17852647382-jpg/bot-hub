@@ -2,6 +2,7 @@ package dingtalk
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -30,6 +31,7 @@ type DWSAccountStatus struct {
 	OrgName          string `json:"org_name,omitempty"`
 	CorpID           string `json:"corp_id,omitempty"`
 	UserID           string `json:"user_id,omitempty"`
+	OpenDingTalkID   string `json:"open_dingtalk_id,omitempty"`
 	RefreshExpiresAt string `json:"refresh_expires_at,omitempty"`
 	Error            string `json:"error,omitempty"`
 }
@@ -72,6 +74,9 @@ type DWSMessage struct {
 var (
 	urlExtractRe  = regexp.MustCompile(`https?://[^\s"'<>]+`)
 	codeExtractRe = regexp.MustCompile(`\b([A-Z0-9]{4}-[A-Z0-9]{4}|[A-Z0-9]{6,10})\b`)
+
+	dwsSelfOpenIDMu    sync.RWMutex
+	dwsSelfOpenIDCache = map[string]string{}
 )
 
 func DetectDWSBinary(cfg *config.Config) string {
@@ -166,6 +171,77 @@ func QueryDWSStatus(ctx context.Context, bin string) DWSAccountStatus {
 	st.CorpID = corpID
 	st.RefreshExpiresAt = refreshExp
 	return st
+}
+
+func parseDWSSelfOpenDingTalkID(raw []byte, corpID, userID string) string {
+	data := extractJSONPayload(raw)
+	var obj map[string]any
+	if json.Unmarshal(data, &obj) != nil {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		if dec.Decode(&obj) != nil || obj == nil {
+			return ""
+		}
+	}
+	var entries []map[string]any
+	if list, ok := obj["result"].([]any); ok {
+		for _, elem := range list {
+			if m, ok := elem.(map[string]any); ok {
+				entries = append(entries, m)
+			}
+		}
+	} else if m := firstMap(obj, "result", "data"); m != nil {
+		entries = append(entries, m)
+	} else {
+		entries = append(entries, obj)
+	}
+	fallback := ""
+	for _, entry := range entries {
+		emp := firstMap(entry, "orgEmployeeModel", "employee", "user")
+		if emp == nil {
+			emp = entry
+		}
+		openID := firstNonEmpty(strField(emp, "openDingTalkId"), strField(emp, "openDingtalkId"), strField(entry, "openDingTalkId"), strField(entry, "openDingtalkId"))
+		if openID == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = openID
+		}
+		cMatch := corpID == "" || strings.EqualFold(strField(emp, "corpId"), corpID)
+		uMatch := userID == "" || strField(emp, "userId") == userID
+		if cMatch && uMatch {
+			return openID
+		}
+	}
+	return fallback
+}
+
+// QueryDWSSelfOpenID resolves and caches the current DingTalk account's openDingTalkId
+// (used as senderId in `dws chat message list-all` / `list`), which differs from staff user_id.
+func QueryDWSSelfOpenID(ctx context.Context, bin, corpID, userID string) string {
+	if bin == "" {
+		return ""
+	}
+	key := bin + "|" + strings.TrimSpace(corpID) + "|" + strings.TrimSpace(userID)
+	dwsSelfOpenIDMu.RLock()
+	cached := dwsSelfOpenIDCache[key]
+	dwsSelfOpenIDMu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	raw, err := runDWS(qCtx, bin, "contact", "user", "get-self", "--format", "json")
+	if err != nil {
+		return ""
+	}
+	openID := parseDWSSelfOpenDingTalkID(raw, strings.TrimSpace(corpID), strings.TrimSpace(userID))
+	if openID != "" {
+		dwsSelfOpenIDMu.Lock()
+		dwsSelfOpenIDCache[key] = openID
+		dwsSelfOpenIDMu.Unlock()
+	}
+	return openID
 }
 
 // DWSLoginManager manages concurrent `dws auth login --device` QR sessions.
@@ -288,11 +364,8 @@ func DWSLogout(ctx context.Context, bin string) error {
 	return err
 }
 
-func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error) {
-	items, err := dwsPage(ctx, bin, "chat", "+chat-list", "--types", "group,p2p", "--page-size", "100", "--page-all", "--page-limit", "10")
-	if err != nil {
-		return nil, err
-	}
+func parseDWSChatItems(raw []byte, forceChatType string) []DWSChatItem {
+	items := extractArrayPayload(raw)
 	out := make([]DWSChatItem, 0, len(items))
 	seen := map[string]bool{}
 	for _, it := range items {
@@ -302,10 +375,13 @@ func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error
 		}
 		seen[cid] = true
 		name := firstNonEmpty(strField(it, "title"), strField(it, "name"), strField(it, "conversationTitle"), cid)
-		ct := "group"
-		rawType := strings.ToLower(firstNonEmpty(strField(it, "conversationType"), strField(it, "chatType"), strField(it, "type")))
-		if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" || rawType == "direct" {
-			ct = "p2p"
+		ct := forceChatType
+		if ct == "" {
+			ct = "group"
+			rawType := strings.ToLower(firstNonEmpty(strField(it, "conversationType"), strField(it, "chatType"), strField(it, "type")))
+			if rawType == "1" || rawType == "single" || rawType == "p2p" || rawType == "dm" || rawType == "direct" {
+				ct = "p2p"
+			}
 		}
 		out = append(out, DWSChatItem{
 			ChatID:   cid,
@@ -313,6 +389,36 @@ func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error
 			Name:     name,
 			Muted:    it["notificationOff"] == float64(1) || boolField(it, "notificationOff") || boolField(it, "muted") || boolField(it, "isMuted") || boolField(it, "doNotDisturb"),
 		})
+	}
+	return out
+}
+
+func DWSListConversations(ctx context.Context, bin string) ([]DWSChatItem, error) {
+	// 钉钉 im/list_all_conversations 满页时可能不返回可用 nextCursor，带 --page-all 会触发 chat_list_incomplete 报错；
+	// 改为单页拉取最大窗口 100 条，并在返回 partial 结果时保留已解析会话。
+	raw, err := runDWS(ctx, bin, "chat", "+chat-list", "--types", "group,p2p", "--page-size", "100", "--format", "json")
+	out := parseDWSChatItems(raw, "")
+	if err != nil {
+		if len(out) > 0 {
+			return out, nil
+		}
+		return nil, err
+	}
+	return out, nil
+}
+
+func DWSSearchGroups(ctx context.Context, bin, query string) ([]DWSChatItem, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	raw, err := runDWS(ctx, bin, "chat", "+chat-search", "--query", q, "--limit", "50", "--format", "json")
+	out := parseDWSChatItems(raw, "group")
+	if err != nil {
+		if len(out) > 0 {
+			return out, nil
+		}
+		return nil, err
 	}
 	return out, nil
 }
@@ -351,7 +457,7 @@ func dwsMessageRef(it map[string]any) DWSMessage {
 		MessageID: firstNonEmpty(strField(it, "openMessageId"), strField(it, "messageId"), strField(it, "msgId"), strField(it, "id")),
 		RootID:    firstNonEmpty(strField(it, "openConvThreadId"), strField(it, "rootMessageId"), strField(it, "threadId")),
 		ParentID:  firstNonEmpty(strField(it, "parentMessageId"), strField(firstMap(it, "quotedMessage"), "messageId")),
-		SenderID:  firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenDingTalkId"), strField(it, "senderOpenId")),
+		SenderID:  firstNonEmpty(strField(it, "senderId"), strField(it, "senderOpenDingTalkId"), strField(it, "senderStaffId"), strField(it, "senderOpenId")),
 		CreateMs:  parseDWSCreateMs(it),
 	}
 	msg.ChatID = firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
@@ -838,7 +944,10 @@ func extractArrayPayload(raw []byte) []map[string]any {
 	}
 	var obj map[string]any
 	if json.Unmarshal(data, &obj) != nil {
-		return nil
+		dec := json.NewDecoder(bytes.NewReader(data))
+		if dec.Decode(&obj) != nil || obj == nil {
+			return nil
+		}
 	}
 	if result := firstMap(obj, "result"); result != nil {
 		obj = result
