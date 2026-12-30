@@ -2143,6 +2143,10 @@
                   <div id="ro-bot-caps" style="display:inline-flex;gap:6px;flex-wrap:wrap"></div>
                 </div>
               </div>
+              <details class="adv-fold" id="ro-role-panel">
+                <summary><span>角色提示词 <span class="field-hint" id="ro-role-state"></span></span></summary>
+                <div id="ro-role-text" class="adv-fold-body" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;line-height:1.7"></div>
+              </details>
             </div>
 
             <!-- EDITABLE FORM VIEW (UNLOCKED ONLY ON CLICK EDIT) -->
@@ -2158,6 +2162,11 @@
                 </div>
               </div>
 
+              <div style="margin-bottom:14px">
+                <label class="field-label" for="cfg-bot-role">角色提示词</label>
+                <textarea id="cfg-bot-role" rows="8" placeholder="描述这个机器人的职责、协作范围和回复方式。留空使用默认行为。" aria-describedby="cfg-role-help" style="min-height:130px;line-height:1.65"></textarea>
+                <div id="cfg-role-help" class="field-hint">仅对当前机器人生效。分流、闲聊、读取和写入会参考角色要求。保存后从下一轮生效，不改变权限或审批规则。请勿填写密钥。</div>
+              </div>
               <details class="adv-fold" style="margin-bottom:12px">
                 <summary id="cfg-bot-cred-summary">高级：凭证与壳目录</summary>
                 <div class="adv-fold-body">
@@ -3065,6 +3074,10 @@
             <div class="field-label">工作区路径</div>
             <input id="new-bot-ws" type="text" placeholder="默认 ~/workspace">
           </div>
+          <div style="margin-top:10px">
+            <label for="new-bot-role" class="field-label">角色提示词（可选）</label>
+            <textarea id="new-bot-role" rows="4" placeholder="设置职责、协作范围和回复方式，后续可以编辑。请勿填写密钥。"></textarea>
+          </div>
         </div>
       </div>
       <div class="drawer-footer" style="justify-content:flex-end">
@@ -3270,7 +3283,7 @@ async function rerollCurrentBotAvatar() {
   try {
     const res = await api("/api/bots/save", {
       method: "POST",
-      body: JSON.stringify({ bot: Object.assign({}, bot, { avatar: nextAvatar }) }),
+      body: JSON.stringify({ bot: Object.assign({}, bot, { avatar: nextAvatar, role_prompt: undefined }) }),
     });
     if (configCache && res && Array.isArray(res.bots)) {
       configCache.bots = res.bots;
@@ -5374,6 +5387,7 @@ async function autoSaveBotPrefs() {
     const wm = Math.max(1, parseInt((document.getElementById("cfg-w-memecub") || {}).value, 10) || 1);
     const notifyCardOn = !!((document.getElementById("cfg-sys-notify-card") || {}).checked);
     const updatedBot = Object.assign({}, bot, {
+      role_prompt: undefined,
       work_footer_scopes: scopes,
       notify_owner_dm: notifyCardOn,
       send_approval_card: notifyCardOn,
@@ -5479,6 +5493,12 @@ function renderBotProfileReadonly(bot) {
   const capsEl = document.getElementById("ro-bot-caps");
   const hintRo = document.getElementById("cap-routing-hint-ro");
   if (nEl) nEl.textContent = bot.name || bot.bot_id;
+  const role = (bot.role_prompt || "").trim();
+  const panel = document.getElementById("ro-role-panel");
+  if (panel.dataset.botId !== bot.bot_id) panel.open = false;
+  panel.dataset.botId = bot.bot_id;
+  document.getElementById("ro-role-state").textContent = role ? "已配置 · " + Array.from(role).length + " 字符" : "未配置";
+  document.getElementById("ro-role-text").textContent = role || "点击编辑，为这个机器人设置独立的职责和回复方式。";
   if (wsEl) wsEl.textContent = bot.workspace_root || "~/workspace";
   const caps = [];
   if (bot.enable_read) caps.push('<span class="badge badge-blue">读取</span>');
@@ -5497,8 +5517,15 @@ function cancelBotProfileEdit() {
 }
 
 async function saveBotProfileEdit() {
-  await autoSaveModels();
-  setBotProfileEditing(false);
+  const botId = getCurrentBotObj()?.bot_id;
+  const save = document.getElementById("btn-save-bot-profile");
+  save.disabled = true;
+  try {
+    const ok = await autoSaveModels(true);
+    if (ok && getCurrentBotObj()?.bot_id === botId) setBotProfileEditing(false);
+  } finally {
+    save.disabled = false;
+  }
 }
 
 function selectBot(bid) {
@@ -5536,6 +5563,7 @@ async function createNewBot() {
     platform: addBotPlatform,
     avatar: pickRandomBotAvatar(""),
     workspace_root: ws,
+    role_prompt: document.getElementById("new-bot-role").value.trim(),
     bot_app_id: appId,
     bot_app_secret: appSecret,
     robot_code: isDT ? appId : "",
@@ -5556,7 +5584,7 @@ async function createNewBot() {
     });
     if (configCache && Array.isArray(res.bots)) configCache.bots = res.bots;
     if (res && res.bot && res.bot.bot_id) selectedBotId = res.bot.bot_id;
-    ["new-bot-id","new-bot-name","new-bot-ws","new-bot-appid","new-bot-secret","new-bot-owner-openid","new-bot-openid","new-bot-dt-owner","new-bot-dt-card-tpl"].forEach(id => {
+    ["new-bot-id","new-bot-name","new-bot-ws","new-bot-role","new-bot-appid","new-bot-secret","new-bot-owner-openid","new-bot-openid","new-bot-dt-owner","new-bot-dt-card-tpl"].forEach(id => {
       const el = document.getElementById(id); if (el) el.value = "";
     });
     toggleAddBotForm(false);
@@ -5725,6 +5753,11 @@ function applyModelDropdownsFromConfig() {
   if (delBtn) delBtn.style.display = "inline-flex";
 
   document.getElementById("cfg-bot-name").value = bot.name || "";
+  const roleField = document.getElementById("cfg-bot-role");
+  if (!botProfileEditing || roleField.dataset.botId !== bot.bot_id) {
+    roleField.dataset.botId = bot.bot_id;
+    roleField.value = bot.role_prompt || "";
+  }
   document.getElementById("cfg-bot-workspace").value = bot.workspace_root || "";
   document.getElementById("cfg-bot-appid").value = bot.bot_app_id || "";
   const secEl = document.getElementById("cfg-bot-secret");
@@ -7185,7 +7218,7 @@ async function commitNewGroupRow(idx) {
   await autoSaveGroups(true);
 }
 
-async function autoSaveModels() {
+async function autoSaveModels(saveProfile = false) {
   flashSaveStatus("models", "保存中…", "saving");
   try {
     const bot = getCurrentBotObj();
@@ -7211,6 +7244,7 @@ async function autoSaveModels() {
     const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
     const updatedBot = Object.assign({}, bot, {
       name: (document.getElementById("cfg-bot-name").value || "").trim() || bot.name,
+      role_prompt: saveProfile ? document.getElementById("cfg-bot-role").value.trim() : undefined,
       workspace_root: (document.getElementById("cfg-bot-workspace").value || "").trim() || bot.workspace_root,
       runtime_mode: "direct",
       bot_app_id: (document.getElementById("cfg-bot-appid").value || "").trim(),
@@ -7250,6 +7284,7 @@ async function autoSaveModels() {
     updateCapabilityVisualState();
     loadStatus();
     flashSaveStatus("models", "✓ 已自动生效");
+    return true;
   } catch (e) {
     flashSaveStatus("models", "保存失败", "err");
     toast("保存失败：" + e.message);

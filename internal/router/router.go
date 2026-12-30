@@ -1043,7 +1043,8 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []feishu.Incomin
 			botMemesOn = *bot.MemesEnabled
 		}
 		allowMeme := botMemesOn && client != nil
-		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, "chat:"+msg.ChatID+":casual:"+memoryThread, senderName, inText, chatContext, attachments, dec, allowMeme)
+		clsInput.Text = inText
+		casualRes, err := r.classifier.GenerateCasualReply(ctx, bot, "chat:"+msg.ChatID+":casual:"+memoryThread, clsInput, dec, allowMeme)
 		if ctx.Err() != nil || r.isRecalled(msg.MessageID) {
 			review.Status, review.Note = "cancelled", "执行期间任务已取消或消息已撤回"
 			return
@@ -1158,6 +1159,8 @@ func (r *Router) requestWriteApproval(
 			"sender_name":      senderName,
 			"chat_name":        chatName,
 			"chat_type":        msg.ChatType,
+			"sender_type":      msg.SenderType,
+			"mentioned":        isBotMentioned(msg, bot),
 			"received_at_ms":   msg.CreateTimeMs,
 			"root_id":          msg.RootID,
 			"parent_id":        msg.ParentID,
@@ -1347,6 +1350,8 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		quotedText, _ := appr.Payload["quoted_text"].(string)
 		chatContext, _ := appr.Payload["chat_context"].(string)
 		chatType, _ := appr.Payload["chat_type"].(string)
+		senderType, _ := appr.Payload["sender_type"].(string)
+		mentioned, _ := appr.Payload["mentioned"].(bool)
 		receivedAt, _ := appr.Payload["received_at_ms"].(float64)
 		rootID, _ := appr.Payload["root_id"].(string)
 		parentID, _ := appr.Payload["parent_id"].(string)
@@ -1380,6 +1385,8 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 			ChatID:       appr.ChatID,
 			ChatType:     chatType,
 			SenderOpenID: appr.RequesterOpenID,
+			SenderType:   senderType,
+			ToBot:        mentioned,
 			Text:         cleanText,
 		}
 		mention := formatRequesterMention(bot.Platform, chatType, appr.RequesterOpenID, appr.RequesterName)

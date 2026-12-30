@@ -165,6 +165,14 @@ func (r *Router) executeWorkTurn(
 
 	// 和常驻执行器相同的会话边界，切换模型、权限或身份都单独同步。
 	syncKey := fmt.Sprintf("%s:%s:%s:%t:%s:%t", eng, mdl, eff, fast, access, isOwner)
+	roleKey := executor.RoleKey(bot)
+	if roleKey != "" {
+		syncKey += ":" + roleKey
+	}
+	role := executor.BotRole(bot, executor.ClassifyInput{
+		ChatID: msg.ChatID, ChatName: chatName, IsP2P: msg.ChatType == "p2p",
+		SenderIsBot: im.IsBotSender(msg.SenderType, msg.SenderOpenID), IsMentioned: isBotMentioned(msg, bot),
+	})
 	imgPaths := im.ImagePaths(attachments)
 
 	remainingTimeout := func() time.Duration {
@@ -195,6 +203,7 @@ func (r *Router) executeWorkTurn(
 		WorkRoot:   bot.WorkspaceRoot,
 		Images:     imgPaths,
 		SessionKey: workScopeKey,
+		RoleKey:    roleKey,
 		Timeout:    remainingTimeout(),
 	}
 	hasLiveSession := r.exec.HasLiveWorkSession(runReq)
@@ -207,7 +216,7 @@ func (r *Router) executeWorkTurn(
 		after, _ = synced[syncKey].(float64)
 	}
 	deltaPrefix := r.workContext(item, after, record.CreatedAt)
-	runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
+	runReq.Prompt = role + buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, deltaPrefix)
 
 	res, workNote := r.runWork(turnCtx, runReq)
 	staleRetried := false
@@ -217,7 +226,7 @@ func (r *Router) executeWorkTurn(
 		r.exec.CloseScopePrefix(bot.BotID, workScopeKey)
 		freshDelta := r.workContext(item, 0, record.CreatedAt)
 		runReq.NativeSession = ""
-		runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
+		runReq.Prompt = role + buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
 		res, workNote = r.runWork(turnCtx, runReq)
 	}

@@ -112,7 +112,7 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in e
 		return dec.Blocked, dec.Blocked, nil
 	}
 	if dec.Route == "casual" && bot.EnableCasual {
-		reply, err := r.classifier.GenerateCasualReply(ctx, bot, "", in.SenderName, in.Text, in.RecentContext, in.Attachments, dec, false)
+		reply, err := r.classifier.GenerateCasualReply(ctx, bot, "", in, dec, false)
 		return reply.Reply, dec.Reason, err
 	}
 	if !(dec.Route == "read" && bot.EnableRead || dec.Route == "write" && bot.EnableWrite && approvalID != "") {

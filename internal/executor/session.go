@@ -22,6 +22,7 @@ var ErrCancelUnsupported = errors.New("cancel turn unsupported")
 
 // SessionSpec describes the immutable security, model, and workspace boundary of a persistent agent session.
 type SessionSpec struct {
+	RoleKey       string
 	Restricted    bool
 	BotID         string
 	ScopeKey      string

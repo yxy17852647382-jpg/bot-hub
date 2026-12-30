@@ -16,6 +16,7 @@ import (
 )
 
 type RunRequest struct {
+	RoleKey       string
 	Restricted    bool // 托管只读通过宿主提供受控查询，禁止任意命令
 	BotID         string
 	ChatID        string // optional originating chat_id injected as BOT_HUB_CHAT_ID
@@ -214,6 +215,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		idleTTL = defaultCasualIdleTTL
 	}
 	spec := SessionSpec{
+		RoleKey:       req.RoleKey,
 		Restricted:    req.Restricted,
 		BotID:         req.BotID,
 		ScopeKey:      strings.TrimSpace(req.SessionKey),
@@ -262,6 +264,7 @@ func (e *DirectExecutor) HasLiveWorkSession(req RunRequest) bool {
 		}
 	}
 	return e.sessions.HasLiveSession(SessionSpec{
+		RoleKey:  req.RoleKey,
 		BotID:    req.BotID,
 		ScopeKey: strings.TrimSpace(req.SessionKey),
 		Engine:   eng,

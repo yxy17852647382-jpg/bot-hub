@@ -171,6 +171,7 @@ func buildSessionKey(spec SessionSpec) string {
 		spec.Engine,
 		config.SanitizeBotID(spec.BotID),
 		spec.ScopeKey,
+		spec.RoleKey,
 		spec.Access,
 		fmt.Sprintf("owner=%t/restricted=%t", spec.IsOwner, spec.Restricted),
 		spec.WorkDir,

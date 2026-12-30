@@ -416,6 +416,8 @@ type MemeWeights struct {
 }
 
 type BotConfig struct {
+	// 旧客户端不传时保留原值，显式传空字符串时清除。
+	RolePrompt       *string      `toml:"role_prompt,omitempty" json:"role_prompt,omitempty"`
 	BotID            string       `toml:"bot_id" json:"bot_id"`
 	Name             string       `toml:"name" json:"name"`
 	Enabled          *bool        `toml:"enabled,omitempty" json:"enabled"`
@@ -460,6 +462,13 @@ type BotConfig struct {
 	MemeStrategy     string       `toml:"meme_strategy" json:"meme_strategy"`
 	MemeWeights      *MemeWeights `toml:"meme_weights" json:"meme_weights"`
 	Groups           []GroupRule  `toml:"groups" json:"groups"`
+}
+
+func (b BotConfig) RoleText() string {
+	if b.RolePrompt == nil {
+		return ""
+	}
+	return strings.TrimSpace(*b.RolePrompt)
 }
 
 // IsEnabled reports whether this bot is enabled (defaults to true when unset).
@@ -1268,6 +1277,10 @@ func (c *Config) normalizeLocked() {
 }
 
 func cloneBot(b BotConfig) BotConfig {
+	if b.RolePrompt != nil {
+		p := *b.RolePrompt
+		b.RolePrompt = &p
+	}
 	if b.Groups != nil {
 		cp := make([]GroupRule, len(b.Groups))
 		copy(cp, b.Groups)
@@ -1518,6 +1531,9 @@ func (c *Config) upsertBotLocked(bot BotConfig) {
 	for i := range c.Bots {
 		if c.Bots[i].BotID == bot.BotID {
 			prev := c.Bots[i]
+			if bot.RolePrompt == nil {
+				bot.RolePrompt = prev.RolePrompt
+			}
 			if bot.AppSecret == "" {
 				bot.AppSecret = prev.AppSecret
 			}
