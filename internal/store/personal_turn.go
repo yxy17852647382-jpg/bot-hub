@@ -125,13 +125,12 @@ func (s *Store) ClosePersonalBefore(chat, topic string, ms int64, byOwner bool) 
 func (s *Store) CloseInterruptedReceipts() error {
 	// 启动时旧进程已经退出，未收到执行回执的任务不能报成功或自动重试。
 	_, err := s.db.Exec(`
-		UPDATE relay_requests SET status='interrupted',updated_at=unixepoch() WHERE status='running';
 		UPDATE intent_events SET status='cancelled',note='服务已重启，本轮未继续处理' WHERE status='running' AND (source='personal' OR NOT EXISTS (SELECT 1 FROM session_inbound_queue q WHERE q.bot_id=intent_events.bot_id AND q.message_id=intent_events.trigger_message_id AND q.status IN ('queued','routing','waiting') AND q.payload!=''));
 		UPDATE conversation_turns SET status='failed',note='服务中断，执行结果待核实，请勿重复执行'
-		WHERE status='running' OR (status='pending_approval' AND approval_id IN
+		WHERE (status='running' AND group_request='') OR (status='pending_approval' AND approval_id IN
 			(SELECT action_id FROM approvals WHERE status='approved' AND action_type='work_write'));
 		UPDATE work_sessions SET status='failed',summary='服务中断，执行结果待核实'
-		WHERE status='running' AND taken_over=0;`)
+		WHERE status='running' AND taken_over=0 AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.work_id=work_sessions.work_id AND t.status='running' AND t.group_request<>'');`)
 	return err
 }
 

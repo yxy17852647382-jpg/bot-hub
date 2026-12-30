@@ -187,9 +187,9 @@ func (s *agySession) Alive() bool {
 	return s.alive.Load()
 }
 
-// readUntilResult 解析 Antigravity stream-json 事件流，按现有 --conversation 恢复防错校验 ID 并触发真实工具阶段码。
-func (s *agySession) readUntilResult(emit, onText func(string)) TurnOutput {
-	var step any
+// readUntilResult 解析 Antigravity stream-json 事件流，按现有 --conversation 恢复防错校验 ID ，忽略中间事件。
+func (s *agySession) readUntilResult() TurnOutput {
+	var usage Usage
 	var observedCID string
 	checkCID := func(cid string) (TurnOutput, bool) {
 		cid = strings.TrimSpace(cid)
@@ -225,31 +225,15 @@ func (s *agySession) readUntilResult(emit, onText func(string)) TurnOutput {
 						return badOut
 					}
 				}
-				if stage := classifyAgyToolStage(evType, ev); stage != "" {
-					emit(stage)
-				}
 				switch evType {
-				case "step_update":
-					u, _ := ev["step_update"].(map[string]any)
-					if cid, _ := u["conversation_id"].(string); cid != "" && s.expected != "" && cid != s.expected {
-						continue
-					}
-					if onText != nil && u["step_type"] == "agent_response" {
-						if index, ok := u["step_index"].(float64); ok && index != step {
-							onText("")
-							step = index
-						}
-						if delta, _ := u["text_delta"].(string); delta != "" {
-							onText(delta)
-						}
-					}
-				case "init":
-					// Session initialized; continue reading for turn result.
 				case "result":
 					resObj, _ := ev["result"].(map[string]any)
 					if resObj == nil {
 						resObj = ev
 					}
+					// 只有明确的当前上下文用量才参与压缩判断。
+					u, _ := resObj["usage"].(map[string]any)
+					usage = Usage{integer(u["context_tokens"]), integer(u["context_window"])}
 					if cid, _ := resObj["conversation_id"].(string); cid != "" {
 						if badOut, ok := checkCID(cid); !ok {
 							return badOut
@@ -277,7 +261,7 @@ func (s *agySession) readUntilResult(emit, onText func(string)) TurnOutput {
 						InvalidateAgyAuthCache()
 					}
 					return TurnOutput{
-						Reply:           strings.TrimSpace(resp),
+						Usage: usage, Reply: strings.TrimSpace(resp),
 						NativeSessionID: s.CurrentSessionID(),
 						ErrText:         strings.TrimSpace(errMsg),
 						RequestSent:     true,
@@ -324,41 +308,6 @@ func (s *agySession) readUntilResult(emit, onText func(string)) TurnOutput {
 	}
 }
 
-func classifyAgyToolStage(evType string, ev map[string]any) string {
-	switch strings.ToLower(strings.TrimSpace(evType)) {
-	case "step_update":
-		u, _ := ev["step_update"].(map[string]any)
-		if u["step_type"] == "tool" {
-			switch u["state"] {
-			case "ACTIVE", "RUNNING":
-				return "tool_start"
-			case "DONE", "ERROR", "CANCELLED":
-				return "tool_done"
-			}
-		}
-	case "tool_call", "tool_use", "tool_start", "tool_started":
-		return "tool_start"
-	case "tool_result", "tool_response", "tool_output", "tool_end", "tool_completed", "tool_done":
-		return "tool_done"
-	case "assistant", "message":
-		if msg, ok := ev["message"].(map[string]any); ok {
-			if hasClaudeBlockType(msg["content"], "tool_use", "tool_call") {
-				return "tool_start"
-			}
-			if hasClaudeBlockType(msg["content"], "tool_result", "tool_response") {
-				return "tool_done"
-			}
-		}
-	case "user":
-		if msg, ok := ev["message"].(map[string]any); ok {
-			if hasClaudeBlockType(msg["content"], "tool_result", "tool_response") {
-				return "tool_done"
-			}
-		}
-	}
-	return ""
-}
-
 func (s *agySession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, error) {
 	if !s.alive.Load() {
 		return TurnOutput{ProcessDead: true, ErrText: "antigravity 进程未运行"}, io.ErrClosedPipe
@@ -386,18 +335,9 @@ func (s *agySession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, er
 		}, err
 	}
 
-	var progClosed atomic.Bool
-	emit := func(stage string) {
-		if progClosed.Load() {
-			return
-		}
-		emitTurnProgress(in.OnProgress, stage)
-	}
-	defer progClosed.Store(true)
-
 	ch := make(chan TurnOutput, 1)
 	go func() {
-		ch <- s.readUntilResult(emit, in.OnText)
+		ch <- s.readUntilResult()
 	}()
 
 	select {

@@ -900,11 +900,6 @@ func (c *BotClient) sendOpenAPIText(ctx context.Context, receiveIDType, receiveI
 	if strings.TrimSpace(receiveID) == "" || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("dingtalk target and text required")
 	}
-	tok, err := c.getAccessToken(ctx)
-	if err != nil {
-		return "", err
-	}
-
 	msgKey := "sampleText"
 	paramObj := map[string]any{"content": text}
 	if !forcePlain && (mdHintRe.MatchString(text) || strings.Contains(text, "\n")) {
@@ -914,6 +909,15 @@ func (c *BotClient) sendOpenAPIText(ctx context.Context, receiveIDType, receiveI
 			"text":  text,
 		}
 	}
+	return c.sendOpenAPIMessage(ctx, receiveIDType, receiveID, msgKey, paramObj)
+}
+
+func (c *BotClient) sendOpenAPIMessage(ctx context.Context, receiveIDType, receiveID, msgKey string, paramObj map[string]any) (string, error) {
+	tok, err := c.getAccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+
 	paramJSON, _ := json.Marshal(paramObj)
 
 	var endpoint string
@@ -953,9 +957,14 @@ func (c *BotClient) sendOpenAPIText(ctx context.Context, receiveIDType, receiveI
 		return "", fmt.Errorf("dingtalk send failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var out struct {
-		ProcessQueryKey string `json:"processQueryKey"`
+		ProcessQueryKey           string   `json:"processQueryKey"`
+		InvalidStaffIdList        []string `json:"invalidStaffIdList"`
+		FlowControlledStaffIdList []string `json:"flowControlledStaffIdList"`
 	}
-	_ = json.Unmarshal(raw, &out)
+	err = json.Unmarshal(raw, &out)
+	if msgKey == "sampleFile" && (err != nil || out.ProcessQueryKey == "" || len(out.InvalidStaffIdList)+len(out.FlowControlledStaffIdList) > 0) {
+		return "", fmt.Errorf("钉钉文件发送未确认")
+	}
 	if out.ProcessQueryKey == "" {
 		out.ProcessQueryKey = fmt.Sprintf("dt_%d", time.Now().UnixNano())
 	}
@@ -1476,6 +1485,34 @@ func (c *BotClient) UploadAndSendImage(ctx context.Context, imagePath, replyMess
 	return mediaID, nil
 }
 
+// SendFile 用原消息的群 ID 或员工 ID 发送文件。普通消息接口不能复现话题，禁止降级成群发。
+func (c *BotClient) SendFile(ctx context.Context, src im.IncomingMessage, file im.FileAttachment) (string, error) {
+	raw, _ := c.msgHooks.Load(src.MessageID)
+	hk, ok := raw.(cachedWebhook)
+	if !ok || src.BotID != c.BotID || src.ChatID == "" || hk.ChatID != src.ChatID || hk.ChatType != src.ChatType ||
+		hk.SenderID != src.SenderOpenID || time.Now().After(hk.ExpiresAt) || hk.Threaded || src.ThreadID != "" || src.ParentID != "" {
+		return "", fmt.Errorf("无法在钉钉原会话安全回传文件")
+	}
+	kind, target := "chat_id", src.ChatID
+	if src.ChatType == "p2p" {
+		if hk.StaffID == "" || hk.StaffID != src.SenderOpenID {
+			return "", fmt.Errorf("无法确认钉钉私聊收件人")
+		}
+		kind, target = "open_id", hk.StaffID
+	}
+	tok, err := c.getOapiAccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	mediaID, err := c.uploadMedia(ctx, tok, "file", file.Name, bytes.NewReader(file.Data))
+	if err != nil {
+		return "", fmt.Errorf("钉钉文件上传未确认")
+	}
+	return c.sendOpenAPIMessage(ctx, kind, target, "sampleFile", map[string]any{
+		"mediaId": mediaID, "fileName": file.Name, "fileType": strings.TrimPrefix(strings.ToLower(filepath.Ext(file.Name)), "."),
+	})
+}
+
 func (c *BotClient) uploadMediaImage(ctx context.Context, oapiToken, imagePath string) (string, error) {
 	f, err := os.Open(imagePath)
 	if err != nil {
@@ -1483,18 +1520,24 @@ func (c *BotClient) uploadMediaImage(ctx context.Context, oapiToken, imagePath s
 	}
 	defer f.Close()
 
+	return c.uploadMedia(ctx, oapiToken, "image", filepath.Base(imagePath), f)
+}
+
+func (c *BotClient) uploadMedia(ctx context.Context, oapiToken, kind, name string, data io.Reader) (string, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile("media", filepath.Base(imagePath))
+	part, err := mw.CreateFormFile("media", name)
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(part, io.LimitReader(f, maxAttachBytes)); err != nil {
+	if n, err := io.Copy(part, io.LimitReader(data, maxAttachBytes+1)); err != nil {
 		return "", err
+	} else if n == 0 || n > maxAttachBytes {
+		return "", fmt.Errorf("钉钉上传文件大小无效")
 	}
 	_ = mw.Close()
 
-	u := fmt.Sprintf("%s/media/upload?access_token=%s&type=image", oapiBaseURL, url.QueryEscape(oapiToken))
+	u := fmt.Sprintf("%s/media/upload?access_token=%s&type=%s", oapiBaseURL, url.QueryEscape(oapiToken), kind)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, &buf)
 	if err != nil {
 		return "", err
@@ -1511,7 +1554,7 @@ func (c *BotClient) uploadMediaImage(ctx context.Context, oapiToken, imagePath s
 		ErrMsg  string `json:"errmsg"`
 		MediaID string `json:"media_id"`
 	}
-	if err := json.Unmarshal(raw, &out); err != nil || out.ErrCode != 0 || out.MediaID == "" {
+	if err := json.Unmarshal(raw, &out); err != nil || resp.StatusCode >= 300 || out.ErrCode != 0 || out.MediaID == "" {
 		return "", fmt.Errorf("dingtalk media upload failed: %s", strings.TrimSpace(string(raw)))
 	}
 	return out.MediaID, nil

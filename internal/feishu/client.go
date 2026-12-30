@@ -52,6 +52,7 @@ type BotClient struct {
 	msgChatCache  sync.Map // message_id -> chat_id (group chats)
 
 	rosterMu   sync.RWMutex
+	groupBots  map[string][]im.GroupBot
 	chatRoster map[string]map[string]string // 群 ID → 成员 ID → 群内昵称
 	selfOpenID string
 
@@ -1076,6 +1077,8 @@ func (c *BotClient) warmChatMembersList(ctx context.Context, chatID string) bool
 	hc := &http.Client{Timeout: 10 * time.Second}
 	pageToken := ""
 	gotAny := false
+	var bots []im.GroupBot
+	all := map[string]string{}
 	for page := 0; page < 5; page++ {
 		u := fmt.Sprintf("%s/open-apis/im/v1/chats/%s/members/list?member_id_type=open_id&page_size=100", openBase, url.PathEscape(chatID))
 		if pageToken != "" {
@@ -1113,40 +1116,65 @@ func (c *BotClient) warmChatMembersList(ctx context.Context, chatID string) bool
 		}
 		gotAny = true
 		for _, u := range out.Data.Users {
-			mid := strings.TrimSpace(u.MemberID)
-			name := strings.TrimSpace(u.Name)
-			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
-				c.nameCache.Store(mid, name)
-				c.recordChatMember(chatID, name, mid)
+			id, name := strings.TrimSpace(u.MemberID), strings.TrimSpace(u.Name)
+			if id != "" && name != "" {
+				all[id] = name
+				c.nameCache.Store(id, name)
 			}
 		}
 		for _, b := range out.Data.Bots {
-			mid := strings.TrimSpace(b.MemberID)
-			aid := strings.TrimSpace(b.AppID)
-			name := strings.TrimSpace(b.Name)
-			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
-				c.nameCache.Store(mid, name)
+			id, name, app := strings.TrimSpace(b.MemberID), strings.TrimSpace(b.Name), strings.TrimSpace(b.AppID)
+			if id == "" || name == "" {
+				continue
 			}
-			if aid != "" && name != "" {
-				c.nameCache.Store(aid, name)
-			}
-			if aid != "" && aid == c.AppID && mid != "" {
+			if app == c.AppID {
 				c.rosterMu.Lock()
-				c.selfOpenID = mid
-				delete(c.chatRoster[chatID], mid)
+				c.selfOpenID = id
 				c.rosterMu.Unlock()
 				continue
 			}
-			if mid != "" && name != "" && !strings.HasPrefix(name, "ou_") {
-				c.recordChatMember(chatID, name, mid)
+			all[id] = name
+			c.nameCache.Store(id, name)
+			if app != "" {
+				c.nameCache.Store(app, name)
 			}
+			bots = append(bots, im.GroupBot{Name: name, OpenID: id, AppID: app})
 		}
-		if !out.Data.HasMore || strings.TrimSpace(out.Data.PageToken) == "" {
+		if !out.Data.HasMore {
+			c.rosterMu.Lock()
+			if c.chatRoster == nil {
+				c.chatRoster = make(map[string]map[string]string)
+			}
+			if c.groupBots == nil {
+				c.groupBots = make(map[string][]im.GroupBot)
+			}
+			c.chatRoster[chatID], c.groupBots[chatID] = all, bots
+			c.rosterMu.Unlock()
+			return true
+		}
+		if strings.TrimSpace(out.Data.PageToken) == "" {
 			break
 		}
 		pageToken = strings.TrimSpace(out.Data.PageToken)
 	}
+	// 不完整的名单不会作为点名依据。下次请求可重新加载。
+	c.chatMembersAt.Delete(chatID)
 	return gotAny
+}
+
+// GroupBots 只返回当前群中可唯一定位的机器人。真人、同名成员和自己不进入候选。
+func (c *BotClient) GroupBots(ctx context.Context, chatID string) []im.GroupBot {
+	c.WarmChatMembers(ctx, chatID)
+	c.rosterMu.RLock()
+	defer c.rosterMu.RUnlock()
+	unique := im.UniqueMentionTargets(c.chatRoster[chatID], c.selfOpenID)
+	var bots []im.GroupBot
+	for _, p := range c.groupBots[chatID] {
+		if p.OpenID != "" && unique[p.Name] == p.OpenID && p.AppID != c.AppID && p.OpenID != c.selfOpenID {
+			bots = append(bots, p)
+		}
+	}
+	return bots
 }
 
 // WarmChatMembers pulls member display names (both users and bots) for a group chat.
@@ -1162,6 +1190,10 @@ func (c *BotClient) WarmChatMembers(ctx context.Context, chatID string) {
 		}
 	}
 	c.chatMembersAt.Store(chatID, time.Now())
+	// 刷新失败时不向上次名单里的协作者发出新请求。
+	c.rosterMu.Lock()
+	delete(c.groupBots, chatID)
+	c.rosterMu.Unlock()
 	if c.warmChatMembersList(ctx, chatID) {
 		return
 	}

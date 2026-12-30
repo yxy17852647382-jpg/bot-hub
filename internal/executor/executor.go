@@ -16,7 +16,6 @@ import (
 )
 
 type RunRequest struct {
-	OnAnswer       func(string)
 	MainSession    bool // 仅持有明确绑定的主会话可以恢复受限咨询进程
 	OnSteer        func(Steer)
 	RoleKey        string
@@ -33,18 +32,18 @@ type RunRequest struct {
 	WorkDir        string
 	WorkRoot       string
 	Prompt         string
-	Images         []string     // local image paths passed to multimodal CLIs
-	NativeSession  string       // optional native CLI session/thread ID for resume
-	SessionKey     string       // isolation scope key for persistent session pooling (e.g. chat:<id>:casual)
-	MaxPoolTurns   int          // optional max turns before rotating a persistent session (0 = unlimited)
-	Stateless      bool         // true for zero-history single-turn calls (intent router, personal draft, one-off cron)
-	PersistSession bool         // 同一身份、事项与权限边界下的原生会话落盘和恢复
-	AutoReplenish  bool         // when Stateless on single-session CLIs (AGY/Claude), warm next standby immediately on claim
-	OnProgress     func(string) // 真实工具阶段回调（仅传 "tool_start" / "tool_done" 等简短安全码）
+	Images         []string // local image paths passed to multimodal CLIs
+	NativeSession  string   // optional native CLI session/thread ID for resume
+	SessionKey     string   // isolation scope key for persistent session pooling (e.g. chat:<id>:casual)
+	MaxPoolTurns   int      // optional max turns before rotating a persistent session (0 = unlimited)
+	Stateless      bool     // true for zero-history single-turn calls (intent router, personal draft, one-off cron)
+	PersistSession bool     // 同一身份、事项与权限边界下的原生会话落盘和恢复
+	AutoReplenish  bool     // when Stateless on single-session CLIs (AGY/Claude), warm next standby immediately on claim
 	Timeout        time.Duration
 }
 
 type RunResult struct {
+	Usage          Usage  `json:"-"`
 	ResumeRejected bool   `json:"-"`
 	OK             bool   `json:"ok"`
 	Engine         string `json:"engine"`
@@ -251,22 +250,14 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		IdleTTL:       idleTTL,
 	}
 	in := TurnInput{
-		OnSteer:    req.OnSteer,
-		Prompt:     req.Prompt,
-		Images:     req.Images,
-		Model:      req.Model,
-		Effort:     req.Effort,
-		Fast:       req.Fast,
-		OnProgress: req.OnProgress,
-	}
-	if req.OnAnswer != nil && !req.MainSession {
-		in.Prompt += "\n如果输出最终正文，请仅在最终正文最前面写一次 " + answerMarker + "，紧接可交付内容。进度、推理、工具结果和内部草稿不得带此标记。"
-		in.OnText = e.preview(runCtx, req.OnAnswer)
+		OnSteer: req.OnSteer,
+		Prompt:  req.Prompt,
+		Images:  req.Images,
+		Model:   req.Model,
+		Effort:  req.Effort,
+		Fast:    req.Fast,
 	}
 	res = e.sessions.Run(ctx, runCtx, spec, in)
-	if req.OnAnswer != nil {
-		res.ReplyText = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(res.ReplyText), answerMarker))
-	}
 	if res.ErrorText != "" {
 		res.ErrorText = RedactSecrets(res.ErrorText, e.cfg)
 	}
@@ -731,52 +722,5 @@ func AvailableModels() map[string][]ModelMeta {
 			{ID: "gemini-helium-medium", Label: "Gemini Helium (Medium)", Group: "Antigravity", Efforts: []string{}, EffortEmbedded: true},
 			{ID: "gemini-helium-low", Label: "Gemini Helium (Low)", Group: "Antigravity", Efforts: []string{}, EffortEmbedded: true},
 		},
-	}
-}
-
-const answerMarker = "[[FINAL_ANSWER]]"
-
-// 参考 CC core/streaming.go 的累计正文。只放行终稿事件，保留尾部，避免跨分片的密钥提前传出。
-func (e *DirectExecutor) preview(ctx context.Context, send func(string)) func(string) {
-	var text strings.Builder
-	last := 0
-	return func(part string) {
-		if part == "" {
-			text.Reset()
-			last = 0
-			return
-		}
-		if ctx.Err() != nil || text.Len() > 16000 {
-			return
-		}
-		text.WriteString(part)
-		if text.Len()-last < 48 {
-			return
-		}
-		last = text.Len()
-		body, ok := strings.CutPrefix(strings.TrimSpace(text.String()), answerMarker)
-		if !ok {
-			return
-		}
-		body = strings.TrimSpace(body)
-		if strings.HasPrefix(body, "{") || strings.Contains(body, "<at ") || strings.Contains(body, "-----BEGIN ") {
-			return
-		}
-		safe := RedactSecrets(body, e.cfg)
-		if safe != body {
-			return
-		}
-		rs := []rune(safe)
-		if len(rs) < 128 {
-			return
-		}
-		end := min(len(rs)-96, 2000)
-		for end > 24 && !strings.ContainsRune("。？！\n.?! ", rs[end-1]) {
-			end--
-		}
-		if end <= 24 {
-			return
-		}
-		send(string(rs[:end]) + "…")
 	}
 }

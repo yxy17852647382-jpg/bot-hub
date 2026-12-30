@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ func (r *Router) validApproval(id string, bot config.BotConfig, msg im.IncomingM
 	if err != nil || a == nil || a.Status != "approved" || a.ActionType != "work_write" ||
 		a.BotID != msg.BotID || a.ChatID != msg.ChatID || a.RequesterOpenID != msg.SenderOpenID ||
 		a.TriggerMessageID != msg.MessageID || a.Payload["approved_app"] != bot.AppID || a.Payload["approved_owner"] != bot.OwnerOpenID ||
-		a.Payload["work_target"] != msg.WorkTarget || a.Payload["approved_root"] != bot.WorkspaceRoot || a.Payload["clean_text"] != msg.Text || a.Payload["conversation_id"] != msg.ConversationID || (a.ExpiresAt > 0 && a.ExpiresAt <= float64(time.Now().Unix())) {
+		(a.Payload["deliver_files"] == true) != msg.DeliverFiles || a.Payload["work_target"] != msg.WorkTarget || a.Payload["approved_root"] != bot.WorkspaceRoot || a.Payload["clean_text"] != msg.Text || a.Payload["conversation_id"] != msg.ConversationID || (a.ExpiresAt > 0 && a.ExpiresAt <= float64(time.Now().Unix())) {
 		return false
 	}
 	bound, _ := a.Payload["existing_work_id"].(string)
@@ -66,6 +67,9 @@ func (r *Router) executeWorkTurn(
 	}
 
 	if turn == nil {
+		var measure func()
+		ctx, measure = r.store.Sessions.Measure(ctx, msg.ConversationID, time.Now())
+		defer measure()
 		var finish func()
 		ctx, turn, finish = r.beginTurn(ctx, msg)
 		defer finish()
@@ -222,14 +226,57 @@ func (r *Router) executeWorkTurn(
 		IsMentioned: isBotMentioned(msg, bot), GroupRole: bot.GroupFor(msg.ChatID).Role,
 		RecentContext: chatContext, QuotedText: quotedText, Attachments: attachments, ActiveWorkTitle: item.Title, ActiveWorkID: item.WorkID,
 	}
+	var output *os.Root
+	if msg.DeliverFiles {
+		if dir, e := os.MkdirTemp(r.cfg.RuntimeDir(), "delivery-"); e == nil {
+			defer os.RemoveAll(dir)
+			if output, e = os.OpenRoot(dir); e == nil {
+				defer output.Close()
+				in.OutputDir = dir
+			}
+		}
+	}
 	work := r.newWork(bot, msg, in, access, approvalID, item)
-	progress := im.NewProgress(turnCtx, client, msg.MessageID, msg.ChatType != "p2p")
-	defer progress.Close()
-	work.turn, work.progress = turn, progress
-	r.runMu.Lock()
-	turn.progress = progress
-	r.runMu.Unlock()
+	work.turn = turn
+	// 只读分工在原话题发出后，受托人由自己的服务处理。等待期间不持有本机会话或并发名额。
+	var group *store.GroupWork
+	if len(msg.Assignments) > 0 {
+		group, err = r.requestGroup(turnCtx, bot, msg, record)
+		if err != nil {
+			log.Printf("群内派单未确认，未重发：%v", err)
+			r.store.CancelGroupWork(item.WorkID, "派单未确认，未重复发送")
+			record.Status, record.Note = "failed", "派单未确认，未重复发送"
+			_ = r.saveTurn(record, attachments)
+			failed := "failed"
+			summary := "协作派单未确认，请核对原话题"
+			_, _ = r.store.UpdateWorkItem(item.WorkID, store.WorkItemPatch{Status: &failed, Summary: &summary})
+			return
+		}
+		if msg.WorkTarget == "" {
+			r.scheduleGroup(group)
+			return
+		}
+		work.in.Text = "仅核对分给自己的部分，不代发消息。" + msg.WorkTarget
+	}
 	res, workNote := r.dispatch(turnCtx, bot, work)
+	if group != nil {
+		if r.baseCtx.Err() != nil {
+			return
+		}
+		if turnCtx.Err() == context.Canceled || r.isRecalled(msg.MessageID) {
+			r.store.CancelGroupWork(item.WorkID, "原协作已取消")
+			return
+		}
+		group.Own = "本地复核未完成，需核实。"
+		if res.OK {
+			group.Own = truncateRunes(r.RedactReviewText(res.ReplyText), 3000)
+		}
+		if err := r.store.SaveGroupWork(group); err != nil {
+			log.Printf("记录本方复核结果失败：%v", err)
+		}
+		r.scheduleGroup(group)
+		return
+	}
 
 	replyText := strings.TrimSpace(res.ReplyText)
 	execStatus := "done"
@@ -250,6 +297,10 @@ func (r *Router) executeWorkTurn(
 		}
 	}
 
+	if msg.DeliverFiles {
+		replyText = withoutDeliveryPath(replyText, in.OutputDir)
+		commitExtra = withoutDeliveryPath(commitExtra, in.OutputDir)
+	}
 	if execStatus != "done" {
 		r.closeWorkScopes(bot.BotID, item.SourceChatID, item.WorkID)
 	} else if access == "write" {
@@ -299,9 +350,6 @@ func (r *Router) executeWorkTurn(
 	}
 
 	if execStatus == "cancelled" || ctx.Err() != nil || r.isRecalled(msg.MessageID) {
-		if !r.isRecalled(msg.MessageID) {
-			_, _, _ = progress.Finish("本轮已停止，已发生的操作需要核实。")
-		}
 		return
 	}
 
@@ -310,22 +358,40 @@ func (r *Router) executeWorkTurn(
 	}
 
 	// 已提交的工作仅单次尝试送达并独立更新送达状态，不重跑工作、不改动事项 updated_at 版本。
-	sentMID, handled, sendErr := progress.Finish(replyText)
-	if !handled {
-		sentMID, sendErr = r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
-	}
-
-	finalStatus := execStatus
-	deliveryExtra := commitExtra
-	if sendErr != nil && execStatus == "done" {
-		finalStatus = "failed"
-		deliveryExtra = "执行已完成，但回复发送失败"
-		if access == "write" {
-			deliveryExtra = "写入已完成，但回复发送失败，请勿重复执行"
+	defer session.Track(ctx, "send")()
+	if execStatus == "done" && msg.DeliverFiles {
+		note, ok := r.deliverFiles(ctx, bot, client, msg, output)
+		if note == "" {
+			// 未生成成品时，保留模型向用户提出的澄清问题。
+			note = "未生成可回传的文件。"
+			replyText = strings.TrimSpace(replyText + "\n" + note)
+		} else if !ok || replyText == "" {
+			replyText = note
+		}
+		routeNote += " · " + note
+		if !ok {
+			record.Status = "failed"
+			if access == "write" {
+				replyText += " 请先确认写入结果，勿重复执行。"
+			}
+		}
+		record.ReplyText = replyText
+		record.MemoryEntry.Reply = r.RedactReviewText(replyText)
+		if ctx.Err() != nil || r.isRecalled(msg.MessageID) {
+			return
 		}
 	}
-	finalNote := formatExecutionNote(access, workModelLabel, routeNote, deliveryExtra)
-	if err := r.store.UpdateWorkTurnDelivery(bot.BotID, item.WorkID, record.RecordID, record.TriggerMessageID, finalStatus, sentMID, deliveryTime(sendErr), finalNote); err != nil {
+	sentMID, sendErr := r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
+	record.SentMessageID, record.RepliedAt = sentMID, deliveryTime(sendErr)
+	if sendErr != nil && execStatus == "done" {
+		record.Status = "failed"
+		commitExtra = "执行已完成，但回复发送失败"
+		if access == "write" {
+			commitExtra = "写入已完成，但回复发送失败，请勿重复执行"
+		}
+	}
+	record.Note = formatExecutionNote(access, workModelLabel, routeNote, commitExtra)
+	if err := r.store.UpdateWorkTurnDelivery(record); err != nil {
 		log.Printf("事项 %s 投递状态未确认，不重跑工作：%v", item.WorkID, err)
 	}
 }
@@ -395,6 +461,9 @@ func (r *Router) TakeoverInOrca(ctx context.Context, workID, engine, model, effo
 	}
 	if item.Status == "closed" {
 		return nil, fmt.Errorf("话题已关闭，无法接管")
+	}
+	if groups, e := r.store.GroupWorks("", "", workID); e != nil || len(groups) > 0 {
+		return nil, fmt.Errorf("请先停止等待群内协作结果，再接管该工作")
 	}
 	bot, ok := r.cfg.BotByID(item.BotID)
 	if !ok {

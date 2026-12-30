@@ -32,6 +32,7 @@ type Router struct {
 	orca  *takeover.OrcaClient
 
 	baseCtx context.Context
+	stopCtx context.CancelFunc
 	botsMu  sync.RWMutex
 	clients map[string]im.Client
 
@@ -92,6 +93,7 @@ func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, orc
 		a2aStreak: make(map[string]peerBotStreak),
 	}
 	win := time.Duration(cfg.Policy.DebounceSeconds * float64(time.Second))
+	rt.baseCtx, rt.stopCtx = context.WithCancel(rt.baseCtx)
 	rt.debouncer = newMessageDebouncer(win, rt.isControlMessage, rt.processMessageBatch)
 	return rt
 }
@@ -100,11 +102,13 @@ func (r *Router) SetBaseContext(ctx context.Context) {
 	if ctx == nil {
 		return
 	}
-	r.baseCtx = ctx
-	r.debouncer.SetBaseContext(ctx)
+	r.stopCtx()
+	r.baseCtx, r.stopCtx = context.WithCancel(ctx)
+	r.debouncer.SetBaseContext(r.baseCtx)
 }
 
 func (r *Router) Shutdown() {
+	r.stopCtx()
 	r.debouncer.Close()
 	r.stopBotTurns("")
 }
@@ -129,7 +133,7 @@ func (r *Router) isControlMessage(msg im.IncomingMessage) bool {
 	if ok {
 		clean = botMessageText(msg, bot)
 	}
-	if _, ok := agent.ParseSlashTodoCommand(clean); ok || strings.HasPrefix(strings.TrimSpace(clean), "/relay ") {
+	if _, ok := agent.ParseSlashTodoCommand(clean); ok || isSupplement(clean) {
 		return true
 	}
 	if msg.ChatType == "p2p" && webCmdRe.MatchString(clean) {
@@ -141,6 +145,12 @@ func (r *Router) isControlMessage(msg im.IncomingMessage) bool {
 func (r *Router) CancelBotRunning(botID string) int {
 	id := config.SanitizeBotID(botID)
 	n := r.stopBotTurns(id)
+	groups, _ := r.store.GroupWorks("", "", "")
+	for _, g := range groups {
+		if g.Record.BotID == id && r.store.CancelGroupWork(g.Record.WorkID, "机器人已停用或解绑") {
+			n++
+		}
+	}
 	r.exec.CloseBot(id)
 	return n
 }
@@ -209,6 +219,7 @@ func (r *Router) HandleMessageRecall(botID, chatID, messageID string) {
 			}
 		}
 		r.recallMu.Unlock()
+		r.recallGroup(bid, chatID, messageID)
 	}
 }
 
@@ -417,6 +428,15 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 		return
 	}
 	cleanText := botMessageText(msg, bot)
+	batchIDs := make([]string, 0, len(batch))
+	for _, bm := range batch {
+		if bm.MessageID != "" {
+			batchIDs = append(batchIDs, bm.MessageID)
+		}
+	}
+	r.resolveThreadOrigin(bot, &msg)
+	ctx, turn, finish := r.beginTurn(ctx, msg, batchIDs...)
+	defer finish()
 	senderName, chatName := r.resolveDisplayNames(ctx, bot, client, msg, groupRule, isP2P, isOwner)
 
 	review.SenderName, review.ChatName = senderName, chatName
@@ -441,15 +461,6 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 	}
 	input := agent.Input{IsP2P: isP2P, IsMentioned: isMentioned, GroupRole: groupRule.Role,
 		SenderID: msg.SenderOpenID, SenderIsBot: senderIsBot, ChatID: msg.ChatID, ChatName: chatName, SenderName: senderName, IsOwner: isOwner}
-	batchIDs := make([]string, 0, len(batch))
-	for _, bm := range batch {
-		if bm.MessageID != "" {
-			batchIDs = append(batchIDs, bm.MessageID)
-		}
-	}
-	r.resolveThreadOrigin(bot, &msg)
-	ctx, turn, finish := r.beginTurn(ctx, msg, batchIDs...)
-	defer finish()
 	if action, id := explicitControl(cleanText); action != "" && (isP2P || isMentioned) {
 		r.detachTurn(turn)
 		if senderIsBot {
@@ -459,13 +470,18 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 		r.controlReply(ctx, client, msg, &review, r.handleControl(bot, msg, turn, action, id), !isP2P)
 		return
 	}
-	targets, request, relayErr := r.parseRelay(bot, msg, cleanText)
-	if relayErr != nil {
-		r.controlReply(ctx, client, msg, &review, relayErr.Error(), !isP2P)
-		return
+	supplement := isSupplement(cleanText)
+	if supplement {
+		if senderIsBot || !isP2P && !isMentioned || msg.Recovered {
+			silent("追加指令", "需要本人直接点名")
+			return
+		}
+		cleanText = strings.TrimSpace(cleanText[len(strings.Fields(cleanText)[0]):])
+		if cleanText == "" || strings.HasPrefix(cleanText, "/") {
+			r.controlReply(ctx, client, msg, &review, "请在 /ps 后填写当前任务的补充条件。", !isP2P)
+			return
+		}
 	}
-	msg.RelayTargets = targets
-	cleanText = request
 	if input.FollowsTopic() && !r.canFollow(bot, msg, turn) {
 		silent("仅 @ + 话题跟进", "原话题没有可接续的工作或已回复对话")
 		r.rememberGroupBatch(ctx, bot, client, batch)
@@ -497,9 +513,15 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 	}
 	bot = r.withModels(bot, conv.Scope, conv.ID)
 	msg.ConversationID = conv.ID
+	ctx, doneMeasure := r.store.Sessions.Measure(ctx, conv.ID, batch[0].ReceivedAt)
+	defer doneMeasure()
 	r.runMu.Lock()
 	turn.conv = conv.ID
 	r.runMu.Unlock()
+	if supplement && (r.queueDepth(turn) == 0 || existing == nil) {
+		r.controlReply(ctx, client, msg, &review, "当前没有可追加的工作，请直接发送新请求。", !isP2P)
+		return
+	}
 	if existing != nil {
 		msg.ParentWork = existing.WorkID
 	}
@@ -542,10 +564,13 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 	chatContext, attachments := r.recentContext(ctx, bot, client, msg, bucketKey, afterMs, beforeMs, excludeIDs, attachments)
 	input.Main = &agent.MainSession{Store: r.store.Sessions, Scope: conv.Scope, ID: conv.ID, MessageID: msg.MessageID}
 	input.Text, input.RecentContext, input.QuotedText, input.Attachments = cleanText, chatContext, quotedText, attachments
-	if len(msg.Mentions) > 1 && !isSlashTodo {
+	if supplement {
+		input.Text = "仅补充当前正在执行的工作，不增加权限或变更原任务。按实际内容判断关联与所需权限：" + cleanText
+	}
+	if len(msg.Mentions) > 1 && !isSlashTodo && !supplement {
 		input.Text = msg.Text
 	}
-	t := botTurn{bot: bot, msg: msg, client: client, active: turn, input: input, work: existing, text: cleanText, review: &review}
+	t := botTurn{bot: bot, msg: msg, client: client, active: turn, input: input, work: existing, text: cleanText, review: &review, supplement: supplement}
 	if !r.decideBotTurn(ctx, &t) || !r.waitForWork(ctx, &t, len(batch) == 1) {
 		return
 	}

@@ -45,6 +45,18 @@ func (r *Router) finishInbound(bot, mid string) {
 
 // 启动只恢复明确未开始执行的消息。旧进程的调用与送达状态不明时留待核实。
 func (r *Router) RecoverInbound() error {
+	groups, err := r.store.GroupWorks("", "", "")
+	if err != nil {
+		return err
+	}
+	for i := range groups {
+		g := &groups[i]
+		if g.DispatchID == "" {
+			r.store.CancelGroupWork(g.Record.WorkID, "派单状态不明，重启后未重发")
+			continue
+		}
+		r.scheduleGroup(g)
+	}
 	queued, err := r.store.Sessions.Recover()
 	if err != nil {
 		return err
@@ -81,7 +93,7 @@ func (r *Router) enqueueBot(ctx context.Context, msg im.IncomingMessage, bot con
 		msg.CreateTimeMs = time.Now().UnixMilli()
 	}
 	review.Status = "silent"
-	hasMedia := msg.MessageType == "image" || msg.MessageType == "picture" || msg.MessageType == "file" ||
+	hasMedia := msg.MessageType == "image" || msg.MessageType == "picture" || msg.MessageType == "file" || msg.MessageType == "media" ||
 		((msg.MessageType == "post" || msg.MessageType == "richText") && len(feishu.ExtractMediaRefs(msg.MessageType, msg.ContentRaw)) > 0) ||
 		strings.Contains(msg.ContentRaw, "downloadCode")
 	switch {
@@ -105,6 +117,10 @@ func (r *Router) enqueueBot(ctx context.Context, msg im.IncomingMessage, bot con
 		review.Note = im.RuleSilence("全局开关", "已暂停接收处理")
 	default:
 		if msg.ChatType == "group" {
+			if r.collectGroup(ctx, bot, msg, &review) {
+				r.finishReview(review)
+				return
+			}
 			rule := bot.GroupFor(msg.ChatID)
 			if note := r.groupGate(bot, msg, rule.Role); note != "" {
 				client := r.BotClient(bot.BotID)
@@ -208,6 +224,7 @@ func (r *Router) HandleMessage(ctx context.Context, msg im.IncomingMessage) {
 	if msg.CreateTimeMs <= 0 {
 		msg.CreateTimeMs = time.Now().UnixMilli()
 	}
+	msg.ReceivedAt = time.Now()
 	review, fresh, err := r.Receive(msg, bot, "bot")
 	if err != nil {
 		log.Printf("接收机器人消息失败：%v", err)

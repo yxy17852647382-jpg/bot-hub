@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -211,6 +212,9 @@ func (r *Router) ChangeConversation(c *session.Conversation, action, name string
 		next, err = m.Open(scope, truncateRunes(r.RedactReviewText(name), 60))
 		if err == nil {
 			out = "新会话已开启 " + next.ID + "。原会话可用 /sessions 找回。"
+			if action == "bg" {
+				out += " 后台任务继续执行，可用 /bg list 查看。"
+			}
 		}
 	case "switch", "fg":
 		_, err = m.Switch(scope, c.ID)
@@ -233,7 +237,6 @@ func (r *Router) ChangeConversation(c *session.Conversation, action, name string
 		}
 		out, err = m.Compact(scope, c.ID)
 		if err == nil {
-			_ = m.Invalidate(c.ID, "")
 			if c.WorkID != "" {
 				r.closeWorkScopes(scope.BotID, scope.ChatID, c.WorkID)
 			}
@@ -260,37 +263,23 @@ func (r *Router) conversationBusy(id string) bool {
 func (r *Router) conversationCommand(bot config.BotConfig, msg im.IncomingMessage, action, arg string) string {
 	scope := botScope(bot, msg)
 	m := r.store.Sessions
-	if action == "sessions" {
-		list, err := m.List(scope, 12)
-		if err != nil {
-			return "无法读取会话"
-		}
-		var lines []string
-		for _, c := range list {
-			if c.Archived {
-				continue
-			}
-			mark := "后台"
-			if c.Active {
-				mark = "当前"
-			}
-			lines = append(lines, fmt.Sprintf("%s · %s · %s", mark, c.ID, truncateRunes(strings.Join(strings.Fields(c.Title), " "), 32)))
-		}
-		if len(lines) == 0 {
-			return "暂无会话。"
-		}
-		return strings.Join(lines, "\n") + "\n用 /fg S-编号 切回。"
+	if action == "sessions" || action == "fg" && arg == "" {
+		return r.sessionPicker(scope, "", false, 1)
 	}
 	var c *session.Conversation
 	var e error
 	if action == "open" || action == "bg" {
 		c = &session.Conversation{Scope: scope}
 	} else if arg != "" {
-		c, e = m.Get(scope, arg)
+		if n, err := strconv.Atoi(strings.TrimPrefix(arg, "#")); err == nil && n > 0 {
+			c, e = m.ByNumber(scope, n)
+		} else {
+			c, e = m.Get(scope, arg)
+		}
 	} else {
 		c, e = m.Active(scope)
 	}
-	if e != nil || c == nil || c.Archived {
+	if e != nil || c == nil || c.Archived && action != "history" {
 		return "找不到当前范围的会话。"
 	}
 	if action == "history" {
@@ -366,4 +355,34 @@ func (r *Router) handoffHistory(w *store.WorkItem) string {
 		return w.Summary
 	}
 	return history
+}
+
+func (r *Router) sessionPicker(sc session.Scope, keyword string, history bool, page int) string {
+	list, e := r.store.Sessions.Pick(sc, keyword, history, page)
+	if e != nil {
+		return "暂时无法读取会话。"
+	}
+	if len(list) == 0 {
+		return "当前范围没有匹配的可见会话。"
+	}
+	var lines []string
+	for _, c := range list[:min(len(list), 10)] {
+		state := "后台"
+		switch {
+		case c.Archived:
+			state = "已归档"
+		case c.Active:
+			state = "当前"
+		}
+		label := strings.Join(strings.Fields(c.Title), " ")
+		if label == "" {
+			label = "未命名会话"
+		}
+		lines = append(lines, fmt.Sprintf("#%d · %s · %s\n%s", c.Number, state, truncateRunes(label, 100), c.ID))
+	}
+	more := ""
+	if len(list) > 10 && history {
+		more = fmt.Sprintf("\n下一页 /bg history %d", page+1)
+	}
+	return strings.Join(lines, "\n") + "\n\n/fg #编号 切回，/history #编号 回看。" + more
 }

@@ -120,7 +120,8 @@ func (m *Manager) ImportWork(c *Conversation, work string) error {
 // 切换、归档和回退均需核对同一会话内是否有正在执行的动作。
 func (m *Manager) HasWork(id string) bool {
 	var yes bool
-	err := m.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM session_inbound_queue WHERE conversation_id=? AND status IN ('running','writing','waiting','delivering','approval'))`, id).Scan(&yes)
+	err := m.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM session_inbound_queue WHERE conversation_id=? AND status IN ('running','writing','waiting','delivering','approval')) OR EXISTS(
+ SELECT 1 FROM conversation_turns WHERE group_request<>'' AND status='running' AND json_extract(group_request,'$.ConversationID')=?)`, id, id).Scan(&yes)
 	return yes || err != nil
 }
 
@@ -136,47 +137,61 @@ func (m *Manager) Summary(scope Scope, id string) (string, error) {
 	return b, err
 }
 
-// Search 按 cc-connect core/session_search.go（MIT）的可见范围和短片段展示方式检索。
-// 只查询宿主已经送达的消息，排除撤回内容，不扫描 CLI 私人记录。
-func (m *Manager) Search(scope Scope, keyword string) ([]Conversation, error) {
-	sc, err := scope.normalize()
+// 参考 CC 的 lane 编号与 session_search。编号按本范围创建顺序固定，包含归档项，切换和排序不会改号。
+const Numbered = `SELECT id,active,archived,title,work_id,updated_at,
+ row_number() over (ORDER BY created_at,id) AS num FROM session_conversations
+ WHERE source=? AND bot_id=? AND chat_id=? AND thread=? AND actor=?`
+
+func (m *Manager) Pick(sc Scope, keyword string, archived bool, page int) ([]Conversation, error) {
+	sc, err := sc.normalize()
 	if err != nil {
 		return nil, err
 	}
 	key := strings.ToLower(strings.TrimSpace(keyword))
-	if key == "" {
-		return nil, nil
-	}
-	rows, err := m.db.Query(`SELECT c.id,c.title,coalesce((
-	  SELECT h.request||char(10)||h.reply FROM session_history h
-	  WHERE h.conversation_id=c.id AND h.delivered=1 AND h.recalled=0
-	    AND instr(lower(h.request||char(10)||h.reply),?)>0 ORDER BY seq DESC LIMIT 1),'') AS hit
-	  FROM session_conversations c
-	  WHERE c.source=? AND c.bot_id=? AND c.chat_id=? AND c.thread=? AND c.actor=? AND c.archived=0
-	    AND (instr(lower(c.title),?)>0 OR instr(lower(c.id),?)>0 OR hit<>'')
-	  ORDER BY c.updated_at DESC LIMIT 12`, key, sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, key, key)
+	rows, err := m.db.Query(`WITH scoped AS (`+Numbered+`)
+ SELECT c.id,c.num,c.title,c.active,c.archived,c.work_id,CASE WHEN ?='' THEN '' ELSE coalesce((
+	SELECT h.request||char(10)||h.reply FROM session_history h WHERE h.conversation_id=c.id AND h.delivered=1 AND h.recalled=0
+	AND instr(lower(h.request||char(10)||h.reply),?)>0 ORDER BY seq DESC LIMIT 1),'') END AS hit
+ FROM scoped c WHERE (? OR c.archived=0) AND (?='' OR instr(lower(c.title),?)>0 OR instr(lower(c.id),?)>0 OR hit<>'')
+ ORDER BY c.active DESC,c.updated_at DESC,c.num DESC LIMIT 11 OFFSET ?`, sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, key, key, archived, key, key, key, 10*(page-1))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var results []Conversation
+	var list []Conversation
 	for rows.Next() {
 		var c Conversation
 		var hit string
-		if err = rows.Scan(&c.ID, &c.Title, &hit); err != nil {
+		if err = rows.Scan(&c.ID, &c.Number, &c.Title, &c.Active, &c.Archived, &c.WorkID, &hit); err != nil {
 			return nil, err
 		}
 		if hit != "" {
-			rs := []rune(hit)
-			lower := strings.ToLower(hit)
-			if index := strings.Index(lower, key); index >= 0 {
-				pos := len([]rune(lower[:index]))
-				c.Title += " · " + strings.Join(strings.Fields(string(rs[max(0, pos-24):min(len(rs), pos+len([]rune(key))+40)])), " ")
-			}
+			c.Title += " · " + searchHistory(hit, key)
 		}
-		results = append(results, c)
+		list = append(list, c)
 	}
-	return results, rows.Err()
+	return list, rows.Err()
+}
+
+func (m *Manager) ByNumber(scope Scope, n int) (*Conversation, error) {
+	sc, e := scope.normalize()
+	if e != nil {
+		return nil, e
+	}
+	var id string
+	if e = m.db.QueryRow(`WITH scoped AS (`+Numbered+`) SELECT id FROM scoped WHERE num=?`, sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, n).Scan(&id); e != nil {
+		return nil, e
+	}
+	return m.Get(sc, id)
+}
+
+// 只更新新建时的占位名。保留用户命名，避免反复调用模型为会话取名。
+func (m *Manager) NameFirstTurn(id, initial, title string) {
+	if title == "" || initial == title || id == "" {
+		return
+	}
+	_, _ = m.db.Exec(`UPDATE session_conversations SET title=? WHERE id=? AND archived=0 AND (title=? OR title='新会话')
+ AND NOT EXISTS(SELECT 1 FROM session_history WHERE conversation_id=? AND delivered=1)`, title, id, initial, id)
 }
 
 type ModelChoice struct{ Engine, Model string }

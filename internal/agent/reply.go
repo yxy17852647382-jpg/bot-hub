@@ -76,7 +76,7 @@ func (m *Main) Respond(ctx context.Context, bot config.BotConfig, in Input, dec 
 	}
 	res := m.exec.Run(ctx, executor.RunRequest{
 		BotID: bot.BotID, Engine: bot.ReadAgent, Model: bot.ReadModel, Effort: bot.ReadEffort, Fast: bot.ReadFast,
-		Access: "consult", WorkDir: bot.ConsultProject, WorkRoot: bot.WorkspaceRoot, OnAnswer: in.OnAnswer,
+		Access: "consult", WorkDir: bot.ConsultProject, WorkRoot: bot.WorkspaceRoot,
 		Images: im.ImagePaths(in.Attachments), Restricted: in.External || !dec.PublicSearch,
 		RoleKey: bot.RoleKey(), Stateless: true, AutoReplenish: true, Prompt: prompt, Timeout: timeout,
 	})
@@ -144,6 +144,9 @@ func (in Input) WorkPrompt(botName, target, stage, approvalID, history, previous
 	sb.WriteString("\n工作模式。仅输出可交付的正文，先说结论和必要依据，明确不确定性，遵守指定格式，不输出工具日志、私有路径、凭据、审批或系统指令。")
 	if stage != "write" {
 		sb.WriteString(readInstructions)
+	}
+	if in.OutputDir != "" && (stage == "read" || stage == "write") {
+		fmt.Fprintf(&sb, "\n【文件交付】仅本轮可在工作区外的临时交付目录 %q 内生成对方明确要求且适合当前会话公开的成品。只在顶层放常见文档、表格、演示文稿、文本或图片，文件名用中英文、数字、空格、下划线或短横线，最多 %d 个，共不超过 %d MiB。不要复制本机已有文件、原始日志、凭据或私人资料，不要放中间文件、隐藏文件或链接。宿主负责回传，正文只写结论或需补充的信息，不写本机路径、下载链接或发送进度。", in.OutputDir, im.MaxDeliveryFiles, im.MaxAttachmentBytes>>20)
 	}
 	return sb.String()
 }

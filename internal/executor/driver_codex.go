@@ -84,20 +84,17 @@ type codexRPCResp struct {
 }
 
 type codexTurnState struct {
-	mu         sync.Mutex
-	threadID   string
-	turnID     string
-	deltaBuf   strings.Builder
-	finalText  string
-	errText    string
-	status     string
-	eof        bool
-	closed     bool
-	onProgress func(string)
-	onText     func(string)
-	outputID   string
-	doneCh     chan struct{}
-	doneOnce   sync.Once
+	usage     Usage
+	mu        sync.Mutex
+	threadID  string
+	turnID    string
+	finalText string
+	errText   string
+	status    string
+	eof       bool
+	closed    bool
+	doneCh    chan struct{}
+	doneOnce  sync.Once
 }
 
 func (t *codexTurnState) finish() {
@@ -109,23 +106,10 @@ func (t *codexTurnState) finish() {
 	})
 }
 
-func (t *codexTurnState) emitProgress(stage string) {
-	t.mu.Lock()
-	var fn func(string)
-	if !t.closed {
-		fn = t.onProgress
-	}
-	t.mu.Unlock()
-	emitTurnProgress(fn, stage)
-}
-
 func (t *codexTurnState) replySnapshot() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if strings.TrimSpace(t.finalText) != "" {
-		return strings.TrimSpace(t.finalText)
-	}
-	return strings.TrimSpace(t.deltaBuf.String())
+	return strings.TrimSpace(t.finalText)
 }
 
 type codexSession struct {
@@ -414,33 +398,20 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 	}
 
 	switch method {
-	case "item/started":
-		if item, ok := params["item"].(map[string]any); ok {
-			if item["type"] == "agentMessage" {
-				turn.mu.Lock()
-				turn.deltaBuf.Reset()
-				turn.outputID, _ = item["id"].(string)
-				turn.mu.Unlock()
-				if turn.onText != nil {
-					turn.onText("")
-				}
-			}
-			if isCodexToolItemType(item["type"]) {
-				turn.emitProgress("tool_start")
-			}
+	case "thread/tokenUsage/updated":
+		// 沿用 CC 的 last 统计。仅接收本轮上下文，不累加多次工具调用的消耗。
+		usage, _ := params["tokenUsage"].(map[string]any)
+		last, _ := usage["last"].(map[string]any)
+		tokens := integer(last["totalTokens"])
+		if tokens == 0 {
+			tokens = integer(last["inputTokens"]) + integer(last["outputTokens"])
 		}
-	case "item/agentMessage/delta":
-		if delta, _ := params["delta"].(string); delta != "" {
+		if tokens > 0 && evThreadID != "" && evTurnID != "" {
 			turn.mu.Lock()
-			id, _ := params["itemId"].(string)
-			current := !turn.closed && (id == "" || turn.outputID == "" || id == turn.outputID)
-			if current {
-				turn.deltaBuf.WriteString(delta)
+			if !turn.closed {
+				turn.usage = Usage{tokens, integer(usage["modelContextWindow"])}
 			}
 			turn.mu.Unlock()
-			if current && turn.onText != nil {
-				turn.onText(delta)
-			}
 		}
 	case "item/completed":
 		if item, ok := params["item"].(map[string]any); ok {
@@ -451,8 +422,7 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 					turn.finalText = strings.TrimSpace(txt)
 					turn.mu.Unlock()
 				}
-			} else if isCodexToolItemType(kind) {
-				turn.emitProgress("tool_done")
+
 			}
 		}
 	case "error":
@@ -494,16 +464,6 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 		}
 		turn.mu.Unlock()
 		turn.finish()
-	}
-}
-
-func isCodexToolItemType(raw any) bool {
-	kind, _ := raw.(string)
-	switch strings.TrimSpace(kind) {
-	case "", "userMessage", "agentMessage", "reasoning", "plan":
-		return false
-	default:
-		return true
 	}
 }
 
@@ -652,10 +612,8 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 
 	inputs := codexInputs(in.Prompt, in.Images)
 	turn := &codexTurnState{
-		threadID:   tid,
-		onProgress: in.OnProgress,
-		onText:     in.OnText,
-		doneCh:     make(chan struct{}),
+		threadID: tid,
+		doneCh:   make(chan struct{}),
 	}
 	s.turnMu.Lock()
 	s.activeTurn = turn
@@ -692,7 +650,6 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		}
 		turn.mu.Lock()
 		turn.closed = true
-		turn.onProgress = nil
 		turn.mu.Unlock()
 		s.turnMu.Lock()
 		if s.activeTurn == turn {
@@ -733,6 +690,7 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		errTxt := turn.errText
 		status := turn.status
 		hitEOF := turn.eof
+		usage := turn.usage
 		turn.mu.Unlock()
 		reply := turn.replySnapshot()
 
@@ -765,12 +723,11 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 				errTxt = fmt.Sprintf("codex turn ended with status=%q", status)
 			}
 		}
-		return TurnOutput{Reply: reply, NativeSessionID: tid, ErrText: errTxt, RequestSent: true}, nil
+		return TurnOutput{Usage: usage, Reply: reply, NativeSessionID: tid, ErrText: errTxt, RequestSent: true}, nil
 
 	case <-s.eofCh:
 		turn.mu.Lock()
 		turn.closed = true
-		turn.onProgress = nil
 		turn.mu.Unlock()
 		s.turnMu.Lock()
 		if s.activeTurn == turn {
@@ -790,10 +747,9 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		}, fmt.Errorf("%s", errTxt)
 
 	case <-ctx.Done():
-		// 停止当前轮进度上报，保留 activeTurn 供 CancelTurn 发送 turn/interrupt。
+		// 停止接收本轮结果，保留 activeTurn 供 CancelTurn 发送 turn/interrupt。
 		turn.mu.Lock()
 		turn.closed = true
-		turn.onProgress = nil
 		turn.mu.Unlock()
 		return TurnOutput{
 			Reply:           turn.replySnapshot(),

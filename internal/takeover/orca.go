@@ -132,17 +132,15 @@ func (c *OrcaClient) FocusSession(ctx context.Context, orcaSessionID string) err
 	return nil
 }
 
-// 只读取已绑定的 Orca 会话，工具只取名称和状态，忽略参数和原始输出。
+// 只读取已绑定的 Orca 会话，仅保留对话正文。
 type Transcript struct {
 	Lines                       []string
 	Limited, Shortened, Working bool
 }
 
-type tool struct{ Name, State string }
 type entry struct {
-	Kind, Role, Text, Name, State string
-	Shortened, Pending            bool
-	Tools                         []tool
+	Kind, Role, Text   string
+	Shortened, Pending bool
 }
 
 func (c *OrcaClient) ReadSession(ctx context.Context, id string) (Transcript, error) {
@@ -193,11 +191,8 @@ func (c *OrcaClient) ReadSession(ctx context.Context, id string) (Transcript, er
 			if text != "" {
 				line = "[" + item.Role + "] " + text
 			}
-			for _, tool := range item.Tools {
-				line += " [工具 " + tool.Name + " " + tool.State + "]"
-			}
 		case "tool":
-			line = "[工具 " + item.Name + " " + item.State + "]"
+			continue
 		case "error":
 			line = "[错误] " + text
 		default:

@@ -927,6 +927,7 @@ func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, 
 			return res
 		}
 
+		res.Usage = out.Usage
 		res.ReplyText = RedactSecrets(strings.TrimSpace(out.Reply), m.cfg)
 		res.OK = true
 		return res
@@ -1193,6 +1194,7 @@ func (m *SessionManager) runStateless(parentCtx, runCtx context.Context, t0 time
 			return res
 		}
 
+		res.Usage = out.Usage
 		res.ReplyText = RedactSecrets(strings.TrimSpace(out.Reply), m.cfg)
 		res.OK = true
 		return res

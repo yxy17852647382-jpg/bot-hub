@@ -266,7 +266,7 @@ func (r *Router) background(bot config.BotConfig, msg im.IncomingMessage, work s
 		if label == "" {
 			label = x.Status
 		}
-		row := fmt.Sprintf("%s · %s · %s · %s\n%s", position, label, x.WorkID, x.SessionID, truncateRunes(x.Title, 60))
+		row := fmt.Sprintf("#%d · %s · %s · %s\n%s", x.Number, position, label, x.WorkID, truncateRunes(x.Title, 60))
 		if x.Approval != "" {
 			row += "\n审批单 " + x.Approval + "，仅主人可在原审批卡或审批中心处理。"
 		}
@@ -275,5 +275,5 @@ func (r *Router) background(bot config.BotConfig, msg im.IncomingMessage, work s
 		}
 		lines = append(lines, row)
 	}
-	return strings.Join(lines, "\n\n") + "\n\n/bg show W-编号 查看，/fg S-编号 切回，/stop W-编号 停止。"
+	return strings.Join(lines, "\n\n") + "\n\n/bg show W-编号 查看，/fg #会话号 切回，/bg stop W-编号 停止。/bg history 浏览历史。"
 }

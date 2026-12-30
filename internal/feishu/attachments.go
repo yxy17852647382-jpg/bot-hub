@@ -1,6 +1,7 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,7 +36,7 @@ func ExtractMediaRefs(msgType, contentRaw string) []Attachment {
 		if k, ok := obj["image_key"].(string); ok && k != "" {
 			refs = append(refs, Attachment{Type: "image", Key: k, Name: k + ".png"})
 		}
-	case "file":
+	case "file", "media":
 		if k, ok := obj["file_key"].(string); ok && k != "" {
 			fn, _ := obj["file_name"].(string)
 			if fn == "" {
@@ -487,4 +488,41 @@ func PriorMedia(msg im.IncomingMessage, items []im.HistoryMessage, after, before
 	}
 	slices.Reverse(picked)
 	return picked
+}
+
+// SDK 会从 Reader.Name 取 multipart 文件名，和 file_name 字段保持一致。
+type namedUpload struct {
+	io.Reader
+	name string
+}
+
+func (f namedUpload) Name() string { return f.name }
+
+// SendFile 上传后只回复触发消息。原消息失效或平台未确认时，不改发到群。
+func (c *BotClient) SendFile(ctx context.Context, src im.IncomingMessage, file im.FileAttachment) (string, error) {
+	if c.api == nil || src.BotID != c.BotID || src.MessageID == "" {
+		return "", fmt.Errorf("无法确认飞书原消息")
+	}
+	kind := larkim.CreateFileFileTypeStream
+	switch strings.ToLower(filepath.Ext(file.Name)) {
+	case ".pdf":
+		kind = larkim.CreateFileFileTypePdf
+	case ".doc", ".docx":
+		kind = larkim.CreateFileFileTypeDoc
+	case ".xls", ".xlsx", ".csv":
+		kind = larkim.CreateFileFileTypeXls
+	case ".ppt", ".pptx":
+		kind = larkim.CreateFileFileTypePpt
+	}
+	body := larkim.NewCreateFileReqBodyBuilder().FileType(kind).FileName(file.Name).File(namedUpload{bytes.NewReader(file.Data), file.Name}).Build()
+	resp, err := c.api.Im.File.Create(ctx, larkim.NewCreateFileReqBuilder().Body(body).Build())
+	if err != nil || !resp.Success() || resp.Data == nil || strPtr(resp.Data.FileKey) == "" {
+		return "", fmt.Errorf("飞书文件上传未确认")
+	}
+	raw, _ := json.Marshal(map[string]string{"file_key": *resp.Data.FileKey})
+	mid, code, _, err := c.sendReplyRaw(ctx, src.MessageID, "file", string(raw), src.ChatType == "group")
+	if err != nil || code != 0 || mid == "" {
+		return "", fmt.Errorf("飞书文件回复未确认")
+	}
+	return mid, nil
 }

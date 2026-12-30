@@ -10,6 +10,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 	"github.com/agent-bridge/bot-hub/internal/im"
+	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
@@ -94,17 +95,17 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 	allowMeme := dec.Social() && botMemesOn && client != nil && !input.SenderIsBot
 	answerInput := input
 	answerInput.Text = cleanText
-	answerInput.WorkContext = ""
-	if visible, err := r.store.Sessions.Context(input.Main.Scope, input.Main.ID, "", cleanText, 2200); err == nil && visible != "" {
-		answerInput.WorkContext = visible
+	// 有工作时只允许使用已交付记录，避免把内部进度放进普通答复。
+	if input.HasActiveWork || t.switched {
+		answerInput.WorkContext = ""
+		if visible, e := r.store.Sessions.Context(input.Main.Scope, input.Main.ID, "", cleanText, 2200); e == nil {
+			answerInput.WorkContext = visible
+		}
 	}
 	answerInput.ActiveWorkStatus = ""
-	preview := im.NewProgress(ctx, client, msg.MessageID, inThread)
-	defer preview.Close()
-	if preview.CanPreview() && !dec.Social() {
-		answerInput.OnAnswer = preview.Preview
-	}
+	endRun := session.Track(ctx, "run")
 	answer, err := r.main.Respond(ctx, bot, answerInput, dec)
+	endRun()
 	fresh, active := r.cfg.BotByID(bot.BotID)
 	changed := !active || !fresh.IsEnabled() || fresh.AppID != bot.AppID || fresh.RoleKey() != bot.RoleKey() ||
 		!r.cfg.PolicySnapshot().Enabled || (!isP2P && fresh.GroupFor(msg.ChatID).Role != input.GroupRole) || (dec.Social() && !fresh.EnableCasual)
@@ -121,10 +122,9 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 		reply = "本轮未能生成答复，请稍后再试。"
 		execExtra = fmt.Sprintf("异常：%v", err)
 	}
-	sentID, handled, sendErr := preview.Finish(reply)
-	if !handled {
-		sentID, sendErr = r.replyHelper(ctx, client, msg, reply, inThread)
-	}
+	endSend := session.Track(ctx, "send")
+	sentID, sendErr := r.replyHelper(ctx, client, msg, reply, inThread)
+	endSend()
 	if sendErr != nil && status == "done" {
 		status = "failed"
 		execExtra = fmt.Sprintf("消息回发失败：%v", sendErr)

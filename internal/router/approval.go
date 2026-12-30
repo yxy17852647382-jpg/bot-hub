@@ -64,6 +64,7 @@ func (r *Router) requestWriteApproval(
 	}
 	payload := map[string]any{
 		"approved_app": bot.AppID, "approved_owner": bot.OwnerOpenID, "from_main_chat": msg.MainChatOrigin, "approved_root": bot.WorkspaceRoot, "conversation_id": msg.ConversationID, "memory_decision": msg.MemoryDecision, "inspect_first": msg.InspectFirst, "verify_after": msg.VerifyAfter,
+		"deliver_files":    msg.DeliverFiles,
 		"work_target":      msg.WorkTarget,
 		"clean_text":       cleanText,
 		"quoted_text":      quotedText,
@@ -84,6 +85,10 @@ func (r *Router) requestWriteApproval(
 	if existingWorkID != "" {
 		payload["existing_work_updated_at"] = existingWorkUpdatedAt
 	}
+	summary := title
+	if msg.DeliverFiles {
+		summary += "（含回传文件到原会话）"
+	}
 	appr, err := r.store.CreateApproval(store.Approval{
 		BotID:            bot.BotID,
 		ActionType:       "work_write",
@@ -92,7 +97,7 @@ func (r *Router) requestWriteApproval(
 		ChatID:           msg.ChatID,
 		ChatName:         chatName,
 		TriggerMessageID: msg.MessageID,
-		Summary:          title,
+		Summary:          summary,
 		Access:           "write",
 		WorkID:           existingWorkID,
 		RiskReason:       fmt.Sprintf("非本人发起写入修改，需要主人审批确认后在工作区（%s）执行", bot.WorkspaceRoot),
@@ -136,7 +141,7 @@ func (r *Router) requestWriteApproval(
 			"work_write",
 			senderName,
 			chatName,
-			title,
+			summary,
 			cleanText,
 			"pending",
 		)
@@ -336,6 +341,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		msg.MainChatOrigin, _ = appr.Payload["from_main_chat"].(bool)
 		msg.InspectFirst, _ = appr.Payload["inspect_first"].(bool)
 		msg.VerifyAfter, _ = appr.Payload["verify_after"].(bool)
+		msg.DeliverFiles, _ = appr.Payload["deliver_files"].(bool)
 		mention := formatRequesterMention(bot.Platform, chatType, appr.RequesterOpenID, appr.RequesterName)
 		if newStatus == "rejected" {
 			go func() {

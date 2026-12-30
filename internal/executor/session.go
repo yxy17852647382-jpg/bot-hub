@@ -57,27 +57,28 @@ const (
 type Steer func(context.Context, string, []string) SteerStatus
 
 type TurnInput struct {
-	OnText     func(string) // 单条助手文本的增量，空串表示新消息
-	OnSteer    func(Steer)
-	Prompt     string
-	Images     []string
-	Model      string
-	Effort     string
-	Fast       bool
-	OnProgress func(string) // 仅接收 "tool_start" / "tool_done" 等安全阶段码，禁止输出任何原文或命令内容
-}
-
-// emitTurnProgress 安全触发单轮进度阶段码，异常不影响主流程。
-func emitTurnProgress(fn func(string), stage string) {
-	if fn == nil || stage == "" {
-		return
-	}
-	defer func() { _ = recover() }()
-	fn(stage)
+	OnSteer func(Steer)
+	Prompt  string
+	Images  []string
+	Model   string
+	Effort  string
+	Fast    bool
 }
 
 // TurnOutput carries the structured result of a single turn on an AgentSession.
+// Usage 是最后一次推理时的上下文占用，不是累计账单。
+type Usage struct{ Tokens, Window int }
+
+func integer(v any) int {
+	n, _ := v.(float64)
+	if n <= 0 || n > 1<<30 {
+		return 0
+	}
+	return int(n)
+}
+
 type TurnOutput struct {
+	Usage           Usage
 	Reply           string
 	NativeSessionID string
 	ErrText         string

@@ -37,7 +37,7 @@ func buildClaudeStreamArgs(spec SessionSpec) []string {
 		"-p",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
-		"--verbose", "--include-partial-messages",
+		"--verbose",
 	}
 	if spec.Restricted {
 		args = append(args, "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands", "--tools", "")
@@ -115,9 +115,10 @@ func (s *claudeSession) Alive() bool {
 	return s.alive.Load()
 }
 
-// readUntilResult 解析 Claude Code stream-json 事件流，校验恢复会话 ID 一致性并按真实工具块触发进度阶段码。
+// readUntilResult 解析 Claude Code stream-json 事件流，校验恢复会话 ID 一致性，仅接收最终正文。
 // Adapted from upstream cc-connect (MIT, agent/claudecode/claudecode.go).
-func (s *claudeSession) readUntilResult(emit, onText func(string)) TurnOutput {
+func (s *claudeSession) readUntilResult() TurnOutput {
+	var usage Usage
 	var lastAssistantText string
 	var observedSID string
 	for {
@@ -141,34 +142,24 @@ func (s *claudeSession) readUntilResult(emit, onText func(string)) TurnOutput {
 				}
 				evType, _ := ev["type"].(string)
 				switch evType {
-				case "stream_event":
-					event, _ := ev["event"].(map[string]any)
-					if onText != nil {
-						if event["type"] == "content_block_start" {
-							onText("")
-						}
-						if delta, _ := event["delta"].(map[string]any); event["type"] == "content_block_delta" && delta["type"] == "text_delta" {
-							if v, _ := delta["text"].(string); v != "" {
-								onText(v)
-							}
-						}
-					}
 				case "assistant":
 					if msg, ok := ev["message"].(map[string]any); ok {
-						if hasClaudeBlockType(msg["content"], "tool_use", "server_tool_use") {
-							emit("tool_start")
+						// 参考 CC Claude 会话适配，只用最后一次 assistant 的输入和缓存量。
+						u, _ := msg["usage"].(map[string]any)
+						if n := integer(u["input_tokens"]) + integer(u["cache_read_input_tokens"]) + integer(u["cache_creation_input_tokens"]); n > 0 {
+							usage.Tokens = n
 						}
 						if txt := extractClaudeContentText(msg["content"]); txt != "" {
 							lastAssistantText = txt
 						}
 					}
-				case "user":
-					if msg, ok := ev["message"].(map[string]any); ok {
-						if hasClaudeBlockType(msg["content"], "tool_result") {
-							emit("tool_done")
+				case "result":
+					if all, ok := ev["modelUsage"].(map[string]any); ok && len(all) == 1 {
+						for _, raw := range all {
+							u, _ := raw.(map[string]any)
+							usage.Window = integer(u["contextWindow"])
 						}
 					}
-				case "result":
 					isErr, _ := ev["is_error"].(bool)
 					resStr, _ := ev["result"].(string)
 					resStr = strings.TrimSpace(resStr)
@@ -197,7 +188,7 @@ func (s *claudeSession) readUntilResult(emit, onText func(string)) TurnOutput {
 						resStr = lastAssistantText
 					}
 					return TurnOutput{
-						Reply:           resStr,
+						Usage: usage, Reply: resStr,
 						NativeSessionID: s.CurrentSessionID(),
 						RequestSent:     true,
 					}
@@ -244,26 +235,6 @@ func extractClaudeContentText(raw any) string {
 	}
 }
 
-func hasClaudeBlockType(raw any, targets ...string) bool {
-	items, ok := raw.([]any)
-	if !ok {
-		return false
-	}
-	for _, item := range items {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		tp, _ := m["type"].(string)
-		for _, want := range targets {
-			if tp == want {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (s *claudeSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, error) {
 	if !s.alive.Load() {
 		return TurnOutput{ProcessDead: true, ErrText: "claude 进程未运行"}, io.ErrClosedPipe
@@ -292,18 +263,9 @@ func (s *claudeSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput,
 		}, err
 	}
 
-	var progClosed atomic.Bool
-	emit := func(stage string) {
-		if progClosed.Load() {
-			return
-		}
-		emitTurnProgress(in.OnProgress, stage)
-	}
-	defer progClosed.Store(true)
-
 	ch := make(chan TurnOutput, 1)
 	go func() {
-		ch <- s.readUntilResult(emit, in.OnText)
+		ch <- s.readUntilResult()
 	}()
 
 	select {

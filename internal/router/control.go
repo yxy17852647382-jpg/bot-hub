@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/agent"
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/im"
+	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
@@ -18,8 +20,8 @@ import (
 type activeTurn struct {
 	supplements []string
 	conv        string
+	queued      bool
 	steer       executor.Steer
-	progress    *im.Progress
 	steerAccess string
 
 	bot, chat, thread, sender, message, parent, work string
@@ -144,7 +146,7 @@ func explicitControl(text string) (action, id string) {
 	cmd := strings.ToLower(fields[0])
 	arg := strings.TrimSpace(trimmed[len(fields[0]):])
 	switch cmd {
-	case "/bind", "/search", "/model", "/sessions", "/history", "/open", "/archive", "/compact", "/bg", "/fg":
+	case "/queue", "/search", "/model", "/sessions", "/history", "/open", "/archive", "/compact", "/bg", "/fg":
 		return strings.TrimPrefix(cmd, "/"), arg
 	}
 	if cmd == "/switch" {
@@ -223,32 +225,64 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 		action = "fg"
 	}
 	switch action {
-	case "bind":
-		return r.relayBinding(bot, msg, explicitID)
+	case "queue":
+		return r.queueSummary(bot, msg)
 	case "model":
 		return r.modelCommand(bot, msg, explicitID)
 	case "search":
 		if explicitID == "" {
 			return "使用 /search 关键词搜索当前范围内的已送达会话。"
 		}
-		hits, err := r.store.Sessions.Search(botScope(bot, msg), explicitID)
-		if err != nil || len(hits) == 0 {
-			return "当前范围没有匹配的可见会话。"
-		}
-		var lines []string
-		for _, c := range hits {
-			lines = append(lines, c.ID+" · "+truncateRunes(c.Title, 120))
-		}
-		return strings.Join(lines, "\n") + "\n通过 /fg S-编号 切回。"
+		return r.sessionPicker(botScope(bot, msg), explicitID, false, 1)
 	case "bg":
 		opts := strings.Fields(explicitID)
+		if len(opts) == 0 {
+			sc := botScope(bot, msg)
+			if c, _ := r.store.Sessions.Active(sc); c == nil || !(r.conversationBusy(c.ID) || r.store.Sessions.HasWork(c.ID)) {
+				return r.background(bot, msg, "")
+			}
+		}
 		if len(opts) > 0 {
 			switch opts[0] {
+			case "history":
+				page := 1
+				if len(opts) > 1 {
+					page, _ = strconv.Atoi(opts[1])
+				}
+				if page < 1 || page > 10000 || len(opts) > 2 {
+					return "使用 /bg history 页码"
+				}
+				return r.sessionPicker(botScope(bot, msg), "", true, page)
+
 			case "list":
 				return r.background(bot, msg, "")
 			case "show", "stop":
-				if len(opts) != 2 || !strings.HasPrefix(opts[1], "W-") {
-					return "请指定完整工作编号。"
+				if len(opts) != 2 {
+					return "请指定会话短号或工作编号。"
+				}
+				if !strings.HasPrefix(opts[1], "W-") {
+					sc := botScope(bot, msg)
+					n, _ := strconv.Atoi(strings.TrimPrefix(opts[1], "#"))
+					c, e := r.store.Sessions.ByNumber(sc, n)
+					if e != nil || c == nil || c.Archived {
+						return "当前范围没有匹配的可用会话。"
+					}
+					id := c.WorkID
+					if id == "" {
+						items, _ := r.store.Background(sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, "")
+						for _, x := range items {
+							if x.SessionID == c.ID && x.Approval != "" {
+								if id != "" {
+									return "存在多项审批，请指定完整工作编号。"
+								}
+								id = x.WorkID
+							}
+						}
+					}
+					if id == "" {
+						return "该会话没有可操作的工作。"
+					}
+					opts[1] = id
 				}
 				if opts[0] == "show" {
 					return r.background(bot, msg, opts[1])
@@ -270,6 +304,14 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 		return r.sessionCommand(bot, msg, action, explicitID)
 	}
 
+	// 未指定工作编号的控制动作仅作用于前台，避免 /stop 误杀后台任务。
+	if explicitID == "" && action != "new_topic" {
+		if c, _ := r.store.Sessions.Active(botScope(bot, msg)); c != nil {
+			r.runMu.Lock()
+			turn.conv = c.ID
+			r.runMu.Unlock()
+		}
+	}
 	dm := msg.ChatType == "p2p"
 	wholeDM := dm && explicitID == "" && messageThread(msg) == ""
 
@@ -326,6 +368,11 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 	}
 
 	if action == "status" {
+		if item != nil && item.Status == "running" {
+			if list, _ := r.store.GroupWorks("", "", item.WorkID); len(list) == 1 {
+				return list[0].Progress()
+			}
+		}
 		if item == nil && len(targets) == 0 {
 			return "当前没有进行中或关联的事项；如需查询特定事项，请引用对应消息或附上事项编号。"
 		}
@@ -338,11 +385,23 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 	}
 
 	if action == "stop" {
+		if item != nil && r.store.CancelGroupWork(item.WorkID, "发起人已停止群协作") {
+			for _, t := range targets {
+				t.cancel()
+			}
+			return "已停止等待协作结果。"
+		}
 		cancelledApprovals, ambiguous := r.store.CancelPendingWorkApprovals(bot.BotID, msg.ChatID, msg.SenderOpenID, ctrlThread, workID, false)
 		if ambiguous {
 			return unclear
 		}
-		cancelledPending := r.cancelPendingForControl(msg, item)
+		cancelledPending := false
+		// 指定旧工作时不得清掉当前前台尚在合并的消息或附件。
+		if explicitID == "" {
+			cancelledPending = r.cancelPendingForControl(msg, item)
+		} else if c, _ := r.store.Sessions.Active(botScope(bot, msg)); c != nil && c.WorkID == workID {
+			cancelledPending = r.cancelPendingForControl(msg, item)
+		}
 		if len(targets) == 0 {
 			if cancelledPending || cancelledApprovals > 0 {
 				return "已停止待处理的任务。"
@@ -479,7 +538,7 @@ func (r *Router) stopBotTurns(botID string) int {
 // 只有明确关联、同一个发送人和同一权限的补充才能并入原轮。审批不随补充扩权。
 func (r *Router) trySteer(ctx context.Context, t *activeTurn, bot config.BotConfig, msg im.IncomingMessage, d agent.Decision, text string, atts []im.Attachment) executor.SteerStatus {
 	if !d.Steer || !d.Related || d.Blocked != "" || d.Clarify || d.Control != "" || d.TodoTitle != "" ||
-		(d.Route != "read" && d.Route != "write") || d.InspectFirst || d.VerifyAfter ||
+		(d.Route != "read" && d.Route != "write") || d.InspectFirst || d.VerifyAfter || d.DeliverFiles ||
 		msg.Recovered || msg.ParentWork == "" || msg.SenderOpenID == "" || strings.TrimSpace(text) == "" ||
 		(d.Route == "write" && msg.SenderOpenID != bot.OwnerOpenID) {
 		return executor.SteerRejected
@@ -519,4 +578,89 @@ func (r *Router) trySteer(ctx context.Context, t *activeTurn, bot config.BotConf
 		r.runMu.Unlock()
 	}
 	return status
+}
+
+// CC core/engine.go 的忙碌队列上限，复用已登记的轮次，不另建内存任务队列。
+const maxQueuedMessages = 5
+
+func (r *Router) queueDepth(t *activeTurn) int {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+	n := 0
+	for _, other := range r.turns {
+		if other == t {
+			break
+		}
+		if other.detached || other.bot != t.bot || other.chat != t.chat || !turnDependsOn(t, other) {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+func (r *Router) queueSummary(bot config.BotConfig, msg im.IncomingMessage) string {
+	sc := botScope(bot, msg)
+	c, _ := r.store.Sessions.Active(sc)
+	if c == nil {
+		return "当前会话没有待处理任务。"
+	}
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+	running, queued := 0, 0
+	for _, t := range r.turns {
+		if t.detached || t.conv != c.ID || t.bot != bot.BotID || t.chat != msg.ChatID || t.sender != msg.SenderOpenID {
+			continue
+		}
+		if t.queued {
+			queued++
+		} else {
+			running++
+		}
+	}
+	return fmt.Sprintf("当前会话处理中 %d 条，排队 %d/%d 条。/bg list 查看其他工作。", running, queued, maxQueuedMessages)
+}
+
+func isSupplement(text string) bool {
+	fields := strings.Fields(text)
+	return len(fields) > 0 && (fields[0] == "/ps" || fields[0] == "/btw")
+}
+
+// 同一任务按登记顺序等待。只有显式补充或持续排队才额外回执，短任务只发最终结果。
+func (r *Router) waitQueued(ctx context.Context, t *botTurn, n int) (bool, bool) {
+	if n == 0 {
+		return r.waitTurnWithState(ctx, t.active)
+	}
+	defer session.Track(ctx, "wait")()
+	r.runMu.Lock()
+	t.active.queued = true
+	r.runMu.Unlock()
+	defer func() { r.runMu.Lock(); t.active.queued = false; r.runMu.Unlock() }()
+	text := fmt.Sprintf("已排队，前面有 %d 条消息。", n)
+	if t.supplement || t.decision.Steer {
+		text = "补充已排队，当前工作结束后继续处理。"
+	}
+	_ = r.store.MarkQueued(t.bot.BotID, t.msg.MessageID, text)
+	msg, client, direct := t.msg, t.client, !t.input.SenderIsBot && (t.input.IsP2P || t.input.IsMentioned)
+	notify := func() {
+		if !direct || ctx.Err() != nil || r.isRecalled(msg.MessageID) {
+			return
+		}
+		current, ok := r.cfg.BotByID(msg.BotID)
+		if !ok || !current.IsEnabled() || current.AppID != t.bot.AppID || !r.cfg.PolicySnapshot().Enabled || r.groupGate(current, msg, current.GroupFor(msg.ChatID).Role) != "" {
+			return
+		}
+		_, _ = r.replyHelper(ctx, client, msg, text, msg.ChatType != "p2p")
+	}
+	if t.supplement {
+		notify()
+	} else {
+		timer := time.AfterFunc(2*time.Second, func() {
+			if r.queueDepth(t.active) > 0 && ctx.Err() == nil {
+				notify()
+			}
+		})
+		defer timer.Stop()
+	}
+	return r.waitTurnWithState(ctx, t.active)
 }

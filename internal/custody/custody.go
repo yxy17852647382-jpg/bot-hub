@@ -653,8 +653,7 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		earliest := b.items[0]
 		latest := b.items[len(b.items)-1]
 
-		// Short quiet-window debounce: if the latest message arrived <10s ago, wait for
-		// the next poll cycle so multi-line bursts are aggregated before drafting.
+		// 个人消息沿用常规合并窗口，不为附件额外等待。
 		if latest.CreateTimeMs > 0 {
 			age := now.Sub(time.UnixMilli(latest.CreateTimeMs))
 			if age >= 0 && age < personalBatchDebounce {

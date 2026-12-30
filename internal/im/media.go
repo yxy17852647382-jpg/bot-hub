@@ -11,6 +11,7 @@ import (
 
 // MaxAttachmentBytes is the unified safety size limit (20 MB) for downloaded IM media/files.
 const MaxAttachmentBytes = 20 << 20
+const MaxDeliveryFiles = 6
 
 var safeAttachNameRe = regexp.MustCompile(`[^a-zA-Z0-9._\-\p{Han}]+`)
 

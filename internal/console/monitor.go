@@ -90,6 +90,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 
 	bots := s.cfg.BotsSnapshot()
 	botPlatforms := botPlatformMap(bots)
+	latency, _ := s.store.Sessions.Latency(window)
 	stats, err := s.store.QueryMonitorStats(window, botPlatforms)
 	if err != nil {
 		http.Error(w, "读取消息监控失败", http.StatusInternalServerError)
@@ -316,7 +317,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.33"
+		ver = "v0.2.34"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)
@@ -325,6 +326,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
+		"latency":      latency,
 		"generated_at": float64(time.Now().Unix()),
 		"service": func() map[string]any {
 			cc := s.cfg.ConsoleSnapshot()

@@ -521,6 +521,12 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 			log.Printf("个人会话自动整理延后：%v", e)
 		}
 	}
+	start := time.Now()
+	if d.RouteKind == "" && d.CreatedAt > 0 {
+		start = time.UnixMilli(int64(d.CreatedAt * 1000))
+	}
+	ctx, endTiming := m.store.Sessions.Measure(ctx, convID, start)
+	defer endTiming()
 	histCtx, err := m.store.Sessions.Context(scope, convID, d.WorkID, d.TriggerText, 2400)
 	if err != nil {
 		return err
@@ -648,6 +654,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		}
 		d.PlanJSON = string(data)
 	}
+	defer session.Track(ctx, "send")()
 	return m.deliverDraft(ctx, d, p)
 }
 

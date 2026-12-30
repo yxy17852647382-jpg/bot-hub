@@ -1,6 +1,9 @@
 package store
 
-import "github.com/agent-bridge/bot-hub/internal/im"
+import (
+	"github.com/agent-bridge/bot-hub/internal/im"
+	"github.com/agent-bridge/bot-hub/internal/session"
+)
 
 const rootlessWorkCond = `(source_thread_key = '' OR EXISTS (
 	SELECT 1 FROM conversation_turns t
@@ -78,22 +81,21 @@ func (s *Store) ConversationChoices(conv string) ([]WorkItem, error) {
 
 // 后台任务列表只读已有会话及其工作。批准前尚未建立工作时，由原审批单定位原会话。
 type BackgroundItem struct {
+	Number                                              int
 	SessionID, WorkID, Title, Status, Approval, Summary string
 	Active                                              bool
 }
 
 func (s *Store) Background(source, bot, chat, thread, actor, work string) ([]BackgroundItem, error) {
-	rows, err := s.db.Query(`WITH scoped AS (
-	SELECT id,active,title FROM session_conversations WHERE source=? AND bot_id=? AND chat_id=? AND thread=? AND actor=? AND archived=0
-	), jobs AS (
-	SELECT c.id,c.active,w.work_id,w.title,w.status,'' AS approval,w.summary,w.updated_at AS stamp
+	rows, err := s.db.Query(`WITH numbered AS (`+session.Numbered+`), scoped AS (SELECT * FROM numbered WHERE archived=0), jobs AS (
+	SELECT c.id,c.num,c.active,w.work_id,w.title,w.status,'' AS approval,w.summary,w.updated_at AS stamp
 	FROM scoped c JOIN session_works sw ON sw.conversation_id=c.id JOIN work_sessions w ON w.work_id=sw.work_id
 	WHERE w.bot_id=? AND w.source_chat_id=? AND w.requester_open_id=? AND w.status<>'closed'
 	UNION ALL
-	SELECT c.id,c.active,coalesce(nullif(a.work_id,''),'W-'||a.action_id),a.summary,'pending_approval',a.action_id,'',a.created_at
+	SELECT c.id,c.num,c.active,coalesce(nullif(a.work_id,''),'W-'||a.action_id),a.summary,'pending_approval',a.action_id,'',a.created_at
 	FROM approvals a JOIN scoped c ON c.id=json_extract(a.payload_json,'$.conversation_id')
 	WHERE a.action_type='work_write' AND a.bot_id=? AND a.chat_id=? AND a.requester_open_id=? AND a.status='pending' AND (a.expires_at<=0 OR a.expires_at>unixepoch())
-	) SELECT id,active,work_id,title,status,approval,summary FROM jobs WHERE (?='' OR work_id=?) ORDER BY approval<>'' DESC,status='running' DESC,stamp DESC LIMIT 16`, source, bot, chat, thread, actor, bot, chat, actor, bot, chat, actor, work, work)
+	) SELECT id,num,active,work_id,title,status,approval,summary FROM jobs WHERE (?='' OR work_id=?) ORDER BY approval<>'' DESC,status='running' DESC,stamp DESC LIMIT 16`, source, bot, chat, thread, actor, bot, chat, actor, bot, chat, actor, work, work)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +103,7 @@ func (s *Store) Background(source, bot, chat, thread, actor, work string) ([]Bac
 	var list []BackgroundItem
 	for rows.Next() {
 		var x BackgroundItem
-		if err = rows.Scan(&x.SessionID, &x.Active, &x.WorkID, &x.Title, &x.Status, &x.Approval, &x.Summary); err != nil {
+		if err = rows.Scan(&x.SessionID, &x.Number, &x.Active, &x.WorkID, &x.Title, &x.Status, &x.Approval, &x.Summary); err != nil {
 			return nil, err
 		}
 		list = append(list, x)

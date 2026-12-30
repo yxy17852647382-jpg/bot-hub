@@ -531,12 +531,17 @@ func (m *Manager) HasDeliveredRoot(scope Scope, mid string) bool {
 	AND h.message_id=? AND h.recalled=0 AND h.delivered=1 LIMIT 1`, scope.Source, scope.BotID, scope.ChatID, scope.Actor, mid).Scan(&hit) == nil
 }
 
-// 只在两轮之间整理。参考 CC 的阈值和最小间隔，使用本地可见历史估算，避免触碰在途原生任务。
+// 只在两轮之间压缩。优先使用最近一次有效的原生用量，缺失时按可见记录估计。
 func (m *Manager) CompactDue(id string) bool {
 	var due bool
-	err := m.db.QueryRow(`SELECT count(*)>=12 AND sum(length(request)+length(reply))>=24000
-	FROM session_history WHERE conversation_id=? AND delivered=1 AND recalled=0
-	AND created_at>coalesce((SELECT updated_at FROM session_memory_summary WHERE conversation_id=?),0)
-	AND NOT EXISTS(SELECT 1 FROM session_memory_summary WHERE conversation_id=? AND updated_at>unixepoch()-1800)`, id, id, id).Scan(&due)
+	err := m.db.QueryRow(`WITH prev AS (
+	SELECT coalesce((SELECT updated_at FROM session_memory_summary WHERE conversation_id=?),0) ts
+	), recent AS (
+	SELECT used,capacity FROM session_timings,prev WHERE conversation_id=? AND ended>ts ORDER BY seq DESC LIMIT 1
+	)
+	SELECT ts<=unixepoch()-1800 AND coalesce(
+	 (SELECT used>=CASE WHEN capacity>0 THEN capacity*3/4 ELSE ? END FROM recent WHERE used>0),
+	 (SELECT count(*)>=12 AND coalesce(sum(length(request)+length(reply)),0)>=24000 FROM session_history
+	 WHERE conversation_id=? AND delivered=1 AND recalled=0 AND created_at>ts)) FROM prev`, id, id, usageLimit(0), id).Scan(&due)
 	return err == nil && due
 }

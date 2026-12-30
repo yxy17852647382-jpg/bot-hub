@@ -1685,6 +1685,11 @@
             <div id="mon-bots-table-wrap" style="overflow-x:auto"></div>
           </div>
 
+          <div class="card" id="mon-latency-card">
+            <div class="card-title">消息处理耗时</div>
+            <div class="field-hint" style="margin-bottom:10px">按处理轮次统计阶段均值。P95 为 95% 的轮次在此时间内结束。收件准备含合并等待及上下文准备，个人侧从托管任务入队计时。</div>
+            <div id="mon-latencies" style="overflow:auto"></div>
+          </div>
           <!-- TIER 3: TRAFFIC TREND + MODEL LATENCY RANKING -->
           <div class="mon-split-main">
             <div class="card mon-trend">
@@ -2720,7 +2725,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.33</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.34</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -9947,8 +9952,24 @@ function fmtBytes(n) {
   return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
 }
 
+function renderTurnLatency(rows) {
+  const el = document.getElementById("mon-latencies");
+  if (!el) return;
+  if (!Array.isArray(rows) || !rows.length) {
+    el.textContent="暂无已完成的模型处理记录";
+    return;
+  }
+  const cols=["收件准备","分流","排队","执行","交付","总耗时 P95"];
+  const time=x=>Number(x)<1000 ? Number(x)+" ms" : (Number(x)/1000).toFixed(2)+" s";
+  const tr=rows.map(r=>"<tr><td>"+(r.source==="personal"?"个人托管":"机器人")+"</td><td>"+Number(r.count)+"</td>"+
+    [r.prepare,r.route,r.queue,r.execute,r.delivery,r.p95].map(x=>"<td>"+time(x)+"</td>").join("")+"<td>"+Number(r.usage_reports)+"</td></tr>").join("");
+  el.innerHTML='<table style="width:100%;white-space:nowrap;text-align:left"><thead><tr><th>入口</th><th>轮数</th>'+
+    cols.map(x=>"<th>"+x+"</th>").join("")+"<th>有用量上报</th></tr></thead><tbody>"+tr+"</tbody></table>";
+}
+
 function renderMonitorOverview(ov) {
   if (!ov) return;
+  renderTurnLatency(ov.latency);
   const svc = ov.service || {};
   const bots = ov.bots || {};
   const crons = ov.crons || {};
@@ -9972,8 +9993,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.33")
-    : `已暂停 · ${svc.version || "v0.2.33"}`;
+    ? (svc.version || "v0.2.34")
+    : `已暂停 · ${svc.version || "v0.2.34"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

@@ -35,7 +35,6 @@ type workRun struct {
 	approval   string
 	item       *store.WorkItem
 	turn       *activeTurn
-	progress   *im.Progress
 	draft      *session.Binding
 	beforeWork func(engine, modelLabel string) error
 }
@@ -60,14 +59,26 @@ func (r *Router) newWork(bot config.BotConfig, msg im.IncomingMessage, in agent.
 	return workRun{base: req, in: in, msg: msg, approval: approval, item: item}
 }
 
+// 执行与文件回传共用同一项身份、权限和工作区检查。
+func (r *Router) currentWorkBot(bot config.BotConfig, personal bool) (config.BotConfig, bool) {
+	current, ok := r.cfg.BotByID(bot.BotID)
+	return current, ok && current.IsEnabled() && current.Platform == bot.Platform && current.AppID == bot.AppID &&
+		current.ConsultProject == bot.ConsultProject && current.WorkspaceRoot == bot.WorkspaceRoot &&
+		current.OwnerOpenID == bot.OwnerOpenID && current.EnableRead == bot.EnableRead && current.EnableWrite == bot.EnableWrite &&
+		(personal || current.RoleKey() == bot.RoleKey())
+}
+
 func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRun) (executor.RunResult, string) {
 	sessions := r.store.Sessions
 	in, msg, base := work.in, work.msg, work.base
-	turn, w, approval, progress := work.turn, work.item, work.approval, work.progress
+	turn, w, approval := work.turn, work.item, work.approval
 	sid := msg.ConversationID
 
 	fail := func(reason string) executor.RunResult {
 		return executor.RunResult{ErrorText: reason, ReplyText: reason}
+	}
+	if msg.DeliverFiles && in.OutputDir == "" {
+		return fail("无法创建临时交付目录，本轮未执行。"), "文件交付准备失败"
 	}
 	if in.External || !in.MatchesMain(bot) || msg.SenderOpenID == "" || strings.TrimSpace(base.WorkRoot) == "" || (base.Access != "read" && base.Access != "write") ||
 		(base.Access == "read" && !bot.EnableRead) || (base.Access == "write" && (!bot.EnableWrite || !base.IsOwner && approval == "")) ||
@@ -79,23 +90,19 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 		(work.draft != nil && work.draft.ConversationID != sid) {
 		return fail("工作会话不匹配。"), "工作会话不匹配"
 	}
-	if len(msg.RelayTargets) > 0 {
-		return r.relay(ctx, bot, work)
-	}
+	endWait := session.Track(ctx, "wait")
 	release, err := r.AcquireLane(ctx, base.Access)
+	endWait()
 	if err != nil {
 		return fail("等待执行时结束。"), "等待执行时结束"
 	}
 	defer release()
+	defer session.Track(ctx, "run")()
 	allowed := func() bool {
 		if ctx.Err() != nil || (!in.Personal && r.isRecalled(msg.MessageID)) {
 			return false
 		}
-		current, ok := r.cfg.BotByID(bot.BotID)
-		if !ok || !current.IsEnabled() || current.Platform != bot.Platform || current.AppID != bot.AppID ||
-			current.ConsultProject != bot.ConsultProject || current.WorkspaceRoot != bot.WorkspaceRoot ||
-			current.OwnerOpenID != bot.OwnerOpenID || current.EnableRead != bot.EnableRead || current.EnableWrite != bot.EnableWrite ||
-			(!in.Personal && current.RoleKey() != bot.RoleKey()) {
+		if _, ok := r.currentWorkBot(bot, in.Personal); !ok {
 			return false
 		}
 		c, err := sessions.Get(scope, sid)
@@ -185,14 +192,7 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				r.exec.CloseScopePrefix(bot.BotID, workScopePrefix(msg.ChatID, w.WorkID))
 			}
 		}
-		if progress != nil {
-			progress.Stage(map[string]string{"inspect": "reviewing", "verify": "verifying", "write": "writing", "read": "working"}[stage])
-			req.OnProgress = progress.Stage
-			if progress.CanPreview() && !in.Personal && !msg.InspectFirst && !msg.VerifyAfter && approval == "" {
-				req.OnAnswer = progress.Preview
-			}
-		}
-		if turn != nil && approval == "" && (stage == "read" || stage == "write" && base.IsOwner) {
+		if turn != nil && approval == "" && !msg.DeliverFiles && (stage == "read" || stage == "write" && base.IsOwner) {
 			req.OnSteer = func(send executor.Steer) {
 				r.runMu.Lock()
 				defer r.runMu.Unlock()
@@ -244,6 +244,7 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 			note = "已恢复原生会话"
 		}
 		if res.OK && req.PersistSession && res.NativeSession != "" && allowed() {
+			session.ReportUsage(ctx, res.Usage.Tokens, res.Usage.Window)
 			if in.Personal {
 				work.draft.NativeID = res.NativeSession
 			} else if err := sessions.SaveBinding(session.Binding{ConversationID: sid, WorkID: w.WorkID, Key: key, NativeID: res.NativeSession, SyncedAt: messageTime(msg)}); err != nil {

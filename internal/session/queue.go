@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS session_inbound_queue (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_session_inbound_bot_msg
 	ON session_inbound_queue (bot_id, message_id);
+CREATE INDEX IF NOT EXISTS idx_session_queue_by_conv ON session_inbound_queue(conversation_id,status);
 CREATE INDEX IF NOT EXISTS idx_session_inbound_status_seq
 	ON session_inbound_queue (status, seq);
 
@@ -285,7 +286,7 @@ func (m *Manager) Recover() ([]Pending, error) {
 	if _, err := tx.Exec(`
 		UPDATE session_inbound_queue
 		SET status = ?, updated_at = ?
-		WHERE status NOT IN (?, ?, ?)
+		WHERE status NOT IN (?, ?, ?) OR trim(payload)=''
 	`, StatusInterrupted, now, StatusQueued, StatusWaiting, StatusRouting); err != nil {
 		return nil, fmt.Errorf("mark non-recoverable messages interrupted: %w", err)
 	}

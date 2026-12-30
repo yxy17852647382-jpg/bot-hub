@@ -154,14 +154,6 @@ func (s *Store) initSchema() error {
 	}
 	stmts := []string{
 		reviewCardSchema,
-		`CREATE TABLE IF NOT EXISTS relay_bindings(
-		 platform TEXT NOT NULL,chat_id TEXT NOT NULL,bot_id TEXT NOT NULL,app_id TEXT NOT NULL,owner_id TEXT NOT NULL,
-		 PRIMARY KEY(platform,chat_id,bot_id))`,
-		`CREATE TABLE IF NOT EXISTS relay_requests(
-		 work_id TEXT NOT NULL,source_id TEXT NOT NULL,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,
-		 target_id TEXT NOT NULL,status TEXT NOT NULL,updated_at REAL NOT NULL,
-		 PRIMARY KEY(source_id,chat_id,message_id,target_id))`,
-
 		`CREATE TABLE IF NOT EXISTS work_handoff_log (
 			work_id TEXT NOT NULL, orca_id TEXT NOT NULL, seq INTEGER NOT NULL,
 			body TEXT NOT NULL, partial INTEGER NOT NULL, PRIMARY KEY(work_id,orca_id,seq)
@@ -432,6 +424,12 @@ func (s *Store) initSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN missed_grace_minutes INTEGER NOT NULL DEFAULT 720`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN fast_override INTEGER NOT NULL DEFAULT -1`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_job_runs ADD COLUMN delivered_json TEXT NOT NULL DEFAULT '[]'`)
+	if _, err := s.db.Exec(`ALTER TABLE conversation_turns ADD COLUMN group_request TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return err
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_group_request ON conversation_turns(bot_id,chat_id,status) WHERE group_request<>''`); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`ALTER TABLE conversation_turns ADD COLUMN completed_at REAL NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 		return err
 	}
@@ -628,38 +626,38 @@ func (s *Store) CommitWorkExecution(m MessageRecord, w WorkItem) error {
 	return nil
 }
 
-func (s *Store) UpdateWorkTurnDelivery(botID, workID, recordID, triggerMessageID, status, sentMessageID string, repliedAt float64, note string) error {
+func (s *Store) UpdateWorkTurnDelivery(m MessageRecord) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`UPDATE conversation_turns SET status=?,sent_message_id=?,replied_at=?,note=?
+	res, err := tx.Exec(`UPDATE conversation_turns SET status=?,sent_message_id=?,replied_at=?,note=?,reply_text=?
 		WHERE record_id=? AND bot_id=? AND work_id=? AND trigger_message_id=? AND replied_at=0`,
-		status, sentMessageID, repliedAt, note, recordID, botID, workID, triggerMessageID)
+		m.Status, m.SentMessageID, m.RepliedAt, m.Note, m.ReplyText, m.RecordID, m.BotID, m.WorkID, m.TriggerMessageID)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	if sentMessageID != "" && repliedAt > 0 {
-		if _, err = tx.Exec(`UPDATE work_sessions SET sent_message_id=? WHERE work_id=? AND bot_id=? AND status!='closed'`, sentMessageID, workID, botID); err != nil {
+	if m.SentMessageID != "" && m.RepliedAt > 0 {
+		if _, err = tx.Exec(`UPDATE work_sessions SET sent_message_id=? WHERE work_id=? AND bot_id=? AND status!='closed'`, m.SentMessageID, m.WorkID, m.BotID); err != nil {
 			return err
 		}
 	}
-	if status == "done" && repliedAt > 0 {
-		if _, err = tx.Exec(`UPDATE session_history SET delivered=1 WHERE message_id=? AND work_id=? AND recalled=0 AND conversation_id IN(SELECT id FROM session_conversations WHERE bot_id=?)`, triggerMessageID, workID, botID); err != nil {
+	if m.CompletedAt > 0 && m.RepliedAt > 0 {
+		if _, err = tx.Exec(`UPDATE session_history SET delivered=1,reply=? WHERE message_id=? AND work_id=? AND recalled=0 AND conversation_id=?`, m.MemoryEntry.Reply, m.TriggerMessageID, m.WorkID, m.MainConversation); err != nil {
 			return err
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	s.Publish("message_saved", recordID)
-	if sentMessageID != "" {
-		s.Publish("work_item_updated", workID)
+	s.Publish("message_saved", m.RecordID)
+	if m.SentMessageID != "" {
+		s.Publish("work_item_updated", m.WorkID)
 	}
 	return nil
 }
@@ -817,6 +815,10 @@ func (s *Store) ResetTopic(botID, chatID, thread, workID string, wholeDM bool) e
 	}
 	if _, err = tx.Exec(`UPDATE conversation_turns SET in_context=0 WHERE bot_id=? AND chat_id=? AND in_context=1
 		AND (? OR (?<>'' AND work_id=?) OR (?<>'' AND thread_key=? AND work_id=''))`, botID, chatID, wholeDM, workID, workID, thread, thread); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE conversation_turns SET status='cancelled',note='原话题已关闭'
+	 WHERE bot_id=? AND chat_id=? AND work_id=? AND group_request<>'' AND status='running'`, botID, chatID, workID); err != nil {
 		return err
 	}
 	// 主动回查平台历史时也要尊重 /new，包括服务重启之后。

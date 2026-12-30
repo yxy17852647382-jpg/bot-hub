@@ -47,6 +47,7 @@ func (s Scope) normalize() (Scope, error) {
 
 // Conversation 表示一段独立主会话，可不绑定任何工作闲聊，也可挂载多个工作并指定可选焦点 WorkID。
 type Conversation struct {
+	Number    int     `json:"number,omitempty"`
 	ID        string  `json:"id"`
 	Scope     Scope   `json:"scope"`
 	Title     string  `json:"title"`
@@ -81,6 +82,13 @@ CREATE INDEX IF NOT EXISTS idx_session_conversations_scope
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_session_conversations_active_scope
 	ON session_conversations (source, bot_id, chat_id, thread, actor)
 	WHERE active = 1;
+CREATE TABLE IF NOT EXISTS session_timings (
+ seq INTEGER PRIMARY KEY,conversation_id TEXT NOT NULL,ended REAL NOT NULL,
+ total INTEGER NOT NULL, routing INTEGER NOT NULL, waiting INTEGER NOT NULL,
+ execution INTEGER NOT NULL, delivery INTEGER NOT NULL, used INTEGER NOT NULL, capacity INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_timings_conversation ON session_timings(conversation_id,seq);
+CREATE INDEX IF NOT EXISTS idx_timings_ended ON session_timings(ended);
 CREATE TABLE IF NOT EXISTS session_models (
  conversation_id TEXT NOT NULL, access TEXT NOT NULL CHECK(access IN ('read','write')),
  engine TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(conversation_id,access)
@@ -161,6 +169,26 @@ func (m *Manager) Ensure(scope Scope, title string) (*Conversation, error) {
 	return created, nil
 }
 
+// 按 CC core/background_limits.go 的占位语义，在切换事务里算切换后的在途后台数。
+// 运行、排队和待批任务占名额，切回已有后台任务时释放它的名额。
+func checkBackground(tx *sql.Tx, sc Scope, next string) error {
+	const maxBackground = 3
+	var count int
+	err := tx.QueryRow(`SELECT count(*) FROM session_conversations c
+	WHERE source=? AND bot_id=? AND chat_id=? AND thread=? AND actor=? AND archived=0 AND c.id<>?
+	AND (EXISTS(SELECT 1 FROM session_inbound_queue q WHERE q.conversation_id=c.id AND q.status IN ('routing','waiting','running','writing','approval','delivering'))
+	 OR EXISTS(SELECT 1 FROM approvals a WHERE a.bot_id=c.bot_id AND a.chat_id=c.chat_id AND a.action_type='work_write' AND a.status='pending'
+	   AND (a.expires_at=0 OR a.expires_at>unixepoch()) AND json_extract(a.payload_json,'$.conversation_id')=c.id)
+	 OR EXISTS(SELECT 1 FROM session_works b JOIN work_sessions w ON w.work_id=b.work_id WHERE b.conversation_id=c.id AND w.status='running'))`, sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, next).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if count > maxBackground {
+		return errors.New("已有 3 个后台会话在处理，请先用 /bg list 查看或切回其中一个")
+	}
+	return nil
+}
+
 // Open 在当前作用域强制新开一段激活会话，保留原会话为非激活未归档状态。
 // 移植自 cc-connect core/session.go NewSession (MIT)。
 func (m *Manager) Open(scope Scope, title string) (*Conversation, error) {
@@ -174,6 +202,9 @@ func (m *Manager) Open(scope Scope, title string) (*Conversation, error) {
 	}
 	defer tx.Rollback()
 
+	if err := checkBackground(tx, sc, ""); err != nil {
+		return nil, err
+	}
 	if _, err := deactivateScopeTx(tx, sc); err != nil {
 		return nil, err
 	}
@@ -216,6 +247,9 @@ func (m *Manager) Switch(scope Scope, id string) (*Conversation, error) {
 	}
 
 	now := nowSec()
+	if err := checkBackground(tx, sc, id); err != nil {
+		return nil, err
+	}
 	if _, err := deactivateScopeTx(tx, sc); err != nil {
 		return nil, err
 	}
@@ -233,41 +267,6 @@ func (m *Manager) Switch(scope Scope, id string) (*Conversation, error) {
 		return nil, err
 	}
 	return target, nil
-}
-
-// List 列出同作用域下的会话（含已归档），当前激活优先，其次未归档与最近更新时间倒序。
-// 移植自 cc-connect core/session.go ListSessions (MIT)。
-func (m *Manager) List(scope Scope, limit int) ([]Conversation, error) {
-	sc, err := scope.normalize()
-	if err != nil {
-		return nil, err
-	}
-	query := selectBase + `
-		WHERE source = ? AND bot_id = ? AND chat_id = ? AND thread = ? AND actor = ?
-		ORDER BY active DESC, archived ASC, updated_at DESC, created_at DESC`
-	args := []any{sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor}
-	if limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, limit)
-	}
-	rows, err := m.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make([]Conversation, 0)
-	for rows.Next() {
-		c, err := scanRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // Get 按作用域和 ID 查询单条会话，不存在返回 nil, nil。

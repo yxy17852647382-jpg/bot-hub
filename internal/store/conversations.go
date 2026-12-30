@@ -628,8 +628,8 @@ func (s *Store) TurnImage(botID, recordID string, index int) (string, error) {
 	return path, err
 }
 
-func (s *Store) MarkQueued(bot, mid string) error {
-	_, e := s.db.Exec(`UPDATE intent_events SET note='补充已排队，等待当前工作完成' WHERE bot_id=? AND trigger_message_id=? AND source='bot' AND status='running'`, bot, mid)
+func (s *Store) MarkQueued(bot, mid, note string) error {
+	_, e := s.db.Exec(`UPDATE intent_events SET note=? WHERE bot_id=? AND trigger_message_id=? AND source='bot' AND status='running'`, note, bot, mid)
 	if e == nil {
 		s.Publish("message_updated", mid)
 	}

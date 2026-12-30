@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
-	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/im"
 )
 
 type pendingBatch struct {
-	messages []feishu.IncomingMessage
+	messages []im.IncomingMessage
 	timer    *time.Timer
 	gen      uint64
 }
@@ -25,11 +25,11 @@ type messageDebouncer struct {
 	window       time.Duration
 	baseCtx      context.Context
 	closed       bool
-	isControlMsg func(feishu.IncomingMessage) bool
-	onFlush      func(context.Context, []feishu.IncomingMessage)
+	isControlMsg func(im.IncomingMessage) bool
+	onFlush      func(context.Context, []im.IncomingMessage)
 }
 
-func newMessageDebouncer(window time.Duration, isControl func(feishu.IncomingMessage) bool, onFlush func(context.Context, []feishu.IncomingMessage)) *messageDebouncer {
+func newMessageDebouncer(window time.Duration, isControl func(im.IncomingMessage) bool, onFlush func(context.Context, []im.IncomingMessage)) *messageDebouncer {
 	if window < 0 {
 		window = 0
 	}
@@ -99,7 +99,7 @@ func (d *messageDebouncer) RemoveByMessageID(botID, chatID, messageID string) {
 }
 
 // 显式切换 @ 对象即开启下一轮。无 @ 的补充文字或附件不改变当前轮的收件人。
-func mentionTargets(msg feishu.IncomingMessage) map[string]struct{} {
+func mentionTargets(msg im.IncomingMessage) map[string]struct{} {
 	targets := make(map[string]struct{}, len(msg.Mentions))
 	for _, m := range msg.Mentions {
 		if id := strings.TrimSpace(m.OpenID); id != "" {
@@ -111,7 +111,7 @@ func mentionTargets(msg feishu.IncomingMessage) map[string]struct{} {
 	return targets
 }
 
-func changesRecipient(pending []feishu.IncomingMessage, next feishu.IncomingMessage) bool {
+func changesRecipient(pending []im.IncomingMessage, next im.IncomingMessage) bool {
 	if next.ChatType == "p2p" || len(next.Mentions) == 0 {
 		return false
 	}
@@ -123,17 +123,13 @@ func changesRecipient(pending []feishu.IncomingMessage, next feishu.IncomingMess
 	return false
 }
 
-func batchKey(msg feishu.IncomingMessage) string {
+func batchKey(msg im.IncomingMessage) string {
 	return msg.BotID + "|" + msg.ChatID + "|" + msg.SenderOpenID + "|" + messageThread(msg)
 }
 
-// 显式指令可撤销同一发送人、同一话题内尚未分发的一批消息。
-func (d *messageDebouncer) takePending(msg feishu.IncomingMessage) []feishu.IncomingMessage {
-	key := batchKey(msg)
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func (d *messageDebouncer) popLocked(key string, before int64) []im.IncomingMessage {
 	b := d.batches[key]
-	if b == nil || b.messages[len(b.messages)-1].CreateTimeMs > msg.CreateTimeMs {
+	if b == nil || b.messages[len(b.messages)-1].CreateTimeMs > before {
 		return nil
 	}
 	b.timer.Stop()
@@ -141,76 +137,72 @@ func (d *messageDebouncer) takePending(msg feishu.IncomingMessage) []feishu.Inco
 	return b.messages
 }
 
-func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
+func (d *messageDebouncer) takePending(msg im.IncomingMessage) []im.IncomingMessage {
 	key := batchKey(msg)
 	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return
-	}
-	ctx := d.baseCtx
-	isCtrl := d.isControlMsg != nil && d.isControlMsg(msg)
-	if d.window <= 0 || isCtrl {
-		// Control messages act as a strict boundary: flush any pending normal batch first, then run control alone.
-		var prevMsgs []feishu.IncomingMessage
-		if prev, ok := d.batches[key]; ok {
-			if prev.timer != nil {
-				prev.timer.Stop()
-			}
-			prevMsgs = prev.messages
-			delete(d.batches, key)
-		}
-		d.mu.Unlock()
-		go func() {
-			if len(prevMsgs) > 0 {
-				d.onFlush(ctx, prevMsgs)
-			}
-			d.onFlush(ctx, []feishu.IncomingMessage{msg})
-		}()
-		return
-	}
+	defer d.mu.Unlock()
+	return d.popLocked(key, msg.CreateTimeMs)
+}
 
-	b, ok := d.batches[key]
-	if ok && changesRecipient(b.messages, msg) {
-		b.timer.Stop()
-		go d.onFlush(ctx, b.messages)
-		ok = false
-	}
-	if !ok {
-		b = &pendingBatch{}
-		d.batches[key] = b
-	}
-	b.messages = append(b.messages, msg)
+func (d *messageDebouncer) armLocked(key string, b *pendingBatch, wait time.Duration) {
 	b.gen++
-	myGen := b.gen
+	gen := b.gen
 	if b.timer != nil {
 		b.timer.Stop()
 	}
-	// 首条纯文本优先响应。附件和已形成的连续消息使用完整合并窗口。
-	wait := d.window
-	if len(b.messages) == 1 && msg.MessageType == "text" && !strings.Contains(msg.ContentRaw, "downloadCode") {
-		wait = min(wait, 500*time.Millisecond)
-	}
+	d.batches[key] = b
 	b.timer = time.AfterFunc(wait, func() {
 		d.mu.Lock()
-		cur, exists := d.batches[key]
-		if !exists || cur != b || cur.gen != myGen || d.closed {
+		if d.closed || d.batches[key] != b || b.gen != gen {
 			d.mu.Unlock()
 			return
 		}
 		delete(d.batches, key)
-		msgs := cur.messages
-		runCtx := d.baseCtx
+		items, ctx := b.messages, d.baseCtx
 		d.mu.Unlock()
-		if len(msgs) > 0 {
-			d.onFlush(runCtx, msgs)
-		}
+		d.onFlush(ctx, items)
 	})
-	d.mu.Unlock()
+}
+
+func (d *messageDebouncer) Enqueue(msg im.IncomingMessage) {
+	key := batchKey(msg)
+	ctrl := d.isControlMsg != nil && d.isControlMsg(msg)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	ctx := d.baseCtx
+	b := d.batches[key]
+	if b != nil && (ctrl || changesRecipient(b.messages, msg)) {
+		b.timer.Stop()
+		delete(d.batches, key)
+		go d.onFlush(ctx, b.messages)
+		b = nil
+	}
+	if b == nil {
+		b = &pendingBatch{}
+	}
+	b.messages = append(b.messages, msg)
+	wait := d.window
+	if ctrl {
+		wait = 0
+	} else if len(b.messages) == 1 && msg.MessageType == "text" && !strings.Contains(msg.ContentRaw, "downloadCode") {
+		wait = min(wait, 500*time.Millisecond)
+	}
+	if wait <= 0 {
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		delete(d.batches, key)
+		go d.onFlush(ctx, b.messages)
+		return
+	}
+	d.armLocked(key, b, wait)
 }
 
 // 历史截止在本轮最早消息之前，避免防抖、排队或乱序到达把后续消息带入上下文。
-func historyBeforeMs(batch []feishu.IncomingMessage) int64 {
+func historyBeforeMs(batch []im.IncomingMessage) int64 {
 	before := batch[0].CreateTimeMs
 	for _, m := range batch[1:] {
 		before = min(before, m.CreateTimeMs)
@@ -218,7 +210,7 @@ func historyBeforeMs(batch []feishu.IncomingMessage) int64 {
 	return before
 }
 
-func mergeBatchMessages(msgs []feishu.IncomingMessage, bot config.BotConfig) feishu.IncomingMessage {
+func mergeBatchMessages(msgs []im.IncomingMessage, bot config.BotConfig) im.IncomingMessage {
 	if len(msgs) == 1 {
 		return msgs[0]
 	}

@@ -107,6 +107,9 @@ func (m *Main) runMain(ctx context.Context, bot config.BotConfig, in Input, phas
 		req.Prompt = mainPrompt(bot, in, phase, prompt, true)
 		res = m.exec.Run(ctx, req)
 	}
+	if res.OK && phase == "判断" {
+		session.ReportUsage(ctx, res.Usage.Tokens, res.Usage.Window)
+	}
 	if res.OK && res.NativeSession != "" && ctx.Err() == nil {
 		b.NativeID = res.NativeSession
 		if in.Personal {

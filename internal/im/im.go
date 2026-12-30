@@ -25,12 +25,25 @@ func NormalizePlatform(p string) string {
 	}
 }
 
+// 群成员的身份由平台提供，模型只选择公开名称。
+type GroupBot struct{ Name, OpenID, AppID string }
+type Assignment struct {
+	GroupBot
+	Question         string
+	AlreadyMentioned bool
+}
+type GroupBotSource interface {
+	GroupBots(context.Context, string) []GroupBot
+}
+
 type IncomingMessage struct {
-	RelayTargets []string `json:"-"` // 经过宿主校验的本次协作对象
+	ReceivedAt  time.Time    `json:"-"`
+	Assignments []Assignment `json:"-"` // 仅由宿主依据群内真实成员填充，不从历史队列重放
 
 	WorkTarget     string `json:"-"` // 主模型限定的本轮分工，保留原始请求核对授权。
 	MainChatOrigin bool   `json:"-"`
 	MemoryDecision string `json:"-"`
+	DeliverFiles   bool   `json:"-"`
 	InspectFirst   bool   `json:"-"`
 	VerifyAfter    bool   `json:"-"`
 	// 由本机接入层填写，永远不从平台正文或模型输出反推。
@@ -135,6 +148,16 @@ type RecallAware interface {
 // GroupMentionResolver 将群聊回复正文中的纯文本 @名称 转为平台原生真 @ 格式。
 type GroupMentionResolver interface {
 	ResolveGroupMentions(ctx context.Context, chatID, text string) string
+}
+
+// FileSender 仅接收本轮文件内容。发送位置由原消息确定，执行模型不能指定收件人或本机路径。
+type FileSender interface {
+	SendFile(context.Context, IncomingMessage, FileAttachment) (string, error)
+}
+
+type FileAttachment struct {
+	Name string
+	Data []byte
 }
 
 // Client is the unified IM transport implemented by both Feishu and DingTalk bot clients.
