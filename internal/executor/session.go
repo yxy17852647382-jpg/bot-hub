@@ -31,7 +31,7 @@ type SessionSpec struct {
 	Model         string
 	Effort        string
 	Fast          bool
-	Access        string // "read" | "write" | "casual"
+	Access        string // "read" | "write" | "consult"
 	IsOwner       bool
 	WorkDir       string
 	WorkRoot      string
@@ -45,12 +45,35 @@ type SessionSpec struct {
 }
 
 // TurnInput carries the per-turn payload sent into an active persistent AgentSession.
+// 明确未接收才可排队。未确认的追加不得自动重发。
+type SteerStatus int
+
+const (
+	SteerRejected SteerStatus = iota
+	SteerAccepted
+	SteerUnknown
+)
+
+type Steer func(context.Context, string, []string) SteerStatus
+
 type TurnInput struct {
-	Prompt string
-	Images []string
-	Model  string
-	Effort string
-	Fast   bool
+	OnText     func(string) // 单条助手文本的增量，空串表示新消息
+	OnSteer    func(Steer)
+	Prompt     string
+	Images     []string
+	Model      string
+	Effort     string
+	Fast       bool
+	OnProgress func(string) // 仅接收 "tool_start" / "tool_done" 等安全阶段码，禁止输出任何原文或命令内容
+}
+
+// emitTurnProgress 安全触发单轮进度阶段码，异常不影响主流程。
+func emitTurnProgress(fn func(string), stage string) {
+	if fn == nil || stage == "" {
+		return
+	}
+	defer func() { _ = recover() }()
+	fn(stage)
 }
 
 // TurnOutput carries the structured result of a single turn on an AgentSession.

@@ -32,11 +32,12 @@ type CandidateItem struct {
 // Manager implements 100% pure-Go incremental personal Feishu custody using native
 // Feishu OAuth Device Flow + OpenAPI (zero lark-cli, zero Node, zero Bun dependencies).
 type Manager struct {
-	cfg    *config.Config
-	store  *store.Store
-	router *router.Router
-	wake   chan struct{}
-	oauth  *feishu.UserOAuthStore
+	cfg       *config.Config
+	store     *store.Store
+	router    *router.Router
+	wake      chan struct{}
+	groupWake chan struct{}
+	oauth     *feishu.UserOAuthStore
 
 	mu        sync.Mutex
 	polling   bool
@@ -49,9 +50,6 @@ type Manager struct {
 	authMu       sync.RWMutex
 	authSessions map[string]*feishu.UserDeviceAuthSession
 
-	chatMetaMu   sync.RWMutex
-	chatExternal map[string]bool
-
 	dwsLogin *dingtalk.DWSLoginManager
 }
 
@@ -61,9 +59,9 @@ func NewManager(cfg *config.Config, st *store.Store, rt *router.Router) *Manager
 		store:        st,
 		router:       rt,
 		wake:         make(chan struct{}, 2),
+		groupWake:    make(chan struct{}, 1),
 		oauth:        feishu.NewUserOAuthStore(st.StateDir),
 		authSessions: make(map[string]*feishu.UserDeviceAuthSession),
-		chatExternal: make(map[string]bool),
 		dwsLogin:     dingtalk.NewDWSLoginManager(),
 	}
 	rt.SetPersonalApprover(m)
@@ -79,73 +77,30 @@ func (m *Manager) hasBoundBot() bool {
 	return false
 }
 
-func (m *Manager) effectiveBotGroupRole(bot config.BotConfig, rawChatID string) string {
-	for _, g := range bot.Groups {
-		if g.ChatID == rawChatID {
-			return strings.TrimSpace(g.Role)
-		}
-	}
-	role := strings.TrimSpace(bot.DefaultGroupRole)
-	if role == "" && m.cfg != nil {
-		role = strings.TrimSpace(m.cfg.Policy.DefaultGroupRole)
-	}
-	if role == "" {
-		role = "work_follow"
-	}
-	return role
-}
-
-// shouldYieldToBot reports whether a group @me message should be skipped by personal custody
-// because an enabled bot on the same platform is already handling (or explicitly @mentioned by) it.
-// If the bot is disabled or set to "ignore" in this group, personal custody does NOT yield.
-func (m *Manager) shouldYieldToBot(platform, rawChatID, messageID string, mentions []feishu.Mention) bool {
-	if messageID != "" {
-		if m.router != nil && m.router.IsMessageInFlight(messageID) {
-			return true
-		}
-		if m.store.HasBotHandledMessage(messageID) {
-			return true
-		}
-	}
-	want := im.NormalizePlatform(platform)
-	for _, b := range m.cfg.BotsSnapshot() {
-		if !b.IsEnabled() || im.NormalizePlatform(b.Platform) != want || strings.TrimSpace(b.AppID) == "" {
-			continue
-		}
-		if m.effectiveBotGroupRole(b, rawChatID) == "ignore" {
-			continue
-		}
-		if im.MentionsID(mentions, b.BotOpenID, b.AppID, b.RobotCode) {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *Manager) resolvePlatformBot(platform, botID string) (config.BotConfig, bool) {
 	want := im.NormalizePlatform(platform)
-	if strings.TrimSpace(botID) != "" {
-		if b, ok := m.cfg.BotByID(botID); ok && im.NormalizePlatform(b.Platform) == want {
-			return b, true
+	// 已指定的账号失效时不改用其他机器人的工作区。未指定时只选择同平台的有效主账号或唯一账号。
+	if id := strings.TrimSpace(botID); id != "" {
+		b, ok := m.cfg.BotByID(id)
+		if !ok || b.BotID != id || im.NormalizePlatform(b.Platform) != want || strings.TrimSpace(b.AppID) == "" {
+			return config.BotConfig{}, false
 		}
+		return b, true
 	}
-	bots := m.cfg.BotsSnapshot()
-	var firstMatch *config.BotConfig
-	for i := range bots {
-		b := bots[i]
-		if im.NormalizePlatform(b.Platform) != want || strings.TrimSpace(b.AppID) == "" {
+	var candidate config.BotConfig
+	count := 0
+	for _, b := range m.cfg.BotsSnapshot() {
+		if im.NormalizePlatform(b.Platform) != want || strings.TrimSpace(b.AppID) == "" || !b.IsEnabled() {
 			continue
 		}
-		if b.IsEnabled() {
+		if b.IsPrimary {
 			return b, true
 		}
-		if firstMatch == nil {
-			cp := b
-			firstMatch = &cp
-		}
+		candidate = b
+		count++
 	}
-	if firstMatch != nil {
-		return *firstMatch, true
+	if count == 1 {
+		return candidate, true
 	}
 	return config.BotConfig{}, false
 }
@@ -159,6 +114,7 @@ func (m *Manager) oauthBot() (config.BotConfig, bool) {
 				return b, true
 			}
 		}
+		return config.BotConfig{}, false
 	}
 	pc := m.store.GetPersonalConfig()
 	if pc.DefaultBotID != "" {
@@ -278,24 +234,51 @@ func (m *Manager) GetOAuthSession(id string) (*feishu.UserDeviceAuthSession, boo
 	return &cp, true
 }
 
+// 机器人只提供同步时机。个人托管必须用本人授权重新取得消息，不能借用机器人消息或扩大范围。
+func (m *Manager) WakeGroup(mentions []im.Mention) {
+	snap := m.oauth.TokenSnapshot()
+	if snap == nil || !im.MentionsID(mentions, snap.OpenID) {
+		return
+	}
+	select {
+	case m.groupWake <- struct{}{}:
+	default:
+	}
+}
+
 func (m *Manager) Start(ctx context.Context) {
 	m.startWorkers(ctx)
 	go m.watchReviewCards(ctx)
-	// Independent polling loop for Feishu personal custody
+	// 常规轮询保留配置周期，群内本人被点名时合并唤醒，减少等待。
 	go func() {
-		for {
+		var last time.Time
+		for ctx.Err() == nil {
 			pc := m.store.GetPersonalConfigFor("feishu")
 			interval := time.Duration(pc.PollIntervalSeconds) * time.Second
 			if interval < 5*time.Second {
 				interval = 30 * time.Second
 			}
+			var wake <-chan struct{}
+			if pc.Enabled && pc.GroupAtEnabled {
+				wake = m.groupWake
+			}
+			timer := time.NewTimer(interval)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-time.After(interval):
-				if m.store.GetPersonalConfigFor("feishu").Enabled && m.hasBoundBot() && m.oauth.Status().LoggedIn {
-					_, _ = m.PollOnce(ctx)
+			case <-wake:
+				timer.Stop()
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(max(personalBatchDebounce+time.Second, 5*time.Second-time.Since(last))):
 				}
+			case <-timer.C:
+			}
+			if m.store.GetPersonalConfig().Enabled && m.hasBoundBot() && m.oauth.Status().LoggedIn {
+				last = time.Now()
+				_, _ = m.PollOnce(ctx)
 			}
 		}
 	}()
@@ -358,10 +341,11 @@ func (m *Manager) ListCandidatesFor(ctx context.Context, platform, query, chatTy
 					}
 					seen[cid] = true
 					out = append(out, CandidateItem{
-						ChatID:   cid,
-						ChatType: "p2p",
-						Name:     u.Name,
-						Source:   "dingtalk_contact",
+						ChatID:       cid,
+						ChatType:     "p2p",
+						Name:         u.Name,
+						Source:       "dingtalk_contact",
+						TargetOpenID: u.UserID,
 					})
 				}
 			}
@@ -508,7 +492,7 @@ func (m *Manager) SyncChats(ctx context.Context) ([]CandidateItem, error) {
 	return all, nil
 }
 
-const personalBatchDebounce = 10 * time.Second
+const personalBatchDebounce = 2 * time.Second
 
 func truncateRunesCustody(s string, max int) string {
 	r := []rune(strings.TrimSpace(s))
@@ -581,9 +565,6 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	ownerDisplayName := ""
 	if snap != nil && strings.TrimSpace(snap.UserName) != "" {
 		ownerDisplayName = strings.TrimSpace(snap.UserName)
-	}
-	if ownerDisplayName == "" {
-		ownerDisplayName = strings.TrimSpace(bot.OwnerName)
 	}
 	if ownerDisplayName == "" {
 		ownerDisplayName = "我"
@@ -744,7 +725,8 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 		combinedText := strings.Join(combinedParts, "\n")
 
-		isExternal, metaName := m.inspectFeishuChatMeta(ctx, tok, brand, cid)
+		meta, metaErr := m.oauth.GetChatMetaAsUser(ctx, tok, brand, cid)
+		isExternal, metaName := metaErr != nil || meta.External, meta.Name
 		if b.chatType == "p2p" {
 			chatName = "个人私聊"
 		} else if metaName != "" && (chatName == "" || chatName == cid) {
@@ -762,36 +744,28 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 				attachments = append(attachments, atts...)
 			}
 		}
-		// Also pick up up to 2 recent preceding media messages from history (e.g. user sent a screenshot, then asked a question)
-		refMs := earliest.CreateTimeMs
-		if refMs <= 0 {
-			refMs = time.Now().UnixMilli()
+		// 私聊和普通群只补近邻。真实话题可向前追溯至上次有效点名。
+		prior := make([]im.HistoryMessage, 0, len(history))
+		for _, h := range history {
+			prior = append(prior, im.HistoryMessage{ChatID: h.ChatID, MessageID: h.MessageID, CreateTimeMs: h.CreateTimeMs, UpdatedMS: h.UpdatedMS, SenderID: h.SenderOpenID, SenderType: h.SenderType, ThreadID: h.ThreadID, RootID: h.RootID, ParentID: h.ParentID, MessageType: h.MessageType, Text: h.Text, ContentRaw: h.ContentRaw, Mentions: h.Mentions})
 		}
-		priorMediaDownloaded := 0
-		for i := len(history) - 1; i >= 0 && priorMediaDownloaded < 2 && len(attachments) < 6; i-- {
-			h := history[i]
-			if _, inBatch := batchMsgIDs[h.MessageID]; inBatch {
-				continue
-			}
-			if h.SenderOpenID != senderOpenID {
-				continue
-			}
-			if h.CreateTimeMs > 0 {
-				if h.CreateTimeMs >= refMs {
-					continue
-				}
-				if refMs-h.CreateTimeMs > int64(3*time.Minute/time.Millisecond) {
-					break
-				}
-			}
-			if len(feishu.ExtractMediaRefs(h.MessageType, h.ContentRaw)) > 0 {
-				atts := m.oauth.DownloadAttachmentsAsUser(ctx, tok, brand, h.MessageID, h.MessageType, h.ContentRaw, attachDir)
-				if len(atts) > 0 {
-					attachments = append(attachments, atts...)
-					priorMediaDownloaded++
-				}
-			}
+		floor := earliest.CreateTimeMs - (3 * time.Minute).Milliseconds()
+		if thread != "" {
+			floor = 0
 		}
+		current := im.IncomingMessage{ChatID: cid, ChatType: b.chatType, SenderOpenID: senderOpenID, SenderType: latest.SenderType, RootID: latest.RootID, ParentID: latest.ParentID, ThreadID: thread}
+		mediaCtx, stopMedia := context.WithTimeout(ctx, 8*time.Second)
+		for _, h := range feishu.PriorMedia(current, prior, floor, earliest.CreateTimeMs, batchMsgIDs, ownerOpenID) {
+			if len(attachments) >= 6 || mediaCtx.Err() != nil {
+				break
+			}
+			downloaded := m.oauth.DownloadAttachmentsAsUser(mediaCtx, tok, brand, h.MessageID, h.MessageType, h.ContentRaw, attachDir)
+			if len(downloaded) == 0 {
+				contextPreview += "\n话题内存在未能下载的历史附件，必要时请说明材料缺口。"
+			}
+			attachments = im.MergeAttachments(attachments, downloaded)
+		}
+		stopMedia()
 		attachments = im.MergeAttachments(attachments)
 		if len(attachments) > 6 {
 			attachments = attachments[:6]
@@ -1126,7 +1100,14 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 			}
 		}
 
-		d := store.PersonalDraft{ChatID: scopedChatID, ChatType: b.chatType, ChatName: chatName, SenderOpenID: latest.SenderID, SenderName: latest.SenderName,
+		internal := true
+		for _, msg := range b.items {
+			if !msg.Internal(st.CorpID) {
+				internal = false
+				break
+			}
+		}
+		d := store.PersonalDraft{IsExternal: !internal, ChatID: scopedChatID, ChatType: b.chatType, ChatName: chatName, SenderOpenID: latest.SenderID, SenderName: latest.SenderName,
 			TriggerMessageID: latest.MessageID, ReplyTargetMessageID: latest.MessageID, TriggerText: combinedText, ContextPreview: contextPreview,
 			BotID: execBot.BotID, BotName: execBot.Name, Mode: mode, TopicKey: topicKey, SourceMS: latest.CreateMs}
 		if added, err := m.enqueue(d, ids, personalPlan{
@@ -1148,9 +1129,30 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	return map[string]any{"ok": groupErr == nil, "error": errStr, "platform": "dingtalk", "checked": len(items), "created": created}, groupErr
 }
 
-// SendPersonalMessage sends a message as the logged-in personal account (Feishu OAuth or DingTalk dws).
-func (m *Manager) SendPersonalMessage(ctx context.Context, chatID, targetOpenID, text string) (string, error) {
-	return m.SendPersonalReply(ctx, chatID, "", targetOpenID, "", text)
+// 定时任务显式指定平台。不能根据一个缺少前缀的收件人编号猜测使用哪个私人账号。
+func (m *Manager) SendPersonalMessage(ctx context.Context, platform, chatID, targetID, text string) (string, error) {
+	chatID, targetID = strings.TrimSpace(chatID), strings.TrimSpace(targetID)
+	if (chatID == "") == (targetID == "") {
+		return "", fmt.Errorf("请指定唯一的会话或用户")
+	}
+	switch platform {
+	case im.PlatformFeishu:
+		if chatID != "" && !strings.HasPrefix(chatID, "oc_") || targetID != "" && !strings.HasPrefix(targetID, "ou_") {
+			return "", fmt.Errorf("飞书收件人标识不匹配")
+		}
+	case im.PlatformDingTalk:
+		chatID = strings.TrimPrefix(chatID, "dt:")
+		if strings.HasPrefix(targetID, "ou_") || strings.HasPrefix(chatID, "oc_") || strings.HasPrefix(chatID, "user:") {
+			return "", fmt.Errorf("钉钉收件人标识不匹配")
+		}
+		if targetID != "" {
+			chatID = "user:" + targetID
+		}
+		chatID = "dt:" + chatID
+	default:
+		return "", fmt.Errorf("当前平台不支持个人发送")
+	}
+	return m.SendPersonalReply(ctx, chatID, "", targetID, "", text)
 }
 
 // SendPersonalReply sends or quotes-replies a message as the logged-in personal account.
@@ -1188,27 +1190,6 @@ func (m *Manager) SendPersonalReply(ctx context.Context, chatID, chatType, targe
 		}
 	}
 	return m.oauth.SendMessageAsUser(ctx, tok, brand, chatID, targetOpenID, text)
-}
-
-func (m *Manager) inspectFeishuChatMeta(ctx context.Context, tok, brand, chatID string) (isExternal bool, chatName string) {
-	cid := strings.TrimSpace(chatID)
-	if cid == "" || strings.HasPrefix(cid, "dt:") || strings.HasPrefix(cid, "open:") {
-		return false, ""
-	}
-	m.chatMetaMu.RLock()
-	cached, ok := m.chatExternal[cid]
-	m.chatMetaMu.RUnlock()
-	if ok {
-		return cached, ""
-	}
-	meta, err := m.oauth.GetChatMetaAsUser(ctx, tok, brand, cid)
-	if err != nil {
-		return true, ""
-	}
-	m.chatMetaMu.Lock()
-	m.chatExternal[cid] = meta.External
-	m.chatMetaMu.Unlock()
-	return meta.External, meta.Name
 }
 
 func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText string) error {
@@ -1250,9 +1231,9 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 	if !claimed {
 		return fmt.Errorf("草稿 %s 已处理（当前状态：%s），请勿重复发送", draftID, d.Status)
 	}
-	if d.IsExternal && !strings.HasPrefix(d.ChatID, "dt:") {
+	if d.IsExternal {
 		_ = m.store.MarkPersonalDraftExternal(draftID)
-		return fmt.Errorf("外部会话 · 飞书接口限制代发，请复制草稿到飞书手动回复")
+		return fmt.Errorf("外部或未确认归属的会话，请复制草稿手动回复")
 	}
 	text := strings.TrimSpace(overrideText)
 	if text == "" {
@@ -1268,9 +1249,6 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 	}
 	if _, err := m.SendPersonalReply(ctx, d.ChatID, d.ChatType, d.SenderOpenID, replyTarget, text); err != nil {
 		if !strings.HasPrefix(d.ChatID, "dt:") && feishu.IsExternalChatPermError(err) {
-			m.chatMetaMu.Lock()
-			m.chatExternal[d.ChatID] = true
-			m.chatMetaMu.Unlock()
 			_ = m.store.MarkPersonalDraftExternal(draftID)
 			return fmt.Errorf("外部会话 · 飞书接口限制代发，请复制草稿到飞书手动回复")
 		}
@@ -1278,7 +1256,10 @@ func (m *Manager) SendApprovedDraft(ctx context.Context, draftID, overrideText s
 		_ = m.store.UpdatePersonalDraftStatus(draftID, "failed", "", "", errMsg)
 		return fmt.Errorf("%s", errMsg)
 	}
-	return m.store.UpdatePersonalDraftStatus(draftID, "sent", text, "", "")
+	if err := m.store.UpdatePersonalDraftStatus(draftID, "sent", text, "", ""); err != nil {
+		return err
+	}
+	return m.recordSentPersonal(ctx, d, text)
 }
 
 func (m *Manager) ConvertDraftToTodo(ctx context.Context, draftID string) (string, error) {

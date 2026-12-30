@@ -28,7 +28,7 @@ jobs:
             CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath \
               -ldflags "-s -w -X main.Version=$TAG" \
               -o "dist/$OUT" ./cmd/bot-hub
-            tar -C dist -czf "dist/bot-hub_${GOOS}_${GOARCH}.tar.gz" "$OUT"
+            tar -czf "dist/bot-hub_${GOOS}_${GOARCH}.tar.gz" LICENSE -C dist "$OUT"
             rm -f "dist/$OUT"
           done
       - name: Publish GitHub Release

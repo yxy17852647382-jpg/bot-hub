@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -28,7 +30,7 @@ func (d *codexDriver) Engine() string { return config.EngineCodex }
 
 func (d *codexDriver) StartSession(ctx context.Context, spec SessionSpec) (AgentSession, error) {
 	args := []string{"app-server", "--stdio"}
-	if spec.Restricted || (spec.Access == "casual" && !spec.IsOwner) {
+	if spec.Restricted || (spec.Access == "consult" && !spec.IsOwner) {
 		args = append(args, "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.apps=false", "-c", "features.multi_agent=false", "-c", "mcp_servers={}")
 		if spec.Restricted {
 			args = append(args, "-c", `web_search="disabled"`)
@@ -71,28 +73,50 @@ func (d *codexDriver) StartSession(ctx context.Context, spec SessionSpec) (Agent
 	return s, nil
 }
 
+type codexRefusal struct{ message string }
+
+func (e codexRefusal) Error() string { return e.message }
+
 type codexRPCResp struct {
-	result map[string]any
-	errMsg string
+	refused bool
+	result  map[string]any
+	errMsg  string
 }
 
 type codexTurnState struct {
-	mu        sync.Mutex
-	threadID  string
-	turnID    string
-	deltaBuf  strings.Builder
-	finalText string
-	errText   string
-	status    string
-	eof       bool
-	doneCh    chan struct{}
-	doneOnce  sync.Once
+	mu         sync.Mutex
+	threadID   string
+	turnID     string
+	deltaBuf   strings.Builder
+	finalText  string
+	errText    string
+	status     string
+	eof        bool
+	closed     bool
+	onProgress func(string)
+	onText     func(string)
+	outputID   string
+	doneCh     chan struct{}
+	doneOnce   sync.Once
 }
 
 func (t *codexTurnState) finish() {
 	t.doneOnce.Do(func() {
+		t.mu.Lock()
+		t.closed = true
+		t.mu.Unlock()
 		close(t.doneCh)
 	})
+}
+
+func (t *codexTurnState) emitProgress(stage string) {
+	t.mu.Lock()
+	var fn func(string)
+	if !t.closed {
+		fn = t.onProgress
+	}
+	t.mu.Unlock()
+	emitTurnProgress(fn, stage)
 }
 
 func (t *codexTurnState) replySnapshot() string {
@@ -233,11 +257,14 @@ func (s *codexSession) callRPCTracked(ctx context.Context, method string, params
 	}
 	if err := s.writeJSON(req); err != nil {
 		cleanup()
-		return nil, false, err
+		return nil, method == "turn/steer", err
 	}
 
 	select {
 	case resp := <-ch:
+		if resp.refused {
+			return nil, true, codexRefusal{resp.errMsg}
+		}
 		if resp.errMsg != "" {
 			return nil, true, fmt.Errorf("%s", resp.errMsg)
 		}
@@ -324,6 +351,9 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 		}
 		resp := codexRPCResp{}
 		if errObj, ok := msg["error"].(map[string]any); ok {
+			if code, ok := errObj["code"].(float64); ok && code != 0 {
+				resp.refused = true
+			}
 			if m, _ := errObj["message"].(string); strings.TrimSpace(m) != "" {
 				resp.errMsg = strings.TrimSpace(m)
 			} else {
@@ -384,11 +414,33 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 	}
 
 	switch method {
+	case "item/started":
+		if item, ok := params["item"].(map[string]any); ok {
+			if item["type"] == "agentMessage" {
+				turn.mu.Lock()
+				turn.deltaBuf.Reset()
+				turn.outputID, _ = item["id"].(string)
+				turn.mu.Unlock()
+				if turn.onText != nil {
+					turn.onText("")
+				}
+			}
+			if isCodexToolItemType(item["type"]) {
+				turn.emitProgress("tool_start")
+			}
+		}
 	case "item/agentMessage/delta":
 		if delta, _ := params["delta"].(string); delta != "" {
 			turn.mu.Lock()
-			turn.deltaBuf.WriteString(delta)
+			id, _ := params["itemId"].(string)
+			current := !turn.closed && (id == "" || turn.outputID == "" || id == turn.outputID)
+			if current {
+				turn.deltaBuf.WriteString(delta)
+			}
 			turn.mu.Unlock()
+			if current && turn.onText != nil {
+				turn.onText(delta)
+			}
 		}
 	case "item/completed":
 		if item, ok := params["item"].(map[string]any); ok {
@@ -399,6 +451,8 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 					turn.finalText = strings.TrimSpace(txt)
 					turn.mu.Unlock()
 				}
+			} else if isCodexToolItemType(kind) {
+				turn.emitProgress("tool_done")
 			}
 		}
 	case "error":
@@ -443,6 +497,16 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 	}
 }
 
+func isCodexToolItemType(raw any) bool {
+	kind, _ := raw.(string)
+	switch strings.TrimSpace(kind) {
+	case "", "userMessage", "agentMessage", "reasoning", "plan":
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *codexSession) codexSandboxMode() string {
 	// On macOS, outer Seatbelt sandbox (BuildRunSandboxProfile) enforces read-only & privacy walls;
 	// macOS forbids nested sandbox-exec, so Codex itself runs with danger-full-access inside our outer Seatbelt.
@@ -455,55 +519,114 @@ func (s *codexSession) codexSandboxMode() string {
 	return "read-only"
 }
 
+// threadRequestParams 构造 Codex app-server 线程启动/恢复基础参数（保留宿主沙箱与审批策略）。
+// Adapted from upstream cc-connect (MIT, agent/codex/appserver.go).
+func (s *codexSession) threadRequestParams(in TurnInput) map[string]any {
+	model := in.Model
+	if model == "" {
+		model = s.spec.Model
+	}
+	params := map[string]any{
+		"approvalPolicy": "never",
+		"sandbox":        s.codexSandboxMode(),
+	}
+	if model != "" {
+		params["model"] = model
+	}
+	if in.Fast || s.spec.Fast {
+		params["serviceTier"] = "fast"
+	}
+	return params
+}
+
+// ensureThread 按指定原生 threadId 恢复或新建 Codex 线程；恢复时使用绝对 cwd + excludeTurns 并严格校验返回 ID 一致性。
+// Ported from upstream cc-connect 1d319c8 (MIT, agent/codex/appserver.go).
 func (s *codexSession) ensureThread(ctx context.Context, in TurnInput) (string, error) {
 	if tid, _ := s.threadID.Load().(string); tid != "" {
 		return tid, nil
 	}
 
-	model := in.Model
-	if model == "" {
-		model = s.spec.Model
-	}
-	fast := in.Fast || s.spec.Fast
+	resumeID := strings.TrimSpace(s.resumeTarget)
+	if resumeID != "" && resumeID != "--continue" && !strings.EqualFold(resumeID, "continue") {
+		params := s.threadRequestParams(in)
+		params["threadId"] = resumeID
+		if dir := strings.TrimSpace(s.spec.WorkDir); dir != "" && dir != "." {
+			cwd, err := filepath.Abs(dir)
+			if err != nil {
+				return "", fmt.Errorf("codex app-server: resolve resume directory: %w", err)
+			}
+			params["cwd"] = cwd
+		}
+		// 仅需线程元数据，避免 app-server 把历史轮次全部序列化进单行 JSON-RPC 响应。
+		params["excludeTurns"] = true
 
-	params := map[string]any{
-		"approvalPolicy": "never",
-		"sandbox":        s.codexSandboxMode(),
-	}
-	if s.spec.WorkDir != "" {
-		params["cwd"] = s.spec.WorkDir
-	}
-	if model != "" {
-		params["model"] = model
-	}
-	if fast {
-		params["serviceTier"] = "fast"
+		res, err := s.callRPC(ctx, "thread/resume", params)
+		if err != nil {
+			return "", fmt.Errorf("codex thread/resume error: %w", err)
+		}
+		tid := extractCodexThreadID(res)
+		if tid == "" {
+			return "", fmt.Errorf("codex app-server resume returned empty thread id")
+		}
+		if tid != resumeID {
+			return "", fmt.Errorf("codex app-server resumed a different thread: requested %q, got %q", resumeID, tid)
+		}
+		s.threadID.Store(tid)
+		return tid, nil
 	}
 
-	method := "thread/start"
-	if s.resumeTarget != "" {
-		method = "thread/resume"
-		params["threadId"] = s.resumeTarget
-	} else if s.spec.Ephemeral {
+	params := s.threadRequestParams(in)
+	if dir := strings.TrimSpace(s.spec.WorkDir); dir != "" && dir != "." {
+		cwd, err := filepath.Abs(dir)
+		if err != nil {
+			return "", fmt.Errorf("codex app-server: resolve start directory: %w", err)
+		}
+		params["cwd"] = cwd
+	}
+	if s.spec.Ephemeral {
 		params["ephemeral"] = true
 	}
-
-	res, err := s.callRPC(ctx, method, params)
+	res, err := s.callRPC(ctx, "thread/start", params)
 	if err != nil {
-		// Preserve upstream error wording verbatim so IsStaleSessionError only matches true missing-thread errors.
-		return "", fmt.Errorf("codex %s error: %w", method, err)
+		return "", fmt.Errorf("codex thread/start error: %w", err)
 	}
-	tid := s.resumeTarget
-	if th, ok := res["thread"].(map[string]any); ok {
-		if id, _ := th["id"].(string); strings.TrimSpace(id) != "" {
-			tid = strings.TrimSpace(id)
-		}
-	}
+	tid := extractCodexThreadID(res)
 	if tid == "" {
-		return "", fmt.Errorf("codex %s 未返回 thread.id", method)
+		return "", fmt.Errorf("codex app-server start returned empty thread id")
 	}
 	s.threadID.Store(tid)
 	return tid, nil
+}
+
+func extractCodexThreadID(res map[string]any) string {
+	if th, ok := res["thread"].(map[string]any); ok {
+		if id, _ := th["id"].(string); strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
+}
+
+// 对齐 cc-connect agent/codex/busy_steer.go (MIT)。绑定具体的轮次，旧回调不能追加到下一轮。
+func (s *codexSession) steer(ctx context.Context, turn *codexTurnState, text string, images []string) SteerStatus {
+	turn.mu.Lock()
+	id, closed := turn.turnID, turn.closed
+	turn.mu.Unlock()
+	if closed || id == "" || ctx.Err() != nil || !s.Alive() {
+		return SteerRejected
+	}
+	resp, sent, err := s.callRPCTracked(ctx, "turn/steer", map[string]any{
+		"threadId": turn.threadID, "expectedTurnId": id,
+		"input": codexInputs(text, images),
+	})
+	var refused codexRefusal
+	if !sent || errors.As(err, &refused) {
+		return SteerRejected
+	}
+	if err != nil || resp["turnId"] != id {
+		return SteerUnknown
+	}
+	return SteerAccepted
 }
 
 func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, error) {
@@ -527,23 +650,12 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		}, err
 	}
 
-	inputs := make([]map[string]any, 0, 1+len(in.Images))
-	inputs = append(inputs, map[string]any{
-		"type": "text",
-		"text": in.Prompt,
-	})
-	for _, img := range in.Images {
-		if p := strings.TrimSpace(img); p != "" {
-			inputs = append(inputs, map[string]any{
-				"type": "localImage",
-				"path": p,
-			})
-		}
-	}
-
+	inputs := codexInputs(in.Prompt, in.Images)
 	turn := &codexTurnState{
-		threadID: tid,
-		doneCh:   make(chan struct{}),
+		threadID:   tid,
+		onProgress: in.OnProgress,
+		onText:     in.OnText,
+		doneCh:     make(chan struct{}),
 	}
 	s.turnMu.Lock()
 	s.activeTurn = turn
@@ -578,6 +690,10 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 			// session state is unknown, mark tainted so manager closes and never reuses it.
 			s.tainted.Store(true)
 		}
+		turn.mu.Lock()
+		turn.closed = true
+		turn.onProgress = nil
+		turn.mu.Unlock()
 		s.turnMu.Lock()
 		if s.activeTurn == turn {
 			s.activeTurn = nil
@@ -596,6 +712,12 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 			turn.mu.Lock()
 			turn.turnID = id
 			turn.mu.Unlock()
+			if in.OnSteer != nil {
+				in.OnSteer(func(c context.Context, text string, images []string) SteerStatus {
+					return s.steer(c, turn, text, images)
+				})
+				defer in.OnSteer(nil)
+			}
 		}
 	}
 
@@ -646,6 +768,10 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		return TurnOutput{Reply: reply, NativeSessionID: tid, ErrText: errTxt, RequestSent: true}, nil
 
 	case <-s.eofCh:
+		turn.mu.Lock()
+		turn.closed = true
+		turn.onProgress = nil
+		turn.mu.Unlock()
 		s.turnMu.Lock()
 		if s.activeTurn == turn {
 			s.activeTurn = nil
@@ -664,7 +790,11 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		}, fmt.Errorf("%s", errTxt)
 
 	case <-ctx.Done():
-		// Leave activeTurn installed so CancelTurn can issue turn/interrupt and await completion.
+		// 停止当前轮进度上报，保留 activeTurn 供 CancelTurn 发送 turn/interrupt。
+		turn.mu.Lock()
+		turn.closed = true
+		turn.onProgress = nil
+		turn.mu.Unlock()
 		return TurnOutput{
 			Reply:           turn.replySnapshot(),
 			NativeSessionID: tid,
@@ -730,4 +860,22 @@ func (s *codexSession) Close() error {
 		s.eofOnce.Do(func() { close(s.eofCh) })
 	})
 	return nil
+}
+
+func codexInputs(text string, images []string) []map[string]any {
+	inputs := make([]map[string]any, 0, 1+len(images))
+	inputs = append(inputs, map[string]any{
+		"type": "text",
+		"text": text,
+	})
+	for _, img := range images {
+		if p := strings.TrimSpace(img); p != "" {
+			inputs = append(inputs, map[string]any{
+				"type": "localImage",
+				"path": p,
+			})
+		}
+	}
+
+	return inputs
 }

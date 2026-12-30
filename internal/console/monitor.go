@@ -316,7 +316,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.32"
+		ver = "v0.2.33"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)
@@ -332,7 +332,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 				"version":        ver,
 				"started_at":     float64(s.startedAt.Unix()),
 				"uptime_seconds": int64(time.Since(s.startedAt).Seconds()),
-				"enabled":        s.cfg.Policy.Enabled,
+				"enabled":        s.cfg.PolicySnapshot().Enabled,
 				"service_loaded": service.IsLoaded(),
 				"host":           cc.Host,
 				"port":           cc.Port,

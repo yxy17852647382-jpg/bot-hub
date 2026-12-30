@@ -128,7 +128,7 @@ func RegisterBotViaQR(ctx context.Context, params QRRegistrationParams) (*QRRegi
 	}
 	desc := strings.TrimSpace(params.BotDesc)
 	if desc == "" {
-		desc = "个人 AI 研发与协作助手"
+		desc = "AI 协作助手"
 	}
 
 	domain := "https://accounts.feishu.cn"

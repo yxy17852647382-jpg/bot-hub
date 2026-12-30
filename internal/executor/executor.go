@@ -16,38 +16,44 @@ import (
 )
 
 type RunRequest struct {
-	RoleKey       string
-	Restricted    bool // 托管只读通过宿主提供受控查询，禁止任意命令
-	BotID         string
-	ChatID        string // optional originating chat_id injected as BOT_HUB_CHAT_ID
-	ChatType      string // optional originating chat_type ("p2p" | "group") injected as BOT_HUB_CHAT_TYPE
-	Engine        string // "codex" | "antigravity" | "claude"
-	Model         string
-	Effort        string
-	Fast          bool
-	Access        string // "read" | "write" | "casual"
-	IsOwner       bool
-	WorkDir       string
-	WorkRoot      string
-	Prompt        string
-	Images        []string // local image paths passed to multimodal CLIs
-	NativeSession string   // optional native CLI session/thread ID for resume
-	SessionKey    string   // isolation scope key for persistent session pooling (e.g. chat:<id>:casual)
-	MaxPoolTurns  int      // optional max turns before rotating a persistent session (0 = unlimited)
-	Stateless     bool     // true for zero-history single-turn calls (intent router, personal draft, one-off cron)
-	AutoReplenish bool     // when Stateless on single-session CLIs (AGY/Claude), warm next standby immediately on claim
-	Timeout       time.Duration
+	OnAnswer       func(string)
+	MainSession    bool // 仅持有明确绑定的主会话可以恢复受限咨询进程
+	OnSteer        func(Steer)
+	RoleKey        string
+	Restricted     bool // 主模型与外部会话禁用工具
+	BotID          string
+	ChatID         string // optional originating chat_id injected as BOT_HUB_CHAT_ID
+	ChatType       string // optional originating chat_type ("p2p" | "group") injected as BOT_HUB_CHAT_TYPE
+	Engine         string // "codex" | "antigravity" | "claude"
+	Model          string
+	Effort         string
+	Fast           bool
+	Access         string // "read" | "write" | "consult"
+	IsOwner        bool
+	WorkDir        string
+	WorkRoot       string
+	Prompt         string
+	Images         []string     // local image paths passed to multimodal CLIs
+	NativeSession  string       // optional native CLI session/thread ID for resume
+	SessionKey     string       // isolation scope key for persistent session pooling (e.g. chat:<id>:casual)
+	MaxPoolTurns   int          // optional max turns before rotating a persistent session (0 = unlimited)
+	Stateless      bool         // true for zero-history single-turn calls (intent router, personal draft, one-off cron)
+	PersistSession bool         // 同一身份、事项与权限边界下的原生会话落盘和恢复
+	AutoReplenish  bool         // when Stateless on single-session CLIs (AGY/Claude), warm next standby immediately on claim
+	OnProgress     func(string) // 真实工具阶段回调（仅传 "tool_start" / "tool_done" 等简短安全码）
+	Timeout        time.Duration
 }
 
 type RunResult struct {
-	OK            bool   `json:"ok"`
-	Engine        string `json:"engine"`
-	Model         string `json:"model"`
-	SessionID     string `json:"session_id"`
-	NativeSession string `json:"native_session"`
-	ReplyText     string `json:"reply_text"`
-	ErrorText     string `json:"error_text"`
-	DurationMs    int64  `json:"duration_ms"`
+	ResumeRejected bool   `json:"-"`
+	OK             bool   `json:"ok"`
+	Engine         string `json:"engine"`
+	Model          string `json:"model"`
+	SessionID      string `json:"session_id"`
+	NativeSession  string `json:"native_session"`
+	ReplyText      string `json:"reply_text"`
+	ErrorText      string `json:"error_text"`
+	DurationMs     int64  `json:"duration_ms"`
 }
 
 // DirectExecutor is the unified facade over the persistent SessionManager substrate.
@@ -108,8 +114,7 @@ func (e *DirectExecutor) ResetSessions() {
 	}
 }
 
-// PrewarmBot asynchronously starts zero-token standby processes for an enabled bot's hot channels
-// (intent router + casual chat) so the very first incoming message avoids CLI process cold start.
+// 为主模型和普通答复预热空闲进程，不注入任何会话内容。
 func (e *DirectExecutor) PrewarmBot(ctx context.Context, bot config.BotConfig) {
 	if e == nil || e.sessions == nil || !bot.IsEnabled() {
 		return
@@ -117,6 +122,10 @@ func (e *DirectExecutor) PrewarmBot(ctx context.Context, bot config.BotConfig) {
 	env := conversationEnv(buildProxyEnv(e.cfg))
 
 	warmLane := func(engine, model, effort string, fast bool, maxTurns int, restricted bool) {
+		roleKey := ""
+		if !restricted {
+			roleKey = bot.RoleKey()
+		}
 		eng := config.NormalizeEngine(engine, config.EngineCodex)
 		bin := e.resolveBinary(eng)
 		if bin == "" {
@@ -128,13 +137,14 @@ func (e *DirectExecutor) PrewarmBot(ctx context.Context, bot config.BotConfig) {
 			Model:    model,
 			Effort:   effort,
 			Fast:     fast,
-			Access:   "casual",
+			Access:   "consult",
 			IsOwner:  false,
 			WorkRoot: bot.WorkspaceRoot,
 		}
 		workDir := e.resolveRunDir(req)
 		_ = os.MkdirAll(workDir, 0o700)
 		e.sessions.Prewarm(ctx, SessionSpec{
+			RoleKey:    roleKey,
 			Restricted: restricted,
 			BotID:      bot.BotID,
 			Engine:     eng,
@@ -142,21 +152,19 @@ func (e *DirectExecutor) PrewarmBot(ctx context.Context, bot config.BotConfig) {
 			Model:      model,
 			Effort:     effort,
 			Fast:       fast,
-			Access:     "casual",
+			Access:     "consult",
 			IsOwner:    false,
 			WorkDir:    workDir,
 			WorkRoot:   bot.WorkspaceRoot,
-			Ephemeral:  true,
+			Ephemeral:  !restricted,
 			Env:        env,
 			MaxTurns:   maxTurns,
-			IdleTTL:    defaultCasualIdleTTL,
+			IdleTTL:    defaultConsultIdleTTL,
 		})
 	}
 
 	warmLane(bot.RouterAgent, bot.RouterModel, bot.RouterEffort, bot.RouterFast, 12, true)
-	if bot.EnableCasual {
-		warmLane(bot.CasualAgent, bot.CasualModel, bot.CasualEffort, bot.CasualFast, 20, false)
-	}
+	warmLane(bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast, 20, false)
 }
 
 func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
@@ -188,7 +196,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		}
 	}
 	proxyEnv := buildProxyEnv(e.cfg)
-	if (req.Access == "casual" && !req.IsOwner) || req.Restricted {
+	if (req.Access == "consult" && !req.IsOwner) || req.Restricted {
 		proxyEnv = conversationEnv(proxyEnv)
 		if workRoot != "" {
 			if rel, err := filepath.Rel(workRoot, workDir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -206,13 +214,19 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		return res
 	}
 
-	// 统一默认使用内存临时会话（不落盘到本机 Codex/Claude 等客户端历史），
-	// 同一工作事项在常驻进程存活期内仍复用内存会话保持原生多轮上下文；
-	// 仅当调用方显式指定 NativeSession 时才走磁盘 resume。
-	ephemeral := strings.TrimSpace(req.NativeSession) == ""
+	// 只接收来自已核对作用域的明确会话 ID，禁止使用 CLI 最近会话。
+	allowPersist := canPersistNativeSession(req)
+	nativeSID := ""
+	if allowPersist {
+		nativeSID = strings.TrimSpace(req.NativeSession)
+		if !ValidSessionID(nativeSID) {
+			nativeSID = ""
+		}
+	}
+	ephemeral := !allowPersist
 	idleTTL := defaultWorkIdleTTL
-	if req.Access == "casual" || req.Stateless {
-		idleTTL = defaultCasualIdleTTL
+	if req.Access == "consult" || req.Stateless {
+		idleTTL = defaultConsultIdleTTL
 	}
 	spec := SessionSpec{
 		RoleKey:       req.RoleKey,
@@ -228,7 +242,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		IsOwner:       req.IsOwner,
 		WorkDir:       workDir,
 		WorkRoot:      workRoot,
-		NativeSession: strings.TrimSpace(req.NativeSession),
+		NativeSession: nativeSID,
 		Ephemeral:     ephemeral,
 		Stateless:     req.Stateless,
 		AutoReplenish: req.AutoReplenish,
@@ -237,25 +251,59 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		IdleTTL:       idleTTL,
 	}
 	in := TurnInput{
-		Prompt: req.Prompt,
-		Images: req.Images,
-		Model:  req.Model,
-		Effort: req.Effort,
-		Fast:   req.Fast,
+		OnSteer:    req.OnSteer,
+		Prompt:     req.Prompt,
+		Images:     req.Images,
+		Model:      req.Model,
+		Effort:     req.Effort,
+		Fast:       req.Fast,
+		OnProgress: req.OnProgress,
 	}
-	return e.sessions.Run(ctx, runCtx, spec, in)
+	if req.OnAnswer != nil && !req.MainSession {
+		in.Prompt += "\n如果输出最终正文，请仅在最终正文最前面写一次 " + answerMarker + "，紧接可交付内容。进度、推理、工具结果和内部草稿不得带此标记。"
+		in.OnText = e.preview(runCtx, req.OnAnswer)
+	}
+	res = e.sessions.Run(ctx, runCtx, spec, in)
+	if req.OnAnswer != nil {
+		res.ReplyText = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(res.ReplyText), answerMarker))
+	}
+	if res.ErrorText != "" {
+		res.ErrorText = RedactSecrets(res.ErrorText, e.cfg)
+	}
+	return res
+}
+
+// ValidSessionID 只接受明确的原生会话编号。
+func ValidSessionID(id string) bool {
+	if id == "" || len(id) > 256 || strings.HasPrefix(id, "-") || strings.EqualFold(id, "continue") {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_-.:", c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// canPersistNativeSession 严格限定允许原生会话持久化与原生 ID 恢复的唯一条件。
+func canPersistNativeSession(req RunRequest) bool {
+	if !req.PersistSession || req.Stateless || strings.TrimSpace(req.SessionKey) == "" {
+		return false
+	}
+	if req.Restricted {
+		return req.MainSession && req.Access == "consult" && !req.IsOwner
+	}
+	return req.Access == "read" || req.Access == "write" && req.IsOwner
 }
 
 // HasLiveWorkSession reports whether an active, reusable in-memory session is currently alive
-// for the exact RunRequest boundary (engine/bot/scope/access/owner/dir/model/effort/fast).
+// for the exact RunRequest boundary (engine/bot/scope/access/owner/dir/model/effort/fast/ephemeral).
 func (e *DirectExecutor) HasLiveWorkSession(req RunRequest) bool {
-	if e == nil || e.sessions == nil || strings.TrimSpace(req.SessionKey) == "" {
+	if e == nil || e.sessions == nil || req.Stateless || strings.TrimSpace(req.SessionKey) == "" {
 		return false
 	}
-	eng := strings.ToLower(strings.TrimSpace(req.Engine))
-	if eng == "" {
-		eng = config.EngineCodex
-	}
+	eng := config.NormalizeEngine(req.Engine, config.EngineCodex)
 	workDir := e.resolveRunDir(req)
 	workRoot := strings.TrimSpace(req.WorkRoot)
 	if workRoot == "" {
@@ -263,18 +311,29 @@ func (e *DirectExecutor) HasLiveWorkSession(req RunRequest) bool {
 			workRoot = strings.TrimSpace(bot.WorkspaceRoot)
 		}
 	}
+	allowPersist := canPersistNativeSession(req)
+	nativeSID := ""
+	if allowPersist {
+		nativeSID = strings.TrimSpace(req.NativeSession)
+		if !ValidSessionID(nativeSID) {
+			nativeSID = ""
+		}
+	}
 	return e.sessions.HasLiveSession(SessionSpec{
-		RoleKey:  req.RoleKey,
-		BotID:    req.BotID,
-		ScopeKey: strings.TrimSpace(req.SessionKey),
-		Engine:   eng,
-		Model:    req.Model,
-		Effort:   req.Effort,
-		Fast:     req.Fast,
-		Access:   req.Access,
-		IsOwner:  req.IsOwner,
-		WorkDir:  workDir,
-		WorkRoot: workRoot,
+		RoleKey:       req.RoleKey,
+		Restricted:    req.Restricted,
+		BotID:         req.BotID,
+		ScopeKey:      strings.TrimSpace(req.SessionKey),
+		Engine:        eng,
+		Model:         req.Model,
+		Effort:        req.Effort,
+		Fast:          req.Fast,
+		Access:        req.Access,
+		IsOwner:       req.IsOwner,
+		WorkDir:       workDir,
+		WorkRoot:      workRoot,
+		NativeSession: nativeSID,
+		Ephemeral:     !allowPersist,
 	})
 }
 
@@ -294,6 +353,8 @@ func IsStaleSessionError(errText string) bool {
 		"unknown conversation",
 		"invalid session",
 		"cannot resume",
+		"resumed a different",
+		"returned empty thread id",
 	} {
 		if strings.Contains(low, needle) {
 			return true
@@ -318,7 +379,7 @@ func (e *DirectExecutor) resolveRunDir(req RunRequest) string {
 	if ok && bot.ConsultProject != "" {
 		return bot.ConsultProject
 	}
-	return e.cfg.Service.DefaultWorkspace
+	return e.cfg.ServiceSnapshot().DefaultWorkspace
 }
 
 func (e *DirectExecutor) resolveBinary(eng string) string {
@@ -436,7 +497,8 @@ func appendHostEnv(env []string, cfg *config.Config, req RunRequest) []string {
 	return out
 }
 
-func extractLastJSONObject(raw string) map[string]any {
+// ExtractLastJSONObject 从原生 CLI 的输出中提取最后一个 JSON 对象。
+func ExtractLastJSONObject(raw string) map[string]any {
 	lines := strings.Split(raw, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		ln := strings.TrimSpace(lines[i])
@@ -669,5 +731,52 @@ func AvailableModels() map[string][]ModelMeta {
 			{ID: "gemini-helium-medium", Label: "Gemini Helium (Medium)", Group: "Antigravity", Efforts: []string{}, EffortEmbedded: true},
 			{ID: "gemini-helium-low", Label: "Gemini Helium (Low)", Group: "Antigravity", Efforts: []string{}, EffortEmbedded: true},
 		},
+	}
+}
+
+const answerMarker = "[[FINAL_ANSWER]]"
+
+// 参考 CC core/streaming.go 的累计正文。只放行终稿事件，保留尾部，避免跨分片的密钥提前传出。
+func (e *DirectExecutor) preview(ctx context.Context, send func(string)) func(string) {
+	var text strings.Builder
+	last := 0
+	return func(part string) {
+		if part == "" {
+			text.Reset()
+			last = 0
+			return
+		}
+		if ctx.Err() != nil || text.Len() > 16000 {
+			return
+		}
+		text.WriteString(part)
+		if text.Len()-last < 48 {
+			return
+		}
+		last = text.Len()
+		body, ok := strings.CutPrefix(strings.TrimSpace(text.String()), answerMarker)
+		if !ok {
+			return
+		}
+		body = strings.TrimSpace(body)
+		if strings.HasPrefix(body, "{") || strings.Contains(body, "<at ") || strings.Contains(body, "-----BEGIN ") {
+			return
+		}
+		safe := RedactSecrets(body, e.cfg)
+		if safe != body {
+			return
+		}
+		rs := []rune(safe)
+		if len(rs) < 128 {
+			return
+		}
+		end := min(len(rs)-96, 2000)
+		for end > 24 && !strings.ContainsRune("。？！\n.?! ", rs[end-1]) {
+			end--
+		}
+		if end <= 24 {
+			return
+		}
+		send(string(rs[:end]) + "…")
 	}
 }

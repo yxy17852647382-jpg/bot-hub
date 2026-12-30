@@ -132,54 +132,87 @@ func (c *OrcaClient) FocusSession(ctx context.Context, orcaSessionID string) err
 	return nil
 }
 
-func (c *OrcaClient) ReadSessionSummary(ctx context.Context, orcaSessionID string, limit int) string {
+// 只读取已绑定的 Orca 会话，工具只取名称和状态，忽略参数和原始输出。
+type Transcript struct {
+	Lines                       []string
+	Limited, Shortened, Working bool
+}
+
+type tool struct{ Name, State string }
+type entry struct {
+	Kind, Role, Text, Name, State string
+	Shortened, Pending            bool
+	Tools                         []tool
+}
+
+func (c *OrcaClient) ReadSession(ctx context.Context, id string) (Transcript, error) {
 	bin := c.binPath()
-	if bin == "" || orcaSessionID == "" {
-		return ""
+	id = strings.TrimSpace(id)
+	if bin == "" || id == "" || strings.HasPrefix(id, "-") {
+		return Transcript{}, fmt.Errorf("缺少可用的 Orca 会话")
 	}
-	if limit <= 0 {
-		limit = 12
-	}
-	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(runCtx, bin, "agent", "read", orcaSessionID, "--limit", fmt.Sprintf("%d", limit), "--json").Output()
-	if err != nil || len(out) == 0 {
-		return ""
+	out, err := exec.CommandContext(runCtx, bin, "agent", "read", id, "--limit", "100", "--json").Output()
+	if err != nil {
+		return Transcript{}, fmt.Errorf("读取 Orca 会话失败")
 	}
-	var parsed map[string]any
-	if json.Unmarshal(out, &parsed) != nil {
-		return strings.TrimSpace(string(out))
-	}
-	res, _ := parsed["result"].(map[string]any)
-	if res == nil {
-		res = parsed
-	}
-	var lines []string
-	if msgs, ok := res["messages"].([]any); ok {
-		for _, item := range msgs {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			role, _ := m["role"].(string)
-			text, _ := m["text"].(string)
-			if text == "" {
-				text, _ = m["content"].(string)
-			}
-			text = strings.TrimSpace(text)
-			if text == "" {
-				continue
-			}
-			if len([]rune(text)) > 400 {
-				text = string([]rune(text)[:400]) + "…"
-			}
-			lines = append(lines, fmt.Sprintf("- [%s] %s", role, text))
+	var response struct {
+		Result struct {
+			OrcaSessionID, State string
+			Entries              []entry
+			Limited              bool
 		}
 	}
-	if len(lines) == 0 {
-		if s, ok := res["lastAssistantMessage"].(string); ok && strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s)
-		}
+	if err = json.Unmarshal(out, &response); err != nil {
+		return Transcript{}, fmt.Errorf("无法解析 Orca 会话")
 	}
-	return strings.Join(lines, "\n")
+	data := response.Result
+	if data.OrcaSessionID != "" && strings.TrimPrefix(data.OrcaSessionID, "orca_session_id:") != strings.TrimPrefix(id, "orca_session_id:") {
+		return Transcript{}, fmt.Errorf("Orca 返回的会话与接管记录不一致")
+	}
+	if data.Entries == nil {
+		return Transcript{}, fmt.Errorf("Orca 未返回可读的会话记录")
+	}
+	result := Transcript{Limited: data.Limited, Working: data.State == "working"}
+	for i, item := range data.Entries {
+		if i == len(data.Entries)-1 && (item.Pending || result.Working && item.Role != "user") {
+			result.Working = true
+			break
+		}
+		text := strings.TrimSpace(item.Text)
+		var line string
+		switch item.Kind {
+		case "message":
+			if item.Role != "assistant" && item.Role != "user" {
+				continue
+			}
+			if item.Role == "user" && strings.HasPrefix(text, "请接管继续处理事项 `") {
+				continue
+			}
+			if text != "" {
+				line = "[" + item.Role + "] " + text
+			}
+			for _, tool := range item.Tools {
+				line += " [工具 " + tool.Name + " " + tool.State + "]"
+			}
+		case "tool":
+			line = "[工具 " + item.Name + " " + item.State + "]"
+		case "error":
+			line = "[错误] " + text
+		default:
+			if text != "" {
+				line = "[记录] " + text
+			}
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if item.Shortened {
+			line += "（原记录已截断）"
+			result.Shortened = true
+		}
+		result.Lines = append(result.Lines, line)
+	}
+	return result, nil
 }

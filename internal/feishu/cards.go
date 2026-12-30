@@ -8,7 +8,7 @@ import (
 // Supports approval categories:
 //   - "work_write": 写入审批
 //   - "personal_reply": 个人回复审批
-//   - "personal_reply_external": 个人回复草稿（外部会话，飞书接口限制代发，仅支持复制手动回复）
+//   - "personal_reply_external": 个人回复草稿（外部或归属未确认的会话，仅支持复制手动回复）
 func BuildApprovalCard(
 	actionID string,
 	actionType string,
@@ -25,7 +25,7 @@ func BuildApprovalCard(
 		typeLabel = "个人回复审批"
 		headerColor = "blue"
 	} else if isExternalPersonal {
-		typeLabel = "个人回复草稿 · 外部会话"
+		typeLabel = "个人回复草稿 · 仅支持复制"
 		headerColor = "yellow"
 	}
 	statusText := "待审批"
@@ -56,7 +56,7 @@ func BuildApprovalCard(
 	body := fmt.Sprintf("**审批单**：`%s`\n**类型**：%s\n**来源**：%s · %s\n**摘要**：%s",
 		actionID, typeLabel, requesterName, chatName, summary)
 	if isExternalPersonal {
-		body += "\n\n> ⚠️ **外部会话 · 飞书接口限制代发**：受飞书官方跨租户限制，个人账号无法通过接口代发消息，请直接复制下方草稿去飞书手动回复。"
+		body += "\n\n> ⚠️ 外部或无法确认内部归属的会话仅提供草稿，请复制后回原会话手动回复。"
 	}
 	if detail != "" {
 		body += "\n\n---\n" + detail

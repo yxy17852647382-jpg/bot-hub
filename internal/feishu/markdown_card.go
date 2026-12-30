@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // FeishuOutboundFormatter handles smart Feishu message formatting for both bot and user identities:
@@ -277,30 +278,42 @@ func hasMarkdownTable(text string) bool {
 	return false
 }
 
-// splitTableRow splits a GFM pipe-table row into trimmed cell values while respecting escaped pipes (\|).
+// 移植自 cc-connect platform/feishu/card_table_layout.go（MIT），沿用本项目的卡片渲染。
+var cardTableBreakPattern = regexp.MustCompile(`(?i)<br\s*/?>`)
+
 func splitTableRow(line string) []string {
-	s := strings.TrimSpace(line)
-	s = strings.TrimPrefix(s, "|")
-	if strings.HasSuffix(s, "|") && !strings.HasSuffix(s, `\|`) {
-		s = strings.TrimSuffix(s, "|")
+	line = strings.TrimSpace(line)
+	line = strings.TrimPrefix(line, "|")
+	if strings.HasSuffix(line, "|") && !strings.HasSuffix(line, `\|`) {
+		line = line[:len(line)-1]
 	}
 	var cells []string
-	var cur strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) && s[i+1] == '|' {
-			cur.WriteByte('|')
-			i++
+	var cell strings.Builder
+	inCode := false
+	for i := 0; i < len(line); {
+		r, size := utf8.DecodeRuneInString(line[i:])
+		switch {
+		case r == '\\' && i+1 < len(line) && line[i+1] == '|':
+			cell.WriteByte('|')
+			i += 2
+			continue
+		case r == '`' && (inCode || strings.IndexByte(line[i+1:], '`') >= 0):
+			// 没有配对的反引号按普通文本处理。
+			inCode = !inCode
+		case r == '|' && !inCode:
+			cells = append(cells, cardTableCellText(cell.String()))
+			cell.Reset()
+			i += size
 			continue
 		}
-		if s[i] == '|' {
-			cells = append(cells, strings.TrimSpace(cur.String()))
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(s[i])
+		cell.WriteRune(r)
+		i += size
 	}
-	cells = append(cells, strings.TrimSpace(cur.String()))
-	return cells
+	return append(cells, cardTableCellText(cell.String()))
+}
+
+func cardTableCellText(s string) string {
+	return cardTableBreakPattern.ReplaceAllString(strings.TrimSpace(s), "\n")
 }
 
 func parseTableAlignments(sepLine string, colCount int) []string {

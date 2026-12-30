@@ -20,7 +20,7 @@ func (s *Store) FinishPersonalReceipt(botID, chat, kind string, ids []string, st
 			return err
 		}
 		mid := personalMessageID(chat, id)
-		_, err = tx.Exec(`UPDATE intent_events SET status=?,note=? WHERE source='personal' AND bot_id=? AND trigger_message_id=? AND status='running'`, status, reason, botID, mid)
+		_, err = tx.Exec(`UPDATE intent_events SET status=?,note=? WHERE source='personal' AND bot_id=? AND trigger_message_id=? AND chat_id=? AND status='running'`, status, reason, botID, mid, strings.TrimPrefix(chat, "dt:"))
 		if err != nil {
 			return err
 		}
@@ -63,11 +63,11 @@ func (s *Store) EnqueuePersonal(d PersonalDraft, ids []string) (bool, error) {
 	chat := strings.TrimPrefix(d.ChatID, "dt:")
 	for _, id := range ids {
 		id = personalMessageID(d.ChatID, id)
-		// 已交托管的消息由草稿提供审查内容，不能同时保留机器人的让行记录。
+		// 只替换本入口自己的临时收件记录。
 		if newer != 0 {
 			_, err = tx.Exec(`UPDATE intent_events SET status='cancelled',note='同一会话已有更新的消息，旧请求已终止' WHERE source='personal' AND chat_id=? AND trigger_message_id=? AND status='running'`, chat, id)
 		} else {
-			_, err = tx.Exec(`DELETE FROM intent_events WHERE chat_id=? AND trigger_message_id=? AND (source='personal' OR (bot_id=? AND status='silent'))`, chat, id, d.BotID)
+			_, err = tx.Exec(`DELETE FROM intent_events WHERE chat_id=? AND trigger_message_id=? AND source='personal' AND bot_id=?`, chat, id, d.BotID)
 		}
 		if err != nil {
 			return false, err
@@ -125,7 +125,8 @@ func (s *Store) ClosePersonalBefore(chat, topic string, ms int64, byOwner bool) 
 func (s *Store) CloseInterruptedReceipts() error {
 	// 启动时旧进程已经退出，未收到执行回执的任务不能报成功或自动重试。
 	_, err := s.db.Exec(`
-		UPDATE intent_events SET status='cancelled',note='服务已重启，本轮未继续处理' WHERE status='running';
+		UPDATE relay_requests SET status='interrupted',updated_at=unixepoch() WHERE status='running';
+		UPDATE intent_events SET status='cancelled',note='服务已重启，本轮未继续处理' WHERE status='running' AND (source='personal' OR NOT EXISTS (SELECT 1 FROM session_inbound_queue q WHERE q.bot_id=intent_events.bot_id AND q.message_id=intent_events.trigger_message_id AND q.status IN ('queued','routing','waiting') AND q.payload!=''));
 		UPDATE conversation_turns SET status='failed',note='服务中断，执行结果待核实，请勿重复执行'
 		WHERE status='running' OR (status='pending_approval' AND approval_id IN
 			(SELECT action_id FROM approvals WHERE status='approved' AND action_type='work_write'));
@@ -145,7 +146,10 @@ func (s *Store) RecoverPersonal() error {
 func (s *Store) NextPersonal() (*PersonalDraft, error) {
 	var id string
 	err := s.db.QueryRow(`UPDATE personal_drafts SET status='routing',updated_at=? WHERE draft_id=(
-		SELECT draft_id FROM personal_drafts WHERE status='queued' ORDER BY created_at LIMIT 1) RETURNING draft_id`, nowFloat()).Scan(&id)
+		SELECT q.draft_id FROM personal_drafts q WHERE q.status='queued'
+		AND NOT EXISTS(SELECT 1 FROM personal_drafts a WHERE a.status IN ('routing','working','writing')
+		    AND a.bot_id=q.bot_id AND a.chat_id=q.chat_id AND a.topic_key=q.topic_key AND a.sender_open_id=q.sender_open_id)
+		ORDER BY q.created_at LIMIT 1) RETURNING draft_id`, nowFloat()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -183,7 +187,7 @@ func (s *Store) linkPreviousPersonalWork() error {
 	_, err := s.db.Exec(`UPDATE personal_drafts AS d SET work_id='P-' || substr(draft_id,3)
 		WHERE source_ms>0 AND work_id='' AND draft_id GLOB 'D-*' AND is_external=0
 		AND mode!='todo' AND json_valid(plan_json)
-		AND json_extract(plan_json,'$.Decision.Personal')=1
+		AND json_extract(plan_json,'$.Decision.Personal')=1 AND coalesce(json_extract(plan_json,'$.Decision.Consult'),0)=0
 		AND json_extract(plan_json,'$.Decision.Route')=route_kind
 		AND json_extract(plan_json,'$.Decision.Blocked')=''
 		AND ((route_kind='read' AND draft_text<>'') OR (route_kind='write' AND EXISTS (

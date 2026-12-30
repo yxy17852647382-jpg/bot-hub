@@ -52,7 +52,7 @@ type BotClient struct {
 	msgChatCache  sync.Map // message_id -> chat_id (group chats)
 
 	rosterMu   sync.RWMutex
-	chatRoster map[string]map[string]string // chat_id -> (display name -> open_id)
+	chatRoster map[string]map[string]string // 群 ID → 成员 ID → 群内昵称
 	selfOpenID string
 
 	tatMu    sync.Mutex
@@ -141,6 +141,7 @@ func (c *BotClient) eventDispatcher() *dispatcher.EventDispatcher {
 				return nil
 			}
 			msg := parseIncoming(c.BotID, ev.Event)
+
 			if msg.ChatType != "p2p" && msg.MessageID != "" && msg.ChatID != "" {
 				c.msgChatCache.Store(msg.MessageID, msg.ChatID)
 			}
@@ -323,6 +324,12 @@ func extractMessageText(msgType, raw string, mentions []Mention) string {
 	}
 	text := ""
 	switch msgType {
+	case "audio", "voice":
+		// 只使用平台返回的转写正文，不把文件标识作为指令。
+		text, _ = obj["recognition"].(string)
+		if text == "" {
+			text, _ = obj["text"].(string)
+		}
 	case "text":
 		text, _ = obj["text"].(string)
 	case "post":
@@ -645,7 +652,9 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, reply
 	}
 	// 1. Bare Card 2.0 / VChart JSON passthrough (cc-connect style)
 	if cardJSON, ok := NormalizeCardJSON(text); ok && len(cardJSON) <= maxFeishuRichBytes {
-		if mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeInteractive, cardJSON, replyInThread); err == nil && code == 0 {
+		if mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeInteractive, cardJSON, replyInThread); err != nil {
+			return "", err
+		} else if code == 0 {
 			return mid, nil
 		} else {
 			log.Printf("[feishu:%s] card 2.0 passthrough reply failed (code=%d msg=%s err=%v), falling back", c.BotID, code, msg, err)
@@ -654,7 +663,9 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, reply
 	// 2. Markdown replies -> Feishu Card JSON 2.0 with native table & markdown elements (cc-connect style)
 	if ShouldRenderMarkdown(text) {
 		if cb, err := json.Marshal(BuildRichMarkdownCard(text)); err == nil && len(cb) <= maxFeishuRichBytes {
-			if mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeInteractive, string(cb), replyInThread); err == nil && code == 0 {
+			if mid, code, msg, err := c.sendReplyRaw(ctx, messageID, larkim.MsgTypeInteractive, string(cb), replyInThread); err != nil {
+				return "", err
+			} else if code == 0 {
 				return mid, nil
 			} else {
 				log.Printf("[feishu:%s] card 2.0 reply failed (code=%d msg=%s err=%v), falling back to text", c.BotID, code, msg, err)
@@ -1025,24 +1036,13 @@ func (c *BotClient) recordChatMember(chatID, name, openID string) {
 	if c.chatRoster[chatID] == nil {
 		c.chatRoster[chatID] = make(map[string]string)
 	}
-	c.chatRoster[chatID][name] = openID
+	c.chatRoster[chatID][openID] = name
 }
 
 func (c *BotClient) snapshotChatRoster(chatID string) map[string]string {
 	c.rosterMu.RLock()
 	defer c.rosterMu.RUnlock()
-	src := c.chatRoster[chatID]
-	if len(src) == 0 {
-		return nil
-	}
-	cp := make(map[string]string, len(src))
-	for k, v := range src {
-		if c.selfOpenID != "" && v == c.selfOpenID {
-			continue
-		}
-		cp[k] = v
-	}
-	return cp
+	return im.UniqueMentionTargets(c.chatRoster[chatID], c.selfOpenID)
 }
 
 // ResolveGroupMentions converts plain-text @Name mentions in a group reply into real Feishu
@@ -1133,13 +1133,7 @@ func (c *BotClient) warmChatMembersList(ctx context.Context, chatID string) bool
 			if aid != "" && aid == c.AppID && mid != "" {
 				c.rosterMu.Lock()
 				c.selfOpenID = mid
-				if m := c.chatRoster[chatID]; m != nil {
-					for k, v := range m {
-						if v == mid {
-							delete(m, k)
-						}
-					}
-				}
+				delete(c.chatRoster[chatID], mid)
 				c.rosterMu.Unlock()
 				continue
 			}

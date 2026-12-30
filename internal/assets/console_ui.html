@@ -481,7 +481,7 @@
   .item-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
 
   .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .form-grid-1-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; }
   .form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -758,6 +758,16 @@
     content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
     height: 2px; border-radius: 2px; background: var(--primary);
   }
+  #btn-init-role[hidden], #cfg-role-error:empty { display: none; }
+  #cfg-bot-role {
+    height: clamp(280px, 44vh, 640px); min-height: 180px;
+    line-height: 1.75; padding: 12px 14px; tab-size: 2;
+  }
+  @media (max-width: 640px) {
+    #bot-subtab-bar { column-gap: 10px; justify-content: space-between; }
+    #bot-subtab-bar .subtab-btn { font-size: 12px; padding-inline: 0; white-space: nowrap; }
+    #bot-scope-badge { display: none; }
+  }
   .preset-pill {
     border: 1px solid var(--border); background: var(--surface); color: var(--ink-2);
     padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer; font-family: inherit;
@@ -993,9 +1003,6 @@
   }
   .model-lane-card.lane-ro { border-top-color: var(--sky); }
   .model-lane-card.lane-rw { border-top-color: var(--amber); }
-  .model-lane-card.lane-social { border-top-color: var(--accent-teal); }
-  .model-lane-card.lane-casual { border-top-color: #9ca3af; }
-  .model-lane-card.lane-meme { border-top-color: var(--emerald); }
 
   .lane-top { margin-bottom: 10px; }
   .lane-title-row {
@@ -1414,6 +1421,50 @@
   .approval-sheet .item-actions span { margin-right:auto; font-size:12px; }
   .work-approval { margin:10px auto; font-size:12px; color:var(--ink-3); overflow-wrap:anywhere; }
   .work-approval summary { display:flex; cursor:pointer; align-items:center; gap:7px; flex-wrap:wrap; justify-content:center; }
+  /* 会话管理弹层样式（轻量原生 <dialog>，适配桌面与移动端，参考 cc-connect cmd/cc-connect/web MIT 极简交互） */
+  #sessions-dialog { border:1px solid var(--border); border-radius:14px; padding:0; width:min(880px, calc(100vw - 24px)); height:min(680px, calc(100vh - 32px)); max-width:none; max-height:none; background:var(--surface,#fff); color:var(--ink,#1f2329); box-shadow:0 20px 50px rgba(15,23,42,.18); overflow:hidden; }
+  #sessions-dialog::backdrop { background:rgba(15,23,42,.38); backdrop-filter:blur(2px); }
+  .sess-shell { display:flex; flex-direction:column; height:100%; }
+  .sess-header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:13px 18px; border-bottom:1px solid var(--border); background:#fff; }
+  .sess-header h2 { margin:0; font-size:15.5px; font-weight:600; display:flex; align-items:center; gap:8px; }
+  .sess-split { display:grid; grid-template-columns:300px minmax(0,1fr); flex:1; min-height:0; overflow:hidden; }
+  .sess-list-pane { display:flex; flex-direction:column; border-right:1px solid var(--border); min-height:0; background:var(--bg-soft,#f8fafc); }
+  .sess-toolbar { padding:10px 12px; border-bottom:1px solid var(--border-soft); display:flex; flex-direction:column; gap:8px; background:#fff; }
+  .sess-toolbar input[type="search"] { width:100%; font-size:12.5px; height:32px; }
+  .sess-items { flex:1; overflow-y:auto; min-height:0; }
+  .sess-row { display:block; width:100%; text-align:left; padding:11px 14px; border:0; border-bottom:1px solid var(--border-soft); background:transparent; font:inherit; cursor:pointer; transition:background .12s; }
+  .sess-row:hover { background:rgba(15,23,42,.03); }
+  .sess-row.active { background:var(--accent-teal-soft,#e6f7f5); box-shadow:inset 3px 0 0 var(--accent-teal,#0d9488); }
+  .sess-row-top { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; }
+  .sess-row-title { font-size:13.5px; font-weight:600; color:var(--ink,#1f2329); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1; }
+  .sess-row-time { font-size:11px; color:var(--ink-3,#8f959e); flex-shrink:0; }
+  .sess-row-sub { font-size:11.5px; color:var(--ink-2,#646a73); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-bottom:6px; }
+  .sess-badges { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+  .sess-pill { display:inline-flex; align-items:center; padding:1px 7px; border-radius:999px; font-size:11px; font-weight:500; line-height:18px; border:1px solid var(--border-soft); background:#fff; color:var(--ink-2,#646a73); }
+  .sess-pill.is-active { background:var(--accent-teal-soft,#e6f7f5); color:var(--accent-teal,#0d9488); border-color:transparent; font-weight:600; }
+  .sess-pill.is-archived { background:#f1f5f9; color:#64748b; }
+  .sess-pill.is-stage { background:#fef3c7; color:#b45309; border-color:transparent; }
+  .sess-pill-ro { background:#f3e8ff; color:#7e22ce; border-color:transparent; }
+  .sess-detail-pane { display:flex; flex-direction:column; min-height:0; background:#fff; overflow:hidden; }
+  .sess-detail-head { padding:14px 18px; border-bottom:1px solid var(--border); }
+  .sess-detail-title-row { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:6px; }
+  .sess-detail-title-row h3 { margin:0; font-size:15.5px; overflow-wrap:anywhere; flex:1 1 180px; }
+  .sess-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .sess-summary-box { margin:10px 18px 0; padding:10px 12px; border-radius:8px; background:var(--bg-soft,#f8fafc); border:1px solid var(--border-soft); font-size:12.5px; color:var(--ink-2,#475569); line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; max-height:120px; overflow-y:auto; }
+  .sess-history { flex:1; overflow-y:auto; padding:14px 18px; display:flex; flex-direction:column; gap:12px; min-height:0; }
+  .sess-turn { border:1px solid var(--border-soft); border-radius:10px; padding:10px 13px; background:#fff; font-size:13px; line-height:1.55; }
+  .sess-turn-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:11.5px; color:var(--ink-3,#8f959e); margin-bottom:6px; }
+  .sess-turn-req { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ink,#1f2329); }
+  .sess-turn-rep { margin-top:8px; padding-top:8px; border-top:1px dashed var(--border-soft); white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ink-2,#334155); }
+  .sess-turn-draft { margin-top:8px; padding:6px 10px; border-radius:6px; background:#fffbeb; color:#b45309; font-size:12px; }
+  .sess-back-btn { display:none; }
+  @media (max-width: 720px) {
+    #sessions-dialog { width:calc(100vw - 12px); height:calc(100vh - 16px); border-radius:12px; }
+    .sess-split { grid-template-columns:1fr; }
+    .sess-split.reading .sess-list-pane { display:none; }
+    .sess-split:not(.reading) .sess-detail-pane { display:none; }
+    .sess-back-btn { display:inline-flex; margin-bottom:8px; }
+  }
   .work-approval summary::-webkit-details-marker { display:none; }
   .work-approval summary:after { content:"⌄"; }
   .work-approval[open] summary:after { transform:rotate(180deg); }
@@ -1457,6 +1508,9 @@
     #work-heading:not(:empty) { padding:12px; }
     .turn-bubble { max-width:100%; }
   }
+.receipt-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:10px}
+.receipt-row{padding:14px;border:1px solid var(--border);border-radius:12px;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.receipt-row b{margin-right:8px}.receipt-meta,.receipt-row .muted{font-size:12px;color:var(--ink-3);margin:5px 0}.receipt-row .text-box{margin-top:8px}
 </style>
 </head>
 <body>
@@ -1786,7 +1840,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">跟进中心</h1>
-          <span class="info-tip tip-left" data-tip="在飞书群 @机器人 记个待办、引用消息 @机器人 记一下 或私聊记录，自动归档上下文与截图，随时一键开窗跟进">i</span>
+          <span class="info-tip tip-left" data-tip="在群里 @机器人 记个待办、引用消息 @机器人 记一下 或私聊记录，自动归档上下文与截图，随时一键开窗跟进">i</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
           <button class="btn btn-danger" id="btn-clear-done-todos" style="display:none" onclick="clearDoneTodosInUi()">清空已完成</button>
@@ -1838,24 +1892,31 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">工作事项</h1>
-          <span class="info-tip tip-left" data-tip="展示读取排查和写入修改。写入发起审批后可在这里查看进度，审批中心统一处理。待审批不计入运行量。">i</span>
+          <span class="info-tip tip-left" data-tip="统一管理主模型会话、工作事项与闲聊记录。支持切换或另开会话、整理记忆与归档；写入操作经审批中心确认后执行。">i</span>
         </div>
-        <button class="btn" onclick="loadWorks()">刷新</button>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button type="button" class="btn" onclick="openSessionsDialog()">会话</button>
+          <button type="button" class="btn" onclick="loadWorks()">刷新</button>
+        </div>
       </div>
       <div class="bot-filter-bar" id="bot-tabs-works"></div>
       <div class="messages-split">
         <div class="list-pane">
           <div class="list-toolbar" id="work-filters">
-            <input id="work-search" type="search" placeholder="搜索事项、发起人、会话或审批单…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span style="width:auto;font-size:12px;color:var(--ink-2);font-weight:500">主模型 · 工作与闲聊</span>
+              <button type="button" class="btn" style="padding:3px 10px;height:26px;font-size:12px" onclick="openSessionsDialog()">会话列表 ↗</button>
+            </div>
+            <input id="work-search" type="search" placeholder="搜索工作事项、发起人、会话或审批单…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
             <div><span>会话</span><div class="seg-group" data-param="chat_type" role="group" aria-label="会话">
               <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
               <button type="button" class="seg-btn" value="group" aria-pressed="false">群聊</button>
               <button type="button" class="seg-btn" value="p2p" aria-pressed="false">私聊</button>
             </div></div>
-            <div><span>类型</span><div class="seg-group" data-param="access" role="group" aria-label="类型">
+            <div><span>分流</span><div class="seg-group" data-param="access" role="group" aria-label="分流">
               <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
-              <button type="button" class="seg-btn" value="read" aria-pressed="false">读取排查</button>
-              <button type="button" class="seg-btn" value="write" aria-pressed="false">写入修改</button>
+              <button type="button" class="seg-btn" value="read" aria-pressed="false">工作排查</button>
+              <button type="button" class="seg-btn" value="write" aria-pressed="false">工作修改</button>
             </div></div>
             <div><span>状态</span><select id="work-status-select" class="select-compact" aria-label="状态" onchange="loadWorks()">
               <option value="">全部状态</option>
@@ -1869,6 +1930,35 @@
           <button class="btn" id="work-new" hidden onclick="latestTurn()">查看最新回复 ↓</button>
         </div>
       </div>
+
+      <!-- 独立轻量会话管理对话框（仅查看与显式动作，打开不发消息、不自动切换） -->
+      <dialog id="sessions-dialog" aria-labelledby="sessions-dialog-title" onclick="if(event.target===this)closeSessionsDialog()">
+        <div class="sess-shell">
+          <div class="sess-header">
+            <h2 id="sessions-dialog-title">会话管理 <span id="sess-count-label" style="font-size:12px;font-weight:400;color:var(--ink-3)"></span></h2>
+            <div style="display:flex;align-items:center;gap:8px">
+              <button type="button" class="btn" onclick="loadSessionsList()">刷新</button>
+              <button type="button" class="btn" onclick="closeSessionsDialog()">关闭</button>
+            </div>
+          </div>
+          <div class="sess-split" id="sess-split">
+            <div class="sess-list-pane">
+              <div class="sess-toolbar">
+                <input id="sess-search" type="search" placeholder="搜索会话标题、来源或机器人…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';renderSessionsList()" oninput="if(!this.dataset.ime)renderSessionsList()">
+                <div class="seg-group" id="sess-scope-tabs" role="group" aria-label="会话范围">
+                  <button type="button" class="seg-btn active" data-scope="active" onclick="setSessionScope('active')">使用中</button>
+                  <button type="button" class="seg-btn" data-scope="archived" onclick="setSessionScope('archived')">已归档</button>
+                  <button type="button" class="seg-btn" data-scope="all" onclick="setSessionScope('all')">全部</button>
+                </div>
+              </div>
+              <div class="sess-items" id="sess-items-box"></div>
+            </div>
+            <div class="sess-detail-pane" id="sess-detail-pane">
+              <div class="empty" style="margin:auto">选择左侧会话查看摘要与对话历史</div>
+            </div>
+          </div>
+        </div>
+      </dialog>
     </section>
 
     <!-- VIEW 3.4: PERSONAL CUSTODY (OWNER FEISHU DM & GROUP @ME) -->
@@ -1876,7 +1966,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">个人托管</h1>
-          <span class="info-tip tip-left" data-tip="飞书同步个人私聊和群消息。未直接 @ 本人的普通群消息仅记入对话审查，不调用模型。钉钉按私聊和群聊 @ 我同步。">i</span>
+          <span class="info-tip tip-left" data-tip="飞书同步个人私聊和群消息。未直接 @ 本人的普通群消息仅记入对话审查。同时点名本人和机器人时分别处理。钉钉按私聊和群聊 @ 我同步。">i</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span id="status-personal" class="save-status">✓ 已保存</span>
@@ -1943,6 +2033,7 @@
               </div>
             </div>
 
+            <p style="margin:8px 0 12px;font-size:12px;color:var(--ink-2);line-height:1.6">托管范围内的内部私聊和群内 @ 我的消息可触发工作区只读排查。草稿模式仅限制发送，写入另需审批。仅记跟进的会话不执行工作。</p>
             <div class="pc-channel-list">
               <div class="pc-channel-row">
                 <div class="pc-channel-left">
@@ -1987,7 +2078,7 @@
                 </div>
               </div>
             </div>
-            <div id="pc-group-sync-note" style="font-size:12px;color:var(--ink-3);margin-top:8px">未直接 @ 你的群消息只记入对话审查，不调用模型。直接 @ 机器人的消息按机器人规则处理。</div>
+            <div id="pc-group-sync-note" style="font-size:12px;color:var(--ink-3);margin-top:8px">未 @ 本人的群消息只记入审查。同时 @ 本人和机器人时，两边分别处理，个人回复遵守托管设置。</div>
             <div id="pc-error-banner" style="display:none;margin-top:10px;padding:8px 11px;border-radius:8px;background:var(--rose-soft);color:var(--rose-ink);font-size:12px"></div>
           </div>
 
@@ -2073,7 +2164,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">机器人</h1>
-          <span class="info-tip tip-left" data-tip="基于 ~/.bot-hub/ 的通用多 Bot 底座：按机器人独立管理基础工作区、模型与分流、群聊策略及回复斗图偏好">i</span>
+          <span class="info-tip tip-left" data-tip="基于 ~/.bot-hub/ 的通用多 Bot 底座：按机器人独立管理工作区、模型与分流、群聊策略、回复偏好和角色提示词">i</span>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
           <span id="status-models" class="save-status">✓ 已生效</span>
@@ -2143,10 +2234,6 @@
                   <div id="ro-bot-caps" style="display:inline-flex;gap:6px;flex-wrap:wrap"></div>
                 </div>
               </div>
-              <details class="adv-fold" id="ro-role-panel">
-                <summary><span>角色提示词 <span class="field-hint" id="ro-role-state"></span></span></summary>
-                <div id="ro-role-text" class="adv-fold-body" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;line-height:1.7"></div>
-              </details>
             </div>
 
             <!-- EDITABLE FORM VIEW (UNLOCKED ONLY ON CLICK EDIT) -->
@@ -2154,7 +2241,7 @@
               <div class="form-grid-1-2" style="margin-bottom:12px">
                 <div>
                   <div class="field-label">Bot 名称</div>
-                  <input id="cfg-bot-name" type="text" placeholder="如 AI 研发助手">
+                  <input id="cfg-bot-name" type="text" placeholder="如 AI 协作助手">
                 </div>
                 <div>
                   <div class="field-label">工作区路径</div>
@@ -2162,11 +2249,6 @@
                 </div>
               </div>
 
-              <div style="margin-bottom:14px">
-                <label class="field-label" for="cfg-bot-role">角色提示词</label>
-                <textarea id="cfg-bot-role" rows="8" placeholder="描述这个机器人的职责、协作范围和回复方式。留空使用默认行为。" aria-describedby="cfg-role-help" style="min-height:130px;line-height:1.65"></textarea>
-                <div id="cfg-role-help" class="field-hint">仅对当前机器人生效。分流、闲聊、读取和写入会参考角色要求。保存后从下一轮生效，不改变权限或审批规则。请勿填写密钥。</div>
-              </div>
               <details class="adv-fold" style="margin-bottom:12px">
                 <summary id="cfg-bot-cred-summary">高级：凭证与壳目录</summary>
                 <div class="adv-fold-body">
@@ -2189,15 +2271,15 @@
                   </div>
                   <div id="cfg-bot-dingtalk-extra" class="form-grid-2" style="display:none">
                     <div>
-                      <div class="field-label">主人 UserID / StaffID（首次私聊自动绑定）</div>
-                      <input id="cfg-bot-owner-uid" type="text" placeholder="留空则在钉钉私聊第一条消息自动绑定" style="font-family:var(--font-mono);font-size:12px">
+                      <div class="field-label">主人 UserID / StaffID（可选）</div>
+                      <input id="cfg-bot-owner-uid" type="text" placeholder="留空不授予主人权限" style="font-family:var(--font-mono);font-size:12px">
                     </div>
                     <div>
                       <div class="field-label" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                         <span style="display:inline-flex;align-items:center;gap:6px">
                           <span>互动卡片模板 ID</span>
                           <span id="dt-card-mode-badge" class="badge badge-gray" style="font-size:10.5px;padding:1px 7px">免模板</span>
-                          <span id="dt-card-mode-tip" class="info-tip tip-right" data-tip="留空走免模板审批：私聊直接回复「同意 / 拒绝」（多条时引用对应消息回复）或控制台操作；填入模板 ID 后发钉钉原生按钮卡片，发卡异常自动降级免模板">i</span>
+                          <span id="dt-card-mode-tip" class="info-tip tip-right" data-tip="留空走免模板审批：主人私聊回复「同意 / 拒绝」并附完整单号或控制台操作；填入模板 ID 后发钉钉原生按钮卡片，发卡异常自动降级免模板">i</span>
                         </span>
                         <button type="button" style="border:none;background:transparent;color:var(--accent);font-size:11.5px;font-weight:500;cursor:pointer;padding:0" onclick="openDingTalkCardGuide()">配置引导 ↗</button>
                       </div>
@@ -2223,18 +2305,36 @@
             <button type="button" class="subtab-btn active" data-sub="models" onclick="switchBotSubTab('models')">模型与分流</button>
             <button type="button" class="subtab-btn" data-sub="groups" onclick="switchBotSubTab('groups')">群聊策略</button>
             <button type="button" class="subtab-btn" data-sub="prefs" onclick="switchBotSubTab('prefs')">回复与斗图</button>
+            <button type="button" class="subtab-btn" data-sub="role" onclick="switchBotSubTab('role')">角色提示词</button>
             <span id="bot-scope-badge" class="badge badge-blue" style="margin-left:auto;margin-bottom:4px;font-size:11.5px"></span>
+          </div>
+
+          <div id="bot-sub-role" class="card" style="display:none;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:10px">
+                <label class="card-title" for="cfg-bot-role" style="margin:0">角色提示词</label>
+                <span id="cfg-role-state" class="field-hint"></span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" id="btn-init-role" class="btn" hidden onclick="restoreDefaultRole('cfg-bot-role')">恢复默认</button>
+                <button type="button" id="btn-reset-role" class="btn" disabled onclick="resetBotRole()">撤销修改</button>
+                <button type="button" id="btn-save-role" class="btn btn-primary" disabled onclick="saveBotRole()">保存角色</button>
+              </div>
+            </div>
+            <div id="cfg-role-help" class="card-desc" style="margin:0;line-height:1.6">未自定义时自动使用通用角色。自定义内容仅保存在本机当前机器人的 ROLE.md，主模型读取完整角色。系统内置工作与闲聊模式，无需填写风格模板。保存后下一轮生效，请勿填写密钥。</div>
+            <div id="cfg-role-error" role="alert" style="color:var(--rose-ink);font-size:12px"></div>
+            <textarea id="cfg-bot-role" autocomplete="off" spellcheck="false" aria-describedby="cfg-role-help cfg-role-state" placeholder="可选填身份、职责与专业领域，工作和闲聊表达由系统自动处理。" oninput="editBotRole(this)"></textarea>
           </div>
 
           <!-- BOT SUB-VIEW A: ROUTER & EXECUTION CHANNELS -->
           <div id="bot-sub-models" style="display:flex;flex-direction:column;gap:16px">
 
-          <!-- BAND 1: INDEPENDENT INTENT ROUTER -->
+          <!-- BAND 1: PRIMARY MODEL -->
           <div class="models-band">
             <div class="models-band-head" style="align-items:center">
               <div class="models-band-title" style="display:inline-flex;align-items:center;gap:7px">
-                <span>意图分流</span>
-                <span class="info-tip tip-left" data-tip="独立的上游路由大脑：除固定口令外，所有消息（含同话题追问）统一经此模型分发到下方对应通道；单能力 Bot 自动 0ms 跳过">i</span>
+                <span>主模型</span>
+                <span class="info-tip tip-left" data-tip="结合可见历史同时判断是否接话、交互模式和执行权限，负责工作切换、协作及多步任务调度。">i</span>
               </div>
             </div>
             <div class="model-lane-card" id="card-lane-router" style="padding:14px 18px">
@@ -2264,20 +2364,20 @@
             </div>
           </div>
 
-          <!-- BAND 2: THREE EXECUTION CHANNELS (READ / WRITE / CASUAL) -->
+          <!-- 两种执行权限 -->
           <div class="models-band">
             <div class="models-band-head" style="align-items:center">
               <div class="models-band-title" style="display:inline-flex;align-items:center;gap:7px">
                 <span>执行通道</span>
-                <span class="info-tip tip-left" data-tip="与上方开启的 3 项能力一一对应；全通道支持 Codex ↔ AGY 随时热切，读取/写入通道同时供绑定该 Bot 的定时任务沿用">i</span>
+                <span class="info-tip tip-left" data-tip="主模型负责调度。对话与排查使用只读模型，实际变更使用写入模型。工作和闲聊是本轮的表达方式。">i</span>
               </div>
             </div>
             <div class="grid-3">
               <div class="model-lane-card lane-ro" id="card-lane-read">
                 <div class="lane-top">
                   <div class="lane-title-row">
-                    <div class="lane-title"><span>读取排查</span><span class="badge badge-blue">只读模式</span></div>
-                    <span class="info-tip tip-right" data-tip="查代码、查日志、读飞书文档与只读定时任务使用；内核级禁写本地文件与禁读个人隐私">i</span>
+                    <div class="lane-title"><span>只读模型</span><span class="badge badge-blue">对话与排查</span></div>
+                    <span class="info-tip tip-right" data-tip="负责非写入类对话。仅在实际需要且获准时进入工作区，关闭读取不会关闭正常接待。">i</span>
                   </div>
                 </div>
                 <div class="lane-controls">
@@ -2337,36 +2437,6 @@
                 <div class="agy-warn-inline" id="warn-agy-write"></div>
               </div>
 
-              <div class="model-lane-card lane-casual" id="card-lane-casual">
-                <div class="lane-top">
-                  <div class="lane-title-row">
-                    <div class="lane-title"><span>日常闲聊</span><span class="badge badge-green">轻量模式</span></div>
-                    <span class="info-tip tip-right" data-tip="支持自然交流、详细问答和公开信息咨询。按话题保留上下文，遇到明确工作请求可切换到读取或写入。">i</span>
-                  </div>
-                </div>
-                <div class="lane-controls">
-                  <div class="field-row">
-                    <span class="field-label" style="margin:0">引擎</span>
-                    <select id="cfg-chat-rt" onchange="onLaneAgentChange('chat')">
-                      <option value="codex">Codex CLI</option>
-                      <option value="claude">Claude Code CLI</option>
-                      <option value="antigravity">Antigravity CLI (agy)</option>
-                    </select>
-                  </div>
-                  <div class="field-row">
-                    <span class="field-label" style="margin:0">模型</span>
-                    <select id="cfg-chat-model" onchange="renderEffortSelect('chat');autoSaveModels()"></select>
-                  </div>
-                  <div class="field-row">
-                    <span class="field-label" style="margin:0">思考深度</span>
-                    <select id="cfg-chat-effort" onchange="autoSaveModels()"></select>
-                  </div>
-                  <div class="field-row row-inline" id="row-fast-chat">
-                    <span style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-2)"><span>Fast 模式</span><span class="info-tip tip-left" data-tip="Codex 极速推理通道（service_tier = fast）">i</span></span>
-                    <label class="switch"><input id="cfg-chat-fast" type="checkbox" onchange="autoSaveModels()"><span class="slider"></span></label>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
 
@@ -2378,7 +2448,7 @@
               <div class="groups-toolbar">
                 <div style="display:flex;align-items:center;gap:8px">
                   <div class="card-title" style="margin:0">已加入群聊</div>
-                  <span class="info-tip tip-left" data-tip="仅管理当前选中机器人加入的群聊；点「同步飞书群」按该机器人身份拉取最新群列表并自动保存生效">i</span>
+                  <span class="info-tip tip-left" data-tip="选择「仅 @ + 话题跟进」后，发起人可在已接单的原话题继续追问，不必重复 @。明确点名其他人时，机器人不接话。">i</span>
                 </div>
                 <div class="groups-toolbar-right">
                   <span id="status-groups" class="save-status">✓ 已保存</span>
@@ -2389,7 +2459,7 @@
                     <option value="all_human_and_bots">监听所有（免 @）</option>
                     <option value="ignore">屏蔽</option>
                   </select>
-                  <div class="def-casual-wrap" title="新拉入群默认是否开启闲聊（默认关闭，仅响应研发/工作类消息）">
+                  <div class="def-casual-wrap" title="新拉入群默认是否开启闲聊（默认关闭，仅响应工作类消息）">
                     <span>默认闲聊</span>
                     <label class="switch">
                       <input id="cfg-def-casual" type="checkbox" onchange="onDefaultGroupChange('casual')">
@@ -2520,8 +2590,8 @@
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <div class="pw-wrap" style="flex:1;min-width:220px;max-width:380px">
-                <input id="cfg-remote-webkey" type="password" placeholder="输入自定义密钥（至少 4 位）" style="font-family:var(--font-mono);font-size:12px" oninput="syncWebKeyEditActions()" onkeydown="if(event.key==='Enter'){event.preventDefault();saveCustomWebKey();}">
-                <button type="button" class="pw-eye" onclick="togglePasswordEye('cfg-remote-webkey', this)" title="显示/隐藏密钥"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                <input id="cfg-remote-webkey" type="password" placeholder="已设置，点右侧查看或输入新密钥" autocomplete="off" style="font-family:var(--font-mono);font-size:12px" oninput="syncWebKeyEditActions()" onkeydown="if(event.key==='Enter'){event.preventDefault();saveCustomWebKey();}">
+                <button type="button" class="pw-eye" onclick="toggleWebKey(this)" title="显示/隐藏密钥"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
               </div>
               <button type="button" class="btn" onclick="copyWebKey()">复制</button>
               <button type="button" class="btn" id="btn-random-webkey" onclick="randomizeWebKey()">随机重置</button>
@@ -2650,7 +2720,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.32</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.33</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -2725,7 +2795,10 @@
                 <div class="card-title" style="margin:0">在线表情包图源（可选）</div>
                 <span class="info-tip tip-left" data-tip="选择一个在线图源与本地图库 ~/.bot-hub/memes/ 配合使用。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情、接口盒子填入你自己的 API Key 后即可生效">i</span>
               </div>
-              <button type="button" class="btn btn-primary" onclick="saveOnlineMemeProviders()">保存图源配置</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" id="btn-clear-meme-key" class="btn" onclick="clearMemeKey()">清除当前密钥</button>
+                <button type="button" class="btn btn-primary" onclick="saveOnlineMemeProviders()">保存图源配置</button>
+              </div>
             </div>
             <div class="meme-provider-grid">
               <div>
@@ -2799,7 +2872,7 @@
           <div>
             <div class="field-label">
               <span>绑定机器人</span>
-              <span class="info-tip tip-right" data-tip="决定工作区目录与飞书/钉钉发信身份">i</span>
+              <span class="info-tip tip-right" data-tip="决定工作区、消息平台和机器人身份">i</span>
             </div>
             <select id="cron-ed-bot" onchange="onCronBotChanged()"></select>
           </div>
@@ -2855,7 +2928,7 @@
           <div class="cron-section-title">
             <span style="display:inline-flex;align-items:center;gap:6px">
               <span>触发周期</span>
-              <span class="info-tip tip-left" data-tip="标准 5 位 Cron（分 时 日 月 周），默认北京时间 Asia/Shanghai">i</span>
+              <span class="info-tip tip-left" data-tip="标准 5 位 Cron（分 时 日 月 周），默认使用运行服务的本机时区">i</span>
             </span>
             <div style="display:flex;gap:5px;flex-wrap:wrap" id="cron-preset-bar">
               <button type="button" class="preset-pill" data-expr="0 10 * * *" onclick="applyCronPreset('0 10 * * *')">每天 10:00</button>
@@ -2871,7 +2944,7 @@
 
         <div class="cron-section">
           <div class="cron-section-title">
-            <span>飞书推送</span>
+            <span>结果推送</span>
             <div style="display:flex;align-items:center;gap:10px">
               <div class="seg-group" id="cron-delivery-seg">
                 <button type="button" class="seg-btn active" data-val="targets" onclick="setCronDeliveryMode('targets')">自动推送</button>
@@ -2893,17 +2966,17 @@
             <div id="cron-ed-chat-tags" style="display:none;flex-direction:column;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden"></div>
             <div id="cron-ed-user-adder" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px">
               <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
-                <input id="cron-ed-user-search" type="text" placeholder="搜索飞书联系人姓名（需已授权个人飞书）…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';debouncedSearchCronUsers()" oninput="if(!this.dataset.ime)debouncedSearchCronUsers()">
+                <input id="cron-ed-user-search" type="text" placeholder="搜索当前平台的联系人姓名…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';debouncedSearchCronUsers()" oninput="if(!this.dataset.ime)debouncedSearchCronUsers()">
                 <button type="button" class="btn" onclick="searchCronUsersNow()">搜索</button>
               </div>
               <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
-                <select id="cron-ed-user-picker"><option value="">从飞书联系人选择…</option></select>
+                <select id="cron-ed-user-picker"><option value="">从联系人中选择…</option></select>
                 <button type="button" class="btn btn-primary" onclick="addCronUserTargetFromPicker()">添加</button>
               </div>
               <div class="cron-adder-grid">
                 <input id="cron-ed-custom-user" type="text" placeholder="或手填个人 open_id（ou_xxx）" style="font-family:var(--font-mono);font-size:12px">
                 <input id="cron-ed-custom-user-name" type="text" placeholder="备注名">
-                <select id="cron-ed-custom-user-as" title="默认以你本人飞书身份私聊发给对方；若对方可使用该机器人也可选机器人发">
+                <select id="cron-ed-custom-user-as" title="默认以你本人身份私聊发给对方；若对方可使用该机器人也可选机器人发">
                   <option value="user" selected>本人发</option>
                   <option value="bot">机器人发</option>
                 </select>
@@ -2932,7 +3005,7 @@
         <div>
           <div class="field-label">
             <span>任务指令</span>
-            <span class="info-tip tip-right" data-tip="只写要查什么和正文格式，无需写发飞书命令，调度器会自动代发">i</span>
+            <span class="info-tip tip-right" data-tip="只写要查什么和正文格式，无需写发送命令，调度器会自动代发">i</span>
           </div>
           <textarea id="cron-ed-prompt" rows="9" style="font-family:var(--font-mono);font-size:12px" placeholder="输入定时任务执行指令…"></textarea>
         </div>
@@ -2943,7 +3016,7 @@
             <div class="form-grid-3">
               <div>
                 <div class="field-label">时区</div>
-                <input id="cron-ed-tz" type="text" value="Asia/Shanghai" style="font-family:var(--font-mono)" oninput="debouncedPreviewCron()">
+                <input id="cron-ed-tz" type="text" placeholder="留空使用服务所在设备的时区" style="font-family:var(--font-mono)" oninput="debouncedPreviewCron()">
               </div>
               <div>
                 <div class="field-label">超时（秒）</div>
@@ -2984,6 +3057,7 @@
         <div style="display:flex;gap:6px;padding:4px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--border);margin-bottom:10px">
           <button type="button" id="add-bot-plat-feishu" class="btn btn-primary" style="flex:1;justify-content:center" onclick="switchAddBotPlatform('feishu')">飞书 / Lark</button>
           <button type="button" id="add-bot-plat-dingtalk" class="btn" style="flex:1;justify-content:center" onclick="switchAddBotPlatform('dingtalk')">钉钉（Stream 长连接）</button>
+          <button type="button" id="add-bot-plat-weixin" class="btn" style="flex:1;justify-content:center" onclick="switchAddBotPlatform('weixin')">微信（Stream 长连接）</button>
         </div>
 
         <div style="display:flex;gap:6px;padding:4px;border-radius:10px;background:var(--bg-soft);border:1px solid var(--border);margin-bottom:14px">
@@ -2995,7 +3069,7 @@
           <div class="qr-top-grid" style="margin-bottom:12px">
             <div>
               <div class="field-label">机器人名称（可选）</div>
-              <input id="qr-bot-name" type="text" placeholder="如 AI 研发助手">
+              <input id="qr-bot-name" type="text" placeholder="如 AI 协作助手">
             </div>
             <div id="qr-bot-brand-wrap" style="width:120px">
               <div class="field-label">站点</div>
@@ -3063,7 +3137,7 @@
           <div id="new-bot-dingtalk-fields" class="form-grid-2" style="display:none;gap:10px;margin-top:10px">
             <div>
               <div class="field-label">主人 UserID / StaffID（可选）</div>
-              <input id="new-bot-dt-owner" type="text" placeholder="留空则在首条私聊自动绑定" style="font-family:var(--font-mono);font-size:12px">
+              <input id="new-bot-dt-owner" type="text" placeholder="留空不授予主人权限" style="font-family:var(--font-mono);font-size:12px">
             </div>
             <div>
               <div class="field-label">互动卡片模板 ID（可选）</div>
@@ -3072,11 +3146,14 @@
           </div>
           <div style="margin-top:10px">
             <div class="field-label">工作区路径</div>
-            <input id="new-bot-ws" type="text" placeholder="默认 ~/workspace">
+            <input id="new-bot-ws" type="text" placeholder="留空使用服务默认工作区">
           </div>
           <div style="margin-top:10px">
-            <label for="new-bot-role" class="field-label">角色提示词（可选）</label>
-            <textarea id="new-bot-role" rows="4" placeholder="设置职责、协作范围和回复方式，后续可以编辑。请勿填写密钥。"></textarea>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+              <label for="new-bot-role" class="field-label">角色提示词（默认使用通用角色）</label>
+              <button type="button" class="btn" onclick="restoreDefaultRole('new-bot-role')">恢复默认</button>
+            </div>
+            <textarea id="new-bot-role" autocomplete="off" spellcheck="false" rows="4" placeholder="留空将使用通用角色，绑定后可单独修改。请勿填写密钥。"></textarea>
           </div>
         </div>
       </div>
@@ -3283,7 +3360,7 @@ async function rerollCurrentBotAvatar() {
   try {
     const res = await api("/api/bots/save", {
       method: "POST",
-      body: JSON.stringify({ bot: Object.assign({}, bot, { avatar: nextAvatar, role_prompt: undefined }) }),
+      body: JSON.stringify({ bot: Object.assign({}, bot, { avatar: nextAvatar }) }),
     });
     if (configCache && res && Array.isArray(res.bots)) {
       configCache.bots = res.bots;
@@ -3477,10 +3554,7 @@ function isRawIdText(s) {
 function displaySenderName(m) {
   const raw = String((m && m.sender_name) || "").trim();
   if (raw && !isRawIdText(raw)) return raw;
-  if (m && m.is_owner) {
-    const ownerName = (configCache && configCache.owner_name && configCache.owner_name !== "Owner") ? configCache.owner_name : "主人";
-    return ownerName;
-  }
+  if (m && m.is_owner) return "主人";
   return (m && m.chat_type === "p2p") ? "私聊对象" : "群成员";
 }
 
@@ -3494,7 +3568,7 @@ function reviewTitle(m) {
 
 function messageTags(m, meta = STATUS_META) {
   const personal = m.source === "personal";
-  const source = personal ? "个人托管" : "机器人";
+  const source = m.receipts?.length > 1 ? "机器人 · 个人托管" : personal ? "个人托管" : "机器人";
   const known = m.platform === "feishu" || m.platform === "dingtalk";
   const platform = known ? platformLabel(m.platform) : "未知渠道";
   const icon = known ? `<img src="/avatars/platform-${m.platform}.png" alt="${platform}" width="16" height="16">` : "?";
@@ -3550,6 +3624,13 @@ function switchTab(tab, push = true) {
     botSubTab = "prefs";
   }
   if (tab !== "approvals") approvalTarget = null;
+  if (tab !== "models") closeBotRole();
+  if (currentTab === "system" && tab !== "system") {
+    const key = document.getElementById("cfg-remote-webkey");
+    if (key.type === "text") togglePasswordEye(key.id, key.parentElement.querySelector(".pw-eye"));
+    if (!isWebKeyDirty()) key.value = "";
+    if (remoteStateCache) delete remoteStateCache.web_key;
+  }
   currentTab = tab;
   if (push) history.replaceState(null, "", "/" + tab);
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
@@ -3908,6 +3989,21 @@ async function loadReviewTopic(m,host) {
   }
 }
 
+function renderReceipts(m) {
+  if (!m.receipts?.length || m.chat_type !== "group") return "";
+  const rows = ["bot", "personal"].map(source => {
+    const name=source==="bot"?"机器人":"个人托管";
+    const r=m.receipts.find(x=>x.source===source);
+    if (!r) return `<div class="receipt-row"><b>${name}</b><span class="muted">未观察到收件记录</span></div>`;
+    const mode=r.route==="casual"?"闲聊 · 只读":r.route==="read"?"工作 · 只读":r.route==="write"?"工作 · 写入":"";
+    const detail=[mode,r.work_id,r.approval_id,r.model].filter(Boolean).map(esc).join(" · ");
+    const sent=r.delivered>0 && r.reply ? `<div class="text-box">${esc(r.reply)}</div>`:"";
+    return `<div class="receipt-row"><b>${name}</b> ${reviewBadge(STATUS_META[r.status]||STATUS_META.silent,"入口状态")}
+      <div class="receipt-meta">${detail} ${r.approval_state ? approvalStatusBadge(r.approval_state) : ""}</div><div>${esc(r.note||"已收到")}</div>${sent}</div>`;
+  });
+  return `<div class="section-kicker">入口处理情况</div><div class="receipt-pair">${rows.join("")}</div>`;
+}
+
 function renderDetail(m) {
   const box = document.getElementById("msg-detail");
   if (!m) return;
@@ -3934,9 +4030,9 @@ function renderDetail(m) {
         ${m.work_id ? `<div class="review-actions"><code>${esc(m.work_id)}</code> ${historyBtn} ${actionBtn}</div>` : ""}
       </div>
       <div class="review-body">${reviewEntry(m,true,false)}</div>
-      ${reply ? `<div class="section-kicker">已发送回复</div><div class="text-box">${esc(reply)}</div>` : ""}
+      ${renderReceipts(m) || `${reply ? `<div class="section-kicker">已发送回复</div><div class="text-box">${esc(reply)}</div>` : ""}
       <div class="section-kicker">${m.status==="silent" ? "静默原因" : "分流与执行说明"}</div>
-      <div class="text-box">${esc(m.note || "-")}</div>
+      <div class="text-box">${esc(m.note || "-")}</div>`}
     </div>
   `;
   if (m.has_topic) {
@@ -4045,8 +4141,8 @@ function renderCodeApprovalCard(a) {
 
 function isExternalLimitedDraft(d) {
   if (!d) return false;
-  if (String(d.chat_id || "").startsWith("dt:")) return false;
   if (d.is_external) return true;
+  if (String(d.chat_id || "").startsWith("dt:")) return false;
   return /230027|230038|no permission to operate external chats|cross tenant p2p/i.test(String(d.error_text || ""));
 }
 
@@ -4058,7 +4154,7 @@ function renderPersonalDraftApprovalCard(d) {
     ? `<span class="badge badge-gray">个人私聊</span>`
     : `<span class="badge badge-gray">群聊 @我</span>`;
   const extBadge = isExtLimited
-    ? `<span class="badge badge-amber">外部会话 · 飞书接口限制代发</span>`
+    ? `<span class="badge badge-amber">无法确认内部归属 · 仅支持复制</span>`
     : "";
   const statusBadge = (isExtLimited && isPending)
     ? '<span class="badge badge-amber">待复制手动发送</span>'
@@ -4071,7 +4167,7 @@ function renderPersonalDraftApprovalCard(d) {
     : "";
   const anaHtml = d.analysis_summary ? `
     <details ${isPending ? "open" : ""} style="font-size:12.5px;color:var(--ink-2)">
-      <summary style="cursor:pointer;color:var(--ink-3);user-select:none">内部核查依据（不会发送）${d.session_id ? "（已绑定可续接会话）" : ""}</summary>
+      <summary style="cursor:pointer;color:var(--ink-3);user-select:none">处理过程（仅本人可见）${d.session_id ? "（已绑定可续接会话）" : ""}</summary>
       <div class="pc-draft-quote" style="margin-top:6px;background:#faf9f6">${esc(d.analysis_summary)}</div>
     </details>` : "";
   const ctxHtml = d.context_preview ? `
@@ -4082,12 +4178,12 @@ function renderPersonalDraftApprovalCard(d) {
 
   const extNoticeHtml = isExtLimited
     ? `<div style="padding:8px 11px;border-radius:8px;background:var(--amber-soft);border:1px solid #fde68a;color:var(--amber-ink);font-size:12px;line-height:1.5">
-         外部会话 · 飞书接口限制代发：由于飞书官方限制，个人账号接口不支持向跨企业/租户的外部会话代发消息，请复制下方草稿去飞书手动回复。
+         外部或无法确认内部归属的会话仅提供草稿，请复制后回原会话手动回复。
        </div>`
     : "";
 
   const taPlaceholder = isExtLimited
-    ? "可在此微调回复内容后点击「复制草稿」粘贴到飞书手动发送…"
+    ? "可在此微调回复内容后点击「复制草稿」粘贴到原会话手动发送…"
     : "可在此微调回复内容后以你本人身份发送…";
   const bodyHtml = isPending
     ? `<textarea id="pc-draft-ta-${esc(d.draft_id)}" class="pc-draft-textarea" placeholder="${taPlaceholder}">${esc(d.draft_text || "")}</textarea>`
@@ -4374,7 +4470,7 @@ async function loadTodos() {
   if (!todosCache.length) {
     const emptyHint = todoFilter === "done"
       ? "暂无已完成的待办事项"
-      : "当前没有待跟进事项（在飞书群 @机器人 记个待办、引用消息 @机器人 记一下，或在上方输入框添加）";
+      : "当前没有待跟进事项（在群里 @机器人 记个待办、引用消息 @机器人 记一下，或在上方输入框添加）";
     box.innerHTML = `<div class="empty">${esc(emptyHint)}</div>`;
     return;
   }
@@ -4403,7 +4499,7 @@ async function loadTodos() {
     const hasCtxDetails = Boolean(ctx.quoted_text || recent.length || (ctx.file_excerpts && ctx.file_excerpts.length) || (ctx.doc_excerpts && ctx.doc_excerpts.length));
     const ctxHtml = hasCtxDetails ? `
       <details style="margin-top:6px;font-size:12.5px;color:var(--ink-2)">
-        <summary style="cursor:pointer;color:var(--ink-3);user-select:none">展开记录时的飞书现场上下文${ctx.quoted_text ? "（含引用原消息）" : ""}</summary>
+        <summary style="cursor:pointer;color:var(--ink-3);user-select:none">展开记录时的会话上下文${ctx.quoted_text ? "（含引用原消息）" : ""}</summary>
         <div class="text-box" style="margin-top:6px;font-size:12.5px;padding:10px 12px">${
           [
             ctx.quoted_text ? `【引用原消息】\n${ctx.quoted_text}` : "",
@@ -4611,6 +4707,30 @@ async function clearDoneTodosInUi() {
 }
 
 const takingOverWorkIds = new Set();
+const focusingWorkIds = new Set();
+
+async function focusWork(botId, workId, btnEl) {
+  if (!botId || !workId || focusingWorkIds.has(workId)) return;
+  focusingWorkIds.add(workId);
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await api("/api/works/focus", {
+      method: "POST",
+      body: JSON.stringify({ bot_id: botId, work_id: workId }),
+    });
+    if (res.ok) {
+      toast("已切回该事项，请在原对话继续发送消息");
+      loadWorks().catch(() => {});
+    } else {
+      toast("切换失败：" + (res.error || "须由原发起人在原对话切回"));
+    }
+  } catch (e) {
+    toast("切换失败：" + (e.message || "须由原发起人在原对话切回"));
+  } finally {
+    focusingWorkIds.delete(workId);
+    if (btnEl) btnEl.disabled = false;
+  }
+}
 
 async function takeoverWorkInOrca(workId, btnEl) {
   if (!workId || takingOverWorkIds.has(workId)) return;
@@ -4650,7 +4770,7 @@ async function releaseWorkTakeover(workId) {
       body: JSON.stringify({ work_id: workId, note: "" }),
     });
     if (res.ok) {
-      toast(res.synced_from_orca ? "已自动同步 Orca 讨论结论并交回机器人" : "已交回机器人继续托管");
+      toast(res.sync_partial ? "已交回机器人，Orca 记录有缺口或截断，请核实" : "已同步 Orca 处理记录并交回机器人");
       loadWorks();
     } else {
       toast("交回失败：" + (res.error || "未知错误"));
@@ -4664,19 +4784,26 @@ let addBotPlatform = "feishu";
 let addBotMode = "qr";
 
 function platformLabel(p) {
+  if (p==="weixin") return "微信";
   return String(p || "").toLowerCase() === "dingtalk" ? "钉钉" : "飞书";
 }
 function platformBadgeHTML(p) {
-  const isDT = String(p || "").toLowerCase() === "dingtalk";
-  return `<span class="badge badge-blue" style="font-size:10.5px;padding:1px 6px">${isDT ? "钉钉" : "飞书"}</span>`;
+  return `<span class="badge badge-blue" style="font-size:10.5px;padding:1px 6px">${platformLabel(p)}</span>`;
 }
 
 function switchAddBotPlatform(plat) {
-  addBotPlatform = (plat === "dingtalk") ? "dingtalk" : "feishu";
+  const isWX = plat === "weixin";
+  if (addBotPlatform !== plat) {
+    for (const key of ["new-bot-appid","new-bot-secret","new-bot-dt-owner"]) document.getElementById(key).value="";
+  }
+  addBotPlatform = isWX ? "weixin" : (plat === "dingtalk" ? "dingtalk" : "feishu");
+  document.getElementById("add-bot-plat-weixin").classList.toggle("btn-primary", isWX);
+  document.getElementById("add-bot-tab-qr").style.display = isWX ? "none" : "";
+  if(isWX) switchAddBotMode("manual");
   const isDT = addBotPlatform === "dingtalk";
   const bFs = document.getElementById("add-bot-plat-feishu");
   const bDt = document.getElementById("add-bot-plat-dingtalk");
-  if (bFs) bFs.classList.toggle("btn-primary", !isDT);
+  if (bFs) bFs.classList.toggle("btn-primary", !isDT && !isWX);
   if (bDt) bDt.classList.toggle("btn-primary", isDT);
 
   const brandWrap = document.getElementById("qr-bot-brand-wrap");
@@ -4684,7 +4811,7 @@ function switchAddBotPlatform(plat) {
   const qrGuide = document.getElementById("qr-guide-text");
   if (qrGuide) {
     qrGuide.textContent = isDT
-      ? "手机钉钉扫码确认后，一键创建企业内部机器人并自动开启 Stream 长连接；首次私聊机器人自动绑定主人身份"
+      ? "手机钉钉扫码确认后，一键创建企业内部机器人并自动开启 Stream 长连接；主人账号可在机器人配置中指定"
       : "飞书 App 扫码确认后，自动创建自建应用、开启机器人并配置全部必需权限与长连接事件";
   }
   const qrBtn = document.getElementById("btn-start-qr-setup");
@@ -4694,7 +4821,7 @@ function switchAddBotPlatform(plat) {
 
   const mFsTip = document.getElementById("manual-feishu-tip");
   const mDtTip = document.getElementById("manual-dingtalk-tip");
-  if (mFsTip) mFsTip.style.display = isDT ? "none" : "flex";
+  if (mFsTip) mFsTip.style.display = isDT || isWX ? "none" : "flex";
   if (mDtTip) mDtTip.style.display = isDT ? "block" : "none";
 
   const lblId = document.getElementById("lbl-new-appid");
@@ -4706,11 +4833,21 @@ function switchAddBotPlatform(plat) {
 
   const fsFields = document.getElementById("new-bot-feishu-fields");
   const dtFields = document.getElementById("new-bot-dingtalk-fields");
-  if (fsFields) fsFields.style.display = isDT ? "none" : "grid";
-  if (dtFields) dtFields.style.display = isDT ? "grid" : "none";
+  if (fsFields) fsFields.style.display = isDT || isWX ? "none" : "grid";
+  if (dtFields) dtFields.style.display = isDT || isWX ? "grid" : "none";
+  const owner = document.getElementById("new-bot-dt-owner");
+  owner.previousElementSibling.textContent = isWX ? "本人 iLink 用户 ID（必填）" : "主人 UserID / StaffID（可选）";
+  owner.placeholder = isWX ? "仅支持微信私聊，不自动绑定首位发信人" : "留空不授予主人权限";
+  document.getElementById("new-bot-dt-card-tpl").parentElement.hidden = isWX;
+  if (isWX) {
+    lblId.textContent="微信 iLink 账号 ID";
+    lblSec.textContent="iLink Bot Token";
+    inpId.placeholder="已授权的 iLink 账号";
+  }
 }
 
 function switchAddBotMode(mode) {
+  if(addBotPlatform==="weixin") mode="manual";
   addBotMode = (mode === "manual") ? "manual" : "qr";
   const isQR = addBotMode === "qr";
   const pQR = document.getElementById("add-bot-pane-qr");
@@ -4726,6 +4863,7 @@ function switchAddBotMode(mode) {
 }
 
 async function startPlatformQRSetup() {
+  if(addBotPlatform==="weixin")return;
   if (addBotPlatform === "dingtalk") return startDingTalkQRSetup();
   return startFeishuQRSetup();
 }
@@ -4761,9 +4899,9 @@ async function startDingTalkQRSetup() {
           renderQR(st);
         } else if (st.status === "succeeded") {
           clearInterval(timer);
-          box.innerHTML = `<div style="color:var(--ok);font-weight:600;font-size:13px">✓ 钉钉机器人创建成功！Client ID: <code>${esc(st.result?.app_id || "")}</code>，已建立 Stream 长连接。在钉钉私聊它发第一条消息即可自动绑定主人。</div>`;
+          box.innerHTML = `<div style="color:var(--ok);font-weight:600;font-size:13px">✓ 钉钉机器人创建成功！Client ID: <code>${esc(st.result?.app_id || "")}</code>，已建立 Stream 长连接。请在机器人配置中指定主人 UserID 或 StaffID。</div>`;
           toast("钉钉机器人创建并连通成功！");
-          setTimeout(() => { toggleAddBotForm(false); loadModelsView(); loadStatus(); }, 1100);
+          setTimeout(() => finishBotSetup("dingtalk", st.result?.app_id), 1100);
         } else if (st.status === "failed") {
           clearInterval(timer);
           box.innerHTML = `<div style="color:var(--danger);font-size:12px">扫码失败：${esc(st.error || "已取消或企业限制建应用，请切到「手动填写已有凭证」")}</div>`;
@@ -4772,6 +4910,21 @@ async function startDingTalkQRSetup() {
     }, 2000);
   } catch (e) {
     box.innerHTML = `<div style="color:var(--danger);font-size:12px">请求失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function finishBotSetup(platform, appID) {
+  toggleAddBotForm(false);
+  try {
+    await loadModelsView();
+    const bot = configCache.bots.find(b => b.platform === platform && b.bot_app_id === appID);
+    if (bot) {
+      selectBot(bot.bot_id);
+      switchBotSubTab("role");
+    }
+    loadStatus();
+  } catch (e) {
+    toast("请刷新后在机器人设置里填写角色提示词");
   }
 }
 
@@ -4809,7 +4962,7 @@ async function startFeishuQRSetup() {
           clearInterval(timer);
           box.innerHTML = `<div style="color:var(--ok);font-weight:600;font-size:13px">✓ 创建并授权成功！App ID: <code>${esc(st.result?.app_id || "")}</code>，已自动连通长连接。</div>`;
           toast("飞书机器人创建并连通成功！");
-          setTimeout(() => { toggleAddBotForm(false); loadModelsView(); loadStatus(); }, 900);
+          setTimeout(() => finishBotSetup("feishu", st.result?.app_id), 900);
         } else if (st.status === "failed") {
           clearInterval(timer);
           box.innerHTML = `<div style="color:var(--danger);font-size:12px">扫码失败：${esc(st.error || "已取消或超时")}</div>`;
@@ -4845,6 +4998,286 @@ function openWorkHistory(id, recordId, viaReview = true) {
   workFilterKey = "";
   document.getElementById("view-works").classList.add("reading");
   switchTab("works");
+}
+
+// === 会话列表与会话控制（源自上游 cc-connect/core/session.go 与 cmd/cc-connect/web 会话管理模型裁剪移植，MIT License） ===
+let sessionsCache = [];
+let selectedSessionId = "";
+let sessionScopeFilter = "active";
+let sessionListSeq = 0;
+let sessionHistorySeq = 0;
+let sessionActionBusy = false;
+
+function sessionSourceLabel(s) {
+  const [type, platform] = (s.source || "").split(":");
+  const label = type === "personal" ? "个人托管（只读）" : type === "cron" ? "定时任务" : "机器人";
+  const name = s.bot_id ? resolveBotDisplayName("", s.bot_id) : "";
+  return [platform ? platformLabel(platform) : "",label,name].filter(Boolean).join(" · ");
+}
+
+function sessionChatSafeName(s) {
+  if (!s.chat_name) return "";
+  if (typeof isRawIdText === "function" && isRawIdText(s.chat_name)) return "会话";
+  return s.chat_name;
+}
+
+function sessionStageLabel(stage) {
+  if (!stage) return "";
+  const map = {
+    routing: "主模型分流中",
+    queued: "已排队", waiting: "等待前序", writing: "执行修改", approval: "等候批准", interrupted: "中断待核对",
+    thinking: "主模型思考中",
+    running: "工作执行中",
+    working: "工作执行中",
+    chatting: "闲聊回复中",
+    compacting: "整理记忆中",
+    waiting_approval: "等待审批",
+    pending_approval: "等待审批",
+    delivering: "回复发送中"
+  };
+  return map[stage] || String(stage);
+}
+
+function sessionDecisionLabel(decision) {
+  if (!decision) return "对话";
+  const d = String(decision).toLowerCase();
+  if (d === "work" || d === "read" || d === "write" || d === "task") return "主模型 · 工作";
+  if (d === "chat" || d === "casual" || d === "chitchat" || d === "reply") return "只读模型 · 闲聊";
+  if (d === "main" || d === "primary") return "主模型";
+  return ({ read: "主模型 · 工作", write: "主模型 · 工作" }[d]) || String(decision);
+}
+
+function openSessionsDialog() {
+  const dlg = document.getElementById("sessions-dialog");
+  if (!dlg) return;
+  document.getElementById("sess-split")?.classList.remove("reading");
+  if (typeof dlg.showModal === "function") {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute("open", "open");
+  }
+  loadSessionsList();
+}
+
+function closeSessionsDialog() {
+  const dlg = document.getElementById("sessions-dialog");
+  if (!dlg) return;
+  if (typeof dlg.close === "function" && dlg.open) dlg.close();
+  else dlg.removeAttribute("open");
+}
+
+function setSessionScope(scope) {
+  sessionScopeFilter = scope;
+  document.querySelectorAll("#sess-scope-tabs .seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.scope === scope);
+  });
+  renderSessionsList();
+}
+
+async function loadSessionsList(preserveSelection = true) {
+  const seq = ++sessionListSeq;
+  const box = document.getElementById("sess-items-box");
+  if (!sessionsCache.length && box) {
+    box.innerHTML = '<div class="empty">加载会话中…</div>';
+  }
+  try {
+    await ensureBotsLoaded();
+    const res = await api("/api/sessions");
+    if (seq !== sessionListSeq) return;
+    sessionsCache = Array.isArray(res?.items) ? res.items.slice() : [];
+    sessionsCache.sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || (b.updated_at || 0) - (a.updated_at || 0));
+    const cntEl = document.getElementById("sess-count-label");
+    if (cntEl) cntEl.textContent = sessionsCache.length ? `共 ${sessionsCache.length} 个` : "";
+    if (!preserveSelection || !sessionsCache.some(s => s.id === selectedSessionId)) {
+      const visible = filterSessionsItems();
+      selectedSessionId = visible[0]?.id || "";
+    }
+    renderSessionsList();
+    if (selectedSessionId) {
+      await loadSessionDetail(selectedSessionId);
+    } else {
+      renderEmptySessionDetail();
+    }
+  } catch (e) {
+    if (seq !== sessionListSeq) return;
+    if (box) box.innerHTML = `<div class="empty">读取会话失败：${esc(e.message || "请求异常")} <button type="button" class="btn" onclick="loadSessionsList()">重试</button></div>`;
+  }
+}
+
+function filterSessionsItems() {
+  const q = (document.getElementById("sess-search")?.value || "").trim().toLowerCase();
+  const activeBot = botTabFilter?.works || "";
+  return sessionsCache.filter(s => {
+    if (activeBot && s.bot_id && s.bot_id !== activeBot) return false;
+    if (sessionScopeFilter === "active" && s.archived) return false;
+    if (sessionScopeFilter === "archived" && !s.archived) return false;
+    if (!q) return true;
+    const hay = [
+      s.title || "",
+      sessionSourceLabel(s),
+      sessionChatSafeName(s),
+      sessionStageLabel(s.stage)
+    ].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function renderSessionsList() {
+  const box = document.getElementById("sess-items-box");
+  if (!box) return;
+  const list = filterSessionsItems();
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">暂无匹配的会话</div>';
+    if (!sessionsCache.some(s => s.id === selectedSessionId)) renderEmptySessionDetail();
+    return;
+  }
+  box.innerHTML = list.map(s => {
+    const title = s.title || sessionChatSafeName(s) || "未命名会话";
+    const srcText = sessionSourceLabel(s);
+    const chatName = sessionChatSafeName(s);
+    const sub = chatName && chatName !== title ? `${srcText} · ${chatName}` : srcText;
+    const stageText = sessionStageLabel(s.stage);
+    const isPersonal = String(s.source).startsWith("personal:");
+    return `<button type="button" class="sess-row ${s.id === selectedSessionId ? "active" : ""}" data-sid="${esc(s.id)}" onclick="selectSessionItem(this.dataset.sid)">
+      <div class="sess-row-top">
+        <span class="sess-row-title">${esc(title)}</span>
+        <time class="sess-row-time" title="${fmtTime(s.updated_at)}">${workTime(s.updated_at)}</time>
+      </div>
+      <div class="sess-row-sub">${esc(sub)}</div>
+      <div class="sess-badges">
+        ${s.archived ? '<span class="sess-pill is-archived">已归档</span>' : (s.active ? '<span class="sess-pill is-active">当前会话</span>' : '<span class="sess-pill">后台会话</span>')}
+        ${isPersonal ? '<span class="sess-pill sess-pill-ro">仅预览</span>' : ""}
+        ${stageText ? `<span class="sess-pill is-stage">${esc(stageText)}</span>` : ""}
+      </div>
+    </button>`;
+  }).join("");
+}
+
+function renderEmptySessionDetail() {
+  const pane = document.getElementById("sess-detail-pane");
+  if (pane) pane.innerHTML = '<div class="empty" style="margin:auto">选择左侧会话查看摘要与对话历史</div>';
+}
+
+function selectSessionItem(id) {
+  selectedSessionId = id;
+  document.getElementById("sess-split")?.classList.add("reading");
+  document.querySelectorAll("#sess-items-box .sess-row").forEach(el => {
+    el.classList.toggle("active", el.dataset.sid === id);
+  });
+  // 仅只读加载会话历史，绝不触发发送消息或自动切换当前会话
+  loadSessionDetail(id);
+}
+
+async function loadSessionDetail(id) {
+  const s = sessionsCache.find(item => item.id === id);
+  const pane = document.getElementById("sess-detail-pane");
+  if (!pane || !s) {
+    renderEmptySessionDetail();
+    return;
+  }
+  const seq = ++sessionHistorySeq;
+  const title = s.title || sessionChatSafeName(s) || "未命名会话";
+  const srcText = sessionSourceLabel(s);
+  const chatName = sessionChatSafeName(s);
+  const stageText = sessionStageLabel(s.stage);
+  const isPersonal = String(s.source).startsWith("personal:");
+  const showActions = Boolean(s.can_switch) && !s.archived && !isPersonal;
+
+  const headHTML = `
+    <div class="sess-detail-head">
+      <button type="button" class="btn sess-back-btn" onclick="document.getElementById('sess-split').classList.remove('reading')">‹ 返回会话列表</button>
+      <div class="sess-detail-title-row">
+        <h3>${esc(title)}</h3>
+        ${showActions ? `<div class="sess-actions">
+          ${s.active ? "" : `<button type="button" class="btn btn-primary" data-sid="${esc(s.id)}" onclick="runSessionAction(this.dataset.sid,'switch')">继续此会话</button>`}
+          <button type="button" class="btn" data-sid="${esc(s.id)}" onclick="runSessionAction(this.dataset.sid,'new')">另开会话</button>
+          <button type="button" class="btn" data-sid="${esc(s.id)}" onclick="runSessionAction(this.dataset.sid,'compact')">整理记忆</button>
+          <button type="button" class="btn btn-danger" data-sid="${esc(s.id)}" onclick="runSessionAction(this.dataset.sid,'archive')">归档</button>
+        </div>` : ""}
+      </div>
+      <div class="sess-badges" style="margin-top:4px">
+        <span>${esc(chatName ? `${srcText} · ${chatName}` : srcText)}</span>
+        ${s.archived ? '<span class="sess-pill is-archived">已归档</span>' : (s.active ? '<span class="sess-pill is-active">当前</span>' : '<span class="sess-pill">后台</span>')}
+        ${isPersonal ? '<span class="sess-pill sess-pill-ro">个人托管只读预览</span>' : ""}
+        ${stageText ? `<span class="sess-pill is-stage">阶段：${esc(stageText)}</span>` : ""}
+        ${s.work_id ? `<button type="button" class="btn" style="padding:1px 8px;height:22px;font-size:11.5px" data-wid="${esc(s.work_id)}" onclick="jumpToWorkFromSession(this.dataset.wid)">查看关联事项 ↗</button>` : ""}
+      </div>
+    </div>`;
+
+  pane.innerHTML = `${headHTML}<div class="empty" style="margin:auto">加载对话记录中…</div>`;
+
+  try {
+    const res = await api("/api/sessions/history?id=" + encodeURIComponent(id));
+    if (seq !== sessionHistorySeq || selectedSessionId !== id) return;
+    const summary = (res?.summary || "").trim();
+    const items = Array.isArray(res?.items) ? res.items : [];
+    const summaryHTML = summary
+      ? `<div class="sess-summary-box"><b>会话摘要：</b>${esc(summary)}</div>`
+      : "";
+    const turnsHTML = items.length ? items.map(t => {
+      const decLabel = sessionDecisionLabel(t.decision);
+      const delivered = Boolean(t.delivered);
+      const hasReply = Boolean(t.reply && String(t.reply).trim());
+      let replyBlock = "";
+      if (delivered && hasReply) {
+        replyBlock = `<div class="sess-turn-rep">${esc(t.reply)}</div>`;
+      } else if (!delivered) {
+        replyBlock = `<div class="sess-turn-draft">${isPersonal ? "仅草稿 / 未送达（个人托管只读预览，未向对方发送）" : "未送达（仅草稿或待确认，未对外发送）"}</div>`;
+      }
+      return `<article class="sess-turn">
+        <div class="sess-turn-meta">
+          <span><b>用户输入</b> · ${esc(decLabel)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            ${t.work_id ? `<button type="button" class="btn" style="padding:0 6px;height:20px;font-size:11px" data-wid="${esc(t.work_id)}" onclick="jumpToWorkFromSession(this.dataset.wid)">关联工作</button>` : ""}
+            <time>${fmtTime(t.created_at)}</time>
+          </span>
+        </div>
+        <div class="sess-turn-req">${esc(t.request || "（无文本输入）")}</div>
+        ${replyBlock}
+      </article>`;
+    }).join("") : '<div class="empty" style="margin:auto">暂无历史对话记录</div>';
+
+    pane.innerHTML = `${headHTML}${summaryHTML}<div class="sess-history">${turnsHTML}</div>`;
+  } catch (e) {
+    if (seq !== sessionHistorySeq) return;
+    pane.innerHTML = `${headHTML}<div class="empty" style="margin:auto">读取历史失败：${esc(e.message || "请求异常")} <button type="button" class="btn" data-sid="${esc(id)}" onclick="loadSessionDetail(this.dataset.sid)">重试</button></div>`;
+  }
+}
+
+function jumpToWorkFromSession(workId) {
+  if (!workId) return;
+  closeSessionsDialog();
+  openWorkHistory(workId, "", false);
+  loadWorks();
+}
+
+async function runSessionAction(id, action) {
+  if (!id || !action || sessionActionBusy) return;
+  const s = sessionsCache.find(item => item.id === id);
+  if (!s || !s.can_switch || s.archived || String(s.source).startsWith("personal:")) return;
+  if (action === "archive") {
+    const title = s.title || sessionChatSafeName(s) || "该会话";
+    if (!window.confirm(`确认归档「${title}」吗？归档后会话将移入已归档列表且不可继续切换。`)) return;
+  }
+  sessionActionBusy = true;
+  const labels = { switch: "已切换至该会话", new: "已另开新会话", compact: "已完成记忆整理", archive: "会话已归档" };
+  try {
+    const res = await api("/api/sessions/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, action })
+    });
+    if (res && res.ok === false) {
+      throw new Error(res.error || "操作未成功");
+    }
+    toast(labels[action] || "操作成功");
+    await loadSessionsList(action !== "new" && action !== "archive");
+    loadWorks();
+  } catch (e) {
+    toast("操作失败：" + (e.message || "请求异常"));
+  } finally {
+    sessionActionBusy = false;
+  }
 }
 
 function workTime(ts) {
@@ -4955,12 +5388,19 @@ function workHeading(w) {
   if (head.dataset.key===key && head.firstElementChild) return;
   head.dataset.key=key;
   const id = esc(w.work_id);
+  const botId = esc(w.bot_id || "");
   let action = "";
   if (w.pending_id || w.reply_draft_id) {
     action = `<button class="btn btn-primary" data-target="${esc(w.pending_id || w.reply_draft_id)}" onclick="goToApproval(this.dataset.target)">${w.pending_id?"去审批":"确认回复"} ↗</button>`;
   } else if (w.source==="bot" && !w.closed && !w.provisional) {
-    if (w.taken_over) action = `<button class="btn" onclick="releaseWorkTakeover('${id}')">交回机器人</button>`;
-    else if (configCache?.orca_available) action = `<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>`;
+    if (w.taken_over) {
+      action = `<button class="btn" onclick="releaseWorkTakeover('${id}')">交回机器人</button>`;
+    } else {
+      const actions = [];
+      if (botId) actions.push(`<button class="btn" data-bot="${botId}" data-work="${id}" onclick="focusWork(this.dataset.bot,this.dataset.work,this)">继续此事项</button>`);
+      if (configCache?.orca_available) actions.push(`<button class="btn btn-primary" onclick="takeoverWorkInOrca('${id}',this)">在 Orca 中接管 ↗</button>`);
+      if (actions.length) action = `<div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">${actions.join("")}</div>`;
+    }
   }
   const platform = w.platform ? platformLabel(w.platform) : "未知平台";
   head.innerHTML=`<button class="btn back-list" onclick="document.getElementById('view-works').classList.remove('reading')">‹ 返回事项</button>
@@ -5221,7 +5661,6 @@ const LANE_DOM_MAP = {
   router: { agentId: "cfg-router-agent", modelId: "cfg-router-model", effortId: "cfg-router-effort", defCodex: "gpt-6.2-sol", defAgy: "gemini-3-flash", defEff: "low" },
   sandbox: { agentId: "cfg-sb-agent", modelId: "cfg-sb-model", effortId: "cfg-sb-effort", defCodex: "gpt-6.3-astra", defAgy: "gemini-4-neon-medium", defEff: "medium" },
   work_exec: { agentId: "cfg-rw-agent", modelId: "cfg-rw-model", effortId: "cfg-rw-effort", defCodex: "gpt-6.3-astra", defAgy: "gemini-4-neon-high", defEff: "high" },
-  chat: { agentId: "cfg-chat-rt", modelId: "cfg-chat-model", effortId: "cfg-chat-effort", defCodex: "gpt-6.2-sol", defAgy: "gemini-3-flash", defEff: "low" },
 };
 
 function getCurrentBotObj() {
@@ -5240,7 +5679,7 @@ function updateNoBotGlobalBanner() {
 }
 
 function openAddBotModal(mode, platform) {
-  switchAddBotPlatform(platform === "dingtalk" ? "dingtalk" : "feishu");
+  switchAddBotPlatform(platform);
   switchAddBotMode(mode === "manual" ? "manual" : "qr");
   toggleAddBotForm(true);
 }
@@ -5259,10 +5698,13 @@ function renderBotSwitcher() {
   if (bar) bar.style.display = hasBound ? "flex" : "none";
   if (basicEl) basicEl.style.display = hasBound ? "block" : "none";
   if (subBarEl) subBarEl.style.display = hasBound ? "flex" : "none";
+  for (const id of botRoleDrafts.keys()) {
+    if (!boundBots.some(b => b.bot_id === id)) botRoleDrafts.delete(id);
+  }
   if (!hasBound) {
-    ["bot-sub-models", "bot-sub-groups", "bot-sub-prefs"].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.style.display = "none";
+    closeBotRole();
+    subBarEl.querySelectorAll("[data-sub]").forEach(btn => {
+      document.getElementById("bot-sub-" + btn.dataset.sub).style.display = "none";
     });
     updateNoBotGlobalBanner();
     renderAllBotFilterBars();
@@ -5279,7 +5721,7 @@ function renderBotSwitcher() {
     const isOnline = !isOff && !!b.connected;
     const dotTitle = isOnline ? "在线" : (isOff ? "已停用" : "离线");
     const statusDot = `<span class="dot ${isOnline ? "dot-ok" : ""}" title="${dotTitle}"></span>`;
-    const pTag = (b.platform === "dingtalk") ? `<span class="bot-tab-tag">钉钉</span>` : `<span class="bot-tab-tag">飞书</span>`;
+    const pTag = `<span class="bot-tab-tag">${platformLabel(b.platform)}</span>`;
     return `<button type="button" class="bot-tab${active}" onclick="selectBot('${esc(b.bot_id)}')">${statusDot}${renderBotAvatarSVG(b.bot_id, 19, b.avatar)}<span>${esc(b.name || b.bot_id)}</span>${pTag}</button>`;
   }).join("");
   bar.innerHTML = pills + `<button type="button" class="btn" style="border-radius:999px;padding:6px 13px;font-size:12.5px" onclick="openAddBotModal('qr')">+ 新增机器人</button>`;
@@ -5291,17 +5733,117 @@ let botProfileEditing = false;
 let botSubTab = "models";
 let botPrefsSaveTimer = null;
 
+// 未保存的角色按机器人暂存在本页，切换标签或机器人时保留。
+const botRoleDrafts = new Map();
+
 function switchBotSubTab(sub) {
-  botSubTab = (sub === "prefs" || sub === "groups") ? sub : "models";
-  document.querySelectorAll("#bot-subtab-bar .subtab-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.getAttribute("data-sub") === botSubTab);
+  const buttons = document.querySelectorAll("#bot-subtab-bar [data-sub]");
+  botSubTab = Array.from(buttons).some(btn => btn.dataset.sub === sub) ? sub : "models";
+  buttons.forEach(btn => {
+    const active = btn.dataset.sub === botSubTab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    document.getElementById("bot-sub-" + btn.dataset.sub).style.display = active ? "flex" : "none";
   });
-  const mEl = document.getElementById("bot-sub-models");
-  const gEl = document.getElementById("bot-sub-groups");
-  const pEl = document.getElementById("bot-sub-prefs");
-  if (mEl) mEl.style.display = botSubTab === "models" ? "flex" : "none";
-  if (gEl) gEl.style.display = botSubTab === "groups" ? "flex" : "none";
-  if (pEl) pEl.style.display = botSubTab === "prefs" ? "flex" : "none";
+  if (botSubTab === "role" && currentTab === "models") openBotRole();
+  else closeBotRole();
+}
+
+// 只有打开当前机器人的编辑器时才读取角色原文。切走后清空编辑器，忽略过期的请求。
+let roleEditor = null;
+function closeBotRole() {
+  roleEditor = null;
+  document.getElementById("cfg-bot-role").value = "";
+  document.getElementById("cfg-role-error").textContent = "";
+  document.getElementById("cfg-role-state").textContent = "";
+}
+
+async function openBotRole() {
+  const id = getCurrentBotObj()?.bot_id;
+  if (!id || roleEditor?.id === id) return;
+  closeBotRole();
+  const editor = roleEditor = { id };
+  renderBotRole();
+  try {
+    const res = await api("/api/bots/role?bot_id=" + encodeURIComponent(id));
+    if (roleEditor !== editor || editor.saved !== undefined) return;
+    if (typeof res.role_prompt !== "string") throw new Error("角色内容未返回");
+    editor.saved = res.role_prompt;
+    editor.isDefault = res.is_default;
+  } catch (e) {
+    if (roleEditor !== editor || editor.saved !== undefined) return;
+    editor.error = "加载失败，请重新打开角色提示词。" + e.message;
+  }
+  renderBotRole();
+}
+
+function renderBotRole() {
+  if (!roleEditor) return;
+  const { id, saved, error } = roleEditor;
+  const draft = botRoleDrafts.get(id);
+  const field = document.getElementById("cfg-bot-role");
+  const text = draft?.text ?? saved ?? "";
+  if (field.value !== text) field.value = text;
+  field.readOnly = saved === undefined || !!draft?.saving;
+  const restoring = !text.trim() || text.trim() === configCache.default_role_prompt;
+  const status = error ? "读取失败" : saved === undefined ? "加载中…" : draft?.saving ? "保存中…"
+    : draft ? (restoring ? "保存后恢复默认" : "未保存") : roleEditor.isDefault ? "默认角色" : "自定义角色";
+  document.getElementById("cfg-role-state").textContent = status + (saved === undefined ? "" : " · " + Array.from(text).length + " 字符");
+  document.getElementById("cfg-role-error").textContent = error || draft?.error || "";
+  document.getElementById("btn-init-role").hidden = field.readOnly || text === configCache.default_role_prompt;
+  document.getElementById("btn-reset-role").disabled = !draft || field.readOnly;
+  document.getElementById("btn-save-role").disabled = !draft || field.readOnly;
+}
+
+function restoreDefaultRole(fieldId) {
+  const field = document.getElementById(fieldId);
+  if (field.readOnly || !configCache?.default_role_prompt) return;
+  field.value = configCache.default_role_prompt;
+  if (fieldId === "cfg-bot-role") editBotRole(field);
+  field.focus();
+}
+
+function editBotRole(field) {
+  if (!roleEditor || field.readOnly) return;
+  const { id, saved } = roleEditor;
+  if (field.value === saved) botRoleDrafts.delete(id);
+  else botRoleDrafts.set(id, { text: field.value });
+  renderBotRole();
+}
+
+function resetBotRole() {
+  botRoleDrafts.delete(getCurrentBotObj()?.bot_id);
+  renderBotRole();
+}
+
+async function saveBotRole() {
+  const id = getCurrentBotObj()?.bot_id;
+  const draft = botRoleDrafts.get(id);
+  if (!draft || draft.saving || roleEditor?.id !== id || roleEditor.saved === undefined) return;
+  draft.saving = true;
+  draft.error = "";
+  renderBotRole();
+  try {
+    const custom = draft.text.trim() === configCache.default_role_prompt ? "" : draft.text.trim();
+    const res = await api("/api/bots/role", {
+      method: "POST", body: JSON.stringify({ bot_id: id, role_prompt: custom }),
+    });
+    if (botRoleDrafts.get(id) !== draft) return;
+    const bot = configCache.bots.find(b => b.bot_id === id);
+    if (!res.ok) throw new Error("未收到保存确认");
+    if (roleEditor?.id === id) {
+      roleEditor.saved = custom || configCache.default_role_prompt;
+      roleEditor.isDefault = !custom;
+      roleEditor.error = "";
+    }
+    botRoleDrafts.delete(id);
+    toast("已保存「" + (bot?.name || id) + "」的角色提示词");
+  } catch (e) {
+    draft.error = "保存失败，修改已保留。" + e.message;
+  } finally {
+    draft.saving = false;
+    if (getCurrentBotObj()?.bot_id === id) renderBotRole();
+  }
 }
 
 function getCurrentBotGroupsList() {
@@ -5387,7 +5929,6 @@ async function autoSaveBotPrefs() {
     const wm = Math.max(1, parseInt((document.getElementById("cfg-w-memecub") || {}).value, 10) || 1);
     const notifyCardOn = !!((document.getElementById("cfg-sys-notify-card") || {}).checked);
     const updatedBot = Object.assign({}, bot, {
-      role_prompt: undefined,
       work_footer_scopes: scopes,
       notify_owner_dm: notifyCardOn,
       send_approval_card: notifyCardOn,
@@ -5422,7 +5963,7 @@ function refreshDingTalkCardModeUI() {
   if (tip) {
     tip.setAttribute("data-tip", hasTpl
       ? "当前为互动卡片模式：审批单将以带按钮卡片发给主人并静默回调刷新；若发卡异常自动降级为免模板审批"
-      : "当前为免模板模式：私聊直接回复「同意 / 拒绝」（多条待审批时引用对应消息回复）或控制台操作；填入模板 ID 即切换互动卡片模式");
+      : "当前为免模板模式：主人私聊回复「同意 / 拒绝」并附完整单号或控制台操作；填入模板 ID 即切换互动卡片模式");
   }
 }
 
@@ -5493,12 +6034,6 @@ function renderBotProfileReadonly(bot) {
   const capsEl = document.getElementById("ro-bot-caps");
   const hintRo = document.getElementById("cap-routing-hint-ro");
   if (nEl) nEl.textContent = bot.name || bot.bot_id;
-  const role = (bot.role_prompt || "").trim();
-  const panel = document.getElementById("ro-role-panel");
-  if (panel.dataset.botId !== bot.bot_id) panel.open = false;
-  panel.dataset.botId = bot.bot_id;
-  document.getElementById("ro-role-state").textContent = role ? "已配置 · " + Array.from(role).length + " 字符" : "未配置";
-  document.getElementById("ro-role-text").textContent = role || "点击编辑，为这个机器人设置独立的职责和回复方式。";
   if (wsEl) wsEl.textContent = bot.workspace_root || "~/workspace";
   const caps = [];
   if (bot.enable_read) caps.push('<span class="badge badge-blue">读取</span>');
@@ -5507,7 +6042,7 @@ function renderBotProfileReadonly(bot) {
   if (capsEl) capsEl.innerHTML = caps.length ? caps.join("") : '<span class="badge badge-rose">未开启</span>';
   const cnt = (bot.enable_read ? 1 : 0) + (bot.enable_write ? 1 : 0) + (bot.enable_casual ? 1 : 0);
   if (hintRo) {
-    hintRo.textContent = cnt === 0 ? "未开启能力" : (cnt === 1 ? "单能力直通" : "全量模型分流");
+    hintRo.textContent = cnt === 0 ? "未开启能力" : "主会话统一调度";
   }
 }
 
@@ -5521,7 +6056,7 @@ async function saveBotProfileEdit() {
   const save = document.getElementById("btn-save-bot-profile");
   save.disabled = true;
   try {
-    const ok = await autoSaveModels(true);
+    const ok = await autoSaveModels();
     if (ok && getCurrentBotObj()?.bot_id === botId) setBotProfileEditing(false);
   } finally {
     save.disabled = false;
@@ -5538,22 +6073,27 @@ function selectBot(bid) {
 function toggleAddBotForm(show) {
   const modal = document.getElementById("add-bot-card");
   if (modal) modal.classList.toggle("open", !!show);
+  const role = document.getElementById("new-bot-role");
+  if (!show) role.value = "";
+  else if (!role.value) role.value = configCache?.default_role_prompt || "";
 }
 
 async function createNewBot() {
+  const isWX = addBotPlatform === "weixin";
   const isDT = addBotPlatform === "dingtalk";
   const rawBid = (document.getElementById("new-bot-id")?.value || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
   const name = (document.getElementById("new-bot-name").value || "").trim();
-  const ws = (document.getElementById("new-bot-ws").value || "").trim() || "~/workspace";
+  const ws = (document.getElementById("new-bot-ws").value || "").trim();
   const appId = (document.getElementById("new-bot-appid").value || "").trim();
   const appSecret = (document.getElementById("new-bot-secret")?.value || "").trim();
-  const ownerOpenId = isDT
+  const ownerOpenId = isDT || isWX
     ? (document.getElementById("new-bot-dt-owner")?.value || "").trim()
     : (document.getElementById("new-bot-owner-openid")?.value || "").trim();
-  const openId = isDT ? "" : (document.getElementById("new-bot-openid").value || "").trim();
+  const openId = isDT || isWX ? "" : (document.getElementById("new-bot-openid").value || "").trim();
   const brand = isDT ? "dingtalk" : (document.getElementById("new-bot-brand")?.value || "feishu").trim();
   const cardTpl = isDT ? (document.getElementById("new-bot-dt-card-tpl")?.value || "").trim() : "";
   if (!name) { toast("请填写机器人名称（如 产品答疑助手）"); return; }
+  if (isWX && (!appId || !appSecret || !ownerOpenId)) { toast("请填写 iLink 账号、令牌和本人 ID"); return; }
   if (!appId || !appSecret) {
     toast(isDT ? "请填写钉钉 Client ID 和 Client Secret（或切回「扫码一键创建」）" : "请填写飞书 App ID 和 App Secret（或切回「扫码一键创建」）");
     return;
@@ -5563,7 +6103,6 @@ async function createNewBot() {
     platform: addBotPlatform,
     avatar: pickRandomBotAvatar(""),
     workspace_root: ws,
-    role_prompt: document.getElementById("new-bot-role").value.trim(),
     bot_app_id: appId,
     bot_app_secret: appSecret,
     robot_code: isDT ? appId : "",
@@ -5574,13 +6113,13 @@ async function createNewBot() {
     enable_read: true,
     enable_write: true,
     enable_casual: false,
-    default_group_role: isDT ? "work_mentions" : "work_follow",
   };
   if (rawBid) botObj.bot_id = rawBid;
+  const role = document.getElementById("new-bot-role").value.trim();
   try {
     const res = await api("/api/bots/save", {
       method: "POST",
-      body: JSON.stringify({ bot: botObj }),
+      body: JSON.stringify({ bot: botObj, initial_role: role === configCache?.default_role_prompt ? "" : role }),
     });
     if (configCache && Array.isArray(res.bots)) configCache.bots = res.bots;
     if (res && res.bot && res.bot.bot_id) selectedBotId = res.bot.bot_id;
@@ -5629,17 +6168,14 @@ function updateCapabilityVisualState() {
   const cnt = (er ? 1 : 0) + (ew ? 1 : 0) + (ec ? 1 : 0);
   const cRead = document.getElementById("card-lane-read");
   const cWrite = document.getElementById("card-lane-write");
-  const cCasual = document.getElementById("card-lane-casual");
   const cRouter = document.getElementById("card-lane-router");
-  if (cRead) cRead.classList.toggle("lane-disabled", !er);
+  if (cRead) cRead.classList.remove("lane-disabled");
   if (cWrite) cWrite.classList.toggle("lane-disabled", !ew);
-  if (cCasual) cCasual.classList.toggle("lane-disabled", !ec);
-  if (cRouter) cRouter.classList.toggle("lane-disabled", cnt <= 1);
+  if (cRouter) cRouter.classList.remove("lane-disabled");
   const hint = document.getElementById("cap-routing-hint");
   if (hint) {
-    if (cnt === 0) hint.textContent = "⚠️ 未开启任何能力";
-    else if (cnt === 1) hint.textContent = "单能力直通 · 自动跳过分流";
-    else hint.textContent = "多能力模式 · 走意图分流";
+    if (cnt === 0) hint.textContent = "仅普通接待和材料问答";
+    else hint.textContent = "主模型负责接单与调度，只读或写入模型按本轮模式回复";
   }
   for (const warnId of ["warn-agy-read", "warn-agy-write"]) {
     const wEl = document.getElementById(warnId);
@@ -5676,7 +6212,6 @@ function onLaneAgentChange(kind) {
   autoSaveModels();
 }
 
-function onChatRuntimeChange() { onLaneAgentChange("chat"); }
 
 async function ensureModelCatalog(force = false) {
   if (!force && modelCatalogCache) return modelCatalogCache;
@@ -5713,13 +6248,14 @@ function applyModelDropdownsFromConfig() {
   const bot = getCurrentBotObj();
   if (!bot) return;
 
+  const isWX = bot.platform === "weixin";
   const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
   document.getElementById("bot-profile-title").textContent = bot.name || bot.bot_id;
   const avBtn = document.getElementById("bot-profile-avatar-btn");
   if (avBtn) avBtn.innerHTML = renderBotAvatarSVG(bot.bot_id, 32, bot.avatar);
   const pBadge = document.getElementById("bot-platform-badge");
   if (pBadge) {
-    pBadge.textContent = isDT ? "钉钉" : "飞书";
+    pBadge.textContent = platformLabel(bot.platform);
     pBadge.className = "badge badge-blue";
   }
   const botOn = bot.enabled !== false;
@@ -5733,36 +6269,39 @@ function applyModelDropdownsFromConfig() {
   }
   if (disBadge) disBadge.style.display = botOn ? "none" : "inline-flex";
   const syncGrpBtn = document.getElementById("btn-sync-groups");
-  if (syncGrpBtn) syncGrpBtn.style.display = (isDT || !botOn) ? "none" : "inline-flex";
+  if (syncGrpBtn) syncGrpBtn.style.display = (isDT || isWX || !botOn) ? "none" : "inline-flex";
   const lblId = document.getElementById("lbl-bot-appid");
   const lblSec = document.getElementById("lbl-bot-secret");
   if (lblId) lblId.textContent = isDT ? "钉钉 Client ID (AppKey)" : "飞书 App ID";
   if (lblSec) lblSec.textContent = isDT ? "钉钉 Client Secret" : "飞书 App Secret";
   const fsEx = document.getElementById("cfg-bot-feishu-extra");
   const dtEx = document.getElementById("cfg-bot-dingtalk-extra");
-  if (fsEx) fsEx.style.display = isDT ? "none" : "block";
-  if (dtEx) dtEx.style.display = isDT ? "grid" : "none";
+  if (fsEx) fsEx.style.display = isDT || isWX ? "none" : "block";
+  if (dtEx) dtEx.style.display = isDT || isWX ? "grid" : "none";
   const dtOwnerEl = document.getElementById("cfg-bot-owner-uid");
   if (dtOwnerEl) dtOwnerEl.value = bot.owner_open_id || "";
   const dtTplEl = document.getElementById("cfg-bot-card-tpl");
-  if (dtTplEl) dtTplEl.value = bot.card_template_id || "";
+  if (dtTplEl) {
+    dtTplEl.value = bot.card_template_id || "";
+    dtTplEl.parentElement.hidden=isWX;
+  }
+  if(dtOwnerEl) {
+    dtOwnerEl.previousElementSibling.textContent=isWX ? "本人 iLink 用户 ID" : "主人 UserID / StaffID（可选）";
+    dtOwnerEl.placeholder=isWX ? "仅允许已指定的本人" : "留空不授予主人权限";
+  }
+  if(isWX){lblId.textContent="微信 iLink 账号 ID";lblSec.textContent="iLink Bot Token";}
   refreshDingTalkCardModeUI();
   const scopeBadge = document.getElementById("bot-scope-badge");
-  if (scopeBadge) scopeBadge.textContent = `当前配置归属：${bot.name || bot.bot_id}（${isDT ? "钉钉" : "飞书"}）`;
+  if (scopeBadge) scopeBadge.textContent = `当前配置归属：${bot.name || bot.bot_id}（${platformLabel(bot.platform)}）`;
   const delBtn = document.getElementById("btn-delete-bot");
   if (delBtn) delBtn.style.display = "inline-flex";
 
   document.getElementById("cfg-bot-name").value = bot.name || "";
-  const roleField = document.getElementById("cfg-bot-role");
-  if (!botProfileEditing || roleField.dataset.botId !== bot.bot_id) {
-    roleField.dataset.botId = bot.bot_id;
-    roleField.value = bot.role_prompt || "";
-  }
   document.getElementById("cfg-bot-workspace").value = bot.workspace_root || "";
   document.getElementById("cfg-bot-appid").value = bot.bot_app_id || "";
   const secEl = document.getElementById("cfg-bot-secret");
   if (secEl) {
-    secEl.value = bot.bot_app_secret || "";
+    secEl.value = "";
     secEl.type = "password";
   }
   document.getElementById("cfg-bot-openid").value = bot.bot_open_id || "";
@@ -5791,11 +6330,6 @@ function applyModelDropdownsFromConfig() {
   const wrFastEl = document.getElementById("cfg-rw-fast");
   if (wrFastEl) wrFastEl.checked = wrAgent === "codex" && !!bot.write_fast;
 
-  const csAgent = populateEngineSelect(document.getElementById("cfg-chat-rt"), bot.casual_agent || "codex");
-  populateGroupedModelSelect(document.getElementById("cfg-chat-model"), getModelsForEngine(csAgent), bot.casual_model || "");
-  renderEffortSelect("chat", bot.casual_effort || "low");
-  const csFastEl = document.getElementById("cfg-chat-fast");
-  if (csFastEl) csFastEl.checked = csAgent === "codex" && !!bot.casual_fast;
 
   updateCapabilityVisualState();
 }
@@ -6006,39 +6540,50 @@ function onMemeProviderChange() {
   updateMemeProviderBadge();
 }
 
+const memeSecrets = {
+  memecub: ["cfg-meme-memecub-token","memecub_token","has_memecub_token"],
+  klipy: ["cfg-meme-klipy-key","klipy_api_key","has_klipy_key"],
+  ruseo: ["cfg-meme-ruseo-key","ruseo_api_key","has_ruseo_key"],
+  apihz: ["cfg-meme-apihz-key","apihz_key","has_apihz_key"],
+};
+
 function updateMemeProviderBadge() {
-  const sel = document.getElementById("cfg-meme-provider");
+  const p = document.getElementById("cfg-meme-provider").value;
   const badge = document.getElementById("meme-provider-badge");
-  if (!sel || !badge) return;
-  const p = sel.value || "memecub";
-  if (p === "memecub") {
-    const hasTok = !!(document.getElementById("cfg-meme-memecub-token")?.value || "").trim();
-    badge.textContent = hasTok ? "已配 Token" : "免 Key 可用";
-    badge.className = "badge badge-green";
-  } else if (p === "klipy") {
-    const ok = !!(document.getElementById("cfg-meme-klipy-key")?.value || "").trim();
-    badge.textContent = ok ? "已配置" : "需填 API Key";
-    badge.className = "badge " + (ok ? "badge-green" : "badge-amber");
-  } else if (p === "ruseo") {
-    const ok = !!(document.getElementById("cfg-meme-ruseo-key")?.value || "").trim();
-    badge.textContent = ok ? "已配置" : "需填 API Key";
-    badge.className = "badge " + (ok ? "badge-green" : "badge-amber");
-  } else if (p === "apihz") {
-    const ok = !!(document.getElementById("cfg-meme-apihz-id")?.value || "").trim() && !!(document.getElementById("cfg-meme-apihz-key")?.value || "").trim();
-    badge.textContent = ok ? "已配置" : "需填 ID 与 Key";
-    badge.className = "badge " + (ok ? "badge-green" : "badge-amber");
-  }
+  if (!badge || !memeSecrets[p]) return;
+  const field = document.getElementById(memeSecrets[p][0]);
+  const clearing = field.dataset.clear === "1" && !field.value.trim();
+  const hasKey = !!field.value.trim() || (field.dataset.saved === "1" && !clearing);
+  const ok = hasKey && (p !== "apihz" || !!document.getElementById("cfg-meme-apihz-id").value.trim());
+  const clear = document.getElementById("btn-clear-meme-key");
+  clear.disabled = field.dataset.saved !== "1";
+  clear.textContent = clearing ? "撤销清除" : "清除当前密钥";
+  badge.textContent = clearing ? "保存后清除" : ok ? "已配置" : p === "memecub" ? "免 Key 可用" : p === "apihz" ? "需填 ID 与 Key" : "需填 API Key";
+  badge.className = "badge " + (!clearing && (ok || p === "memecub") ? "badge-green" : "badge-amber");
+}
+
+function clearMemeKey() {
+  const p = document.getElementById("cfg-meme-provider").value;
+  const field = document.getElementById(memeSecrets[p][0]);
+  field.value = "";
+  field.dataset.clear = field.dataset.clear === "1" ? "0" : "1";
+  field.placeholder = field.dataset.clear === "1" ? "保存后清除当前密钥" : "已配置，留空保留";
+  updateMemeProviderBadge();
 }
 
 function renderOnlineMemeProviderStatus(m) {
-  const sel = document.getElementById("cfg-meme-provider");
-  if (sel) sel.value = m.online_provider || "memecub";
-  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ""; };
-  setVal("cfg-meme-memecub-token", m.memecub_token);
-  setVal("cfg-meme-klipy-key", m.klipy_api_key);
-  setVal("cfg-meme-ruseo-key", m.ruseo_api_key);
-  setVal("cfg-meme-apihz-id", m.apihz_id);
-  setVal("cfg-meme-apihz-key", m.apihz_key);
+  document.getElementById("cfg-meme-provider").value = m.online_provider || "memecub";
+  for (const [id, , has] of Object.values(memeSecrets)) {
+    const field = document.getElementById(id);
+    field.value = "";
+    field.autocomplete = "off";
+    field.dataset.saved = m[has] ? "1" : "0";
+    field.dataset.clear = "0";
+    field.dataset.emptyHint ||= field.placeholder;
+    field.placeholder = m[has] ? "已配置，留空保留" : field.dataset.emptyHint;
+    field.oninput = updateMemeProviderBadge;
+  }
+  document.getElementById("cfg-meme-apihz-id").value = m.apihz_id || "";
   onMemeProviderChange();
 }
 
@@ -6046,13 +6591,13 @@ async function saveOnlineMemeProviders() {
   flashSaveStatus("deps", "保存中…", "saving");
   try {
     const body = {
-      online_provider: (document.getElementById("cfg-meme-provider")?.value || "memecub").trim(),
-      memecub_token: (document.getElementById("cfg-meme-memecub-token")?.value || "").trim(),
-      klipy_api_key: (document.getElementById("cfg-meme-klipy-key")?.value || "").trim(),
-      ruseo_api_key: (document.getElementById("cfg-meme-ruseo-key")?.value || "").trim(),
-      apihz_id: (document.getElementById("cfg-meme-apihz-id")?.value || "").trim(),
-      apihz_key: (document.getElementById("cfg-meme-apihz-key")?.value || "").trim(),
+      online_provider: document.getElementById("cfg-meme-provider").value || "memecub",
+      apihz_id: document.getElementById("cfg-meme-apihz-id").value.trim(),
     };
+    for (const [id,key] of Object.values(memeSecrets)) {
+      const field = document.getElementById(id);
+      if (field.value.trim() || field.dataset.clear === "1") body[key] = field.value.trim();
+    }
     const res = await api("/api/config/memes", { method: "POST", body: JSON.stringify(body) });
     if (res && res.memes) {
       if (configCache) configCache.memes = res.memes;
@@ -6362,7 +6907,6 @@ function setRemoteControlsDisabled(disabled) {
 function isWebKeyDirty() {
   if (!remoteInitialLoaded || !remoteStateCache) return false;
   const saved = String(remoteStateCache.web_key || "").trim();
-  if (!saved) return false;
   const keyEl = document.getElementById("cfg-remote-webkey");
   const cur = keyEl ? keyEl.value.trim() : "";
   return cur !== saved;
@@ -6378,9 +6922,7 @@ function syncWebKeyEditActions() {
 
 function cancelWebKeyEdit() {
   const keyEl = document.getElementById("cfg-remote-webkey");
-  if (keyEl && remoteStateCache && remoteStateCache.web_key) {
-    keyEl.value = remoteStateCache.web_key;
-  }
+  if (keyEl) keyEl.value = remoteStateCache?.web_key || "";
   syncWebKeyEditActions();
 }
 
@@ -6607,10 +7149,35 @@ function copyTextValue(val, okMsg) {
   navigator.clipboard.writeText(val).then(() => toast(okMsg || "已复制")).catch(() => toast("复制失败，请手动复制"));
 }
 
-function copyWebKey() {
+async function readWebKey() {
+  const field = document.getElementById("cfg-remote-webkey");
+  if (field.value.trim()) return field.value.trim();
+  const data = await api("/api/remote/status?full=1");
+  if (!data.remote?.web_key) throw new Error("未取得当前密钥");
+  return data.remote.web_key;
+}
+
+async function toggleWebKey(btn) {
   const el = document.getElementById("cfg-remote-webkey");
-  const val = (el && el.value.trim()) || (remoteStateCache && remoteStateCache.web_key) || "";
-  copyTextValue(val, "已复制 Web 访问密钥");
+  try {
+    if (el.type === "password" && !el.value) {
+      const saved = await readWebKey();
+      if (!el.value && remoteStateCache && currentTab === "system") {
+        remoteStateCache.web_key = saved;
+        el.value = saved;
+      } else return;
+    }
+    togglePasswordEye(el.id, btn);
+    if (el.type === "password" && !isWebKeyDirty()) {
+      el.value = "";
+      if (remoteStateCache) delete remoteStateCache.web_key;
+    }
+  } catch (e) { toast("读取密钥失败，请重试"); }
+}
+
+async function copyWebKey() {
+  try { copyTextValue(await readWebKey(), "已复制 Web 访问密钥"); }
+  catch (e) { toast("读取密钥失败，请重试"); }
 }
 
 async function saveCustomWebKey(silentToast = false) {
@@ -7034,7 +7601,7 @@ async function saveAllSystemConfig() {
 function roleToListenAndCasual(role) {
   if (role === "ignore") return { listen: "ignore", casual: false };
   if (role === "work_mentions") return { listen: "mentions_only", casual: false };
-  if (role === "work_follow" || role === "work_a2a" || role === "work_group") return { listen: "relevant", casual: false };
+  if (role === "work_follow") return { listen: "relevant", casual: false };
   if (role === "work_active") return { listen: "all_human_and_bots", casual: false };
   if (role === "casual_mention") return { listen: "mentions_only", casual: true };
   if (role === "casual_follow") return { listen: "relevant", casual: true };
@@ -7173,7 +7740,7 @@ function renderGroupsTable(groups) {
           </select>
         </td>
         <td style="text-align:center">
-          <label class="switch" title="所有消息统一走意图分流：开启后判为闲聊时走轻量隐私沙箱回复，关闭则仅响应研发/工作类消息，普通闲聊保持静默">
+          <label class="switch" title="允许自然接话、玩笑与接梗。主动参与仍受本群响应范围限制。关闭后照常处理工作追问。">
             <input type="checkbox" class="g-casual" ${casual?'checked':''} ${listen==='ignore'?'disabled':''} onchange="onCasualToggle(${idx})">
             <span class="slider"></span>
           </label>
@@ -7218,7 +7785,7 @@ async function commitNewGroupRow(idx) {
   await autoSaveGroups(true);
 }
 
-async function autoSaveModels(saveProfile = false) {
+async function autoSaveModels() {
   flashSaveStatus("models", "保存中…", "saving");
   try {
     const bot = getCurrentBotObj();
@@ -7235,22 +7802,18 @@ async function autoSaveModels(saveProfile = false) {
     const writeModel = document.getElementById("cfg-rw-model").value;
     const writeEffort = writeAgent === "antigravity" ? "" : document.getElementById("cfg-rw-effort").value;
     const writeFast = writeAgent === "codex" && !!((document.getElementById("cfg-rw-fast") || {}).checked);
-    const casualAgent = document.getElementById("cfg-chat-rt").value;
-    const casualModel = document.getElementById("cfg-chat-model").value;
-    const casualEffort = casualAgent === "antigravity" ? "" : document.getElementById("cfg-chat-effort").value;
-    const casualFast = casualAgent === "codex" && !!((document.getElementById("cfg-chat-fast") || {}).checked);
     const useLlmRouter = true;
 
-    const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
+    const isWX = bot.platform === "weixin";
+  const isDT = String(bot.platform || "").toLowerCase() === "dingtalk";
     const updatedBot = Object.assign({}, bot, {
       name: (document.getElementById("cfg-bot-name").value || "").trim() || bot.name,
-      role_prompt: saveProfile ? document.getElementById("cfg-bot-role").value.trim() : undefined,
       workspace_root: (document.getElementById("cfg-bot-workspace").value || "").trim() || bot.workspace_root,
       runtime_mode: "direct",
       bot_app_id: (document.getElementById("cfg-bot-appid").value || "").trim(),
       bot_app_secret: ((document.getElementById("cfg-bot-secret") || {}).value || "").trim() || undefined,
-      bot_open_id: isDT ? (bot.bot_open_id || "") : (document.getElementById("cfg-bot-openid").value || "").trim(),
-      owner_open_id: isDT ? ((document.getElementById("cfg-bot-owner-uid") || {}).value || "").trim() : bot.owner_open_id,
+      bot_open_id: isDT || isWX ? (bot.bot_open_id || "") : (document.getElementById("cfg-bot-openid").value || "").trim(),
+      owner_open_id: isDT || isWX ? ((document.getElementById("cfg-bot-owner-uid") || {}).value || "").trim() : bot.owner_open_id,
       card_template_id: isDT ? ((document.getElementById("cfg-bot-card-tpl") || {}).value || "").trim() : (bot.card_template_id || ""),
       robot_code: isDT ? ((document.getElementById("cfg-bot-appid").value || "").trim() || bot.robot_code) : (bot.robot_code || ""),
       enable_read: !!document.getElementById("cfg-cap-read").checked,
@@ -7268,10 +7831,6 @@ async function autoSaveModels(saveProfile = false) {
       write_model: writeModel,
       write_effort: writeEffort,
       write_fast: writeFast,
-      casual_agent: casualAgent,
-      casual_model: casualModel,
-      casual_effort: casualEffort,
-      casual_fast: casualFast,
     });
 
     const saveRes = await api("/api/bots/save", { method: "POST", body: JSON.stringify({ bot: updatedBot }) });
@@ -7425,14 +7984,14 @@ function triggerKindLabel(kind) {
   if (kind === "schedule") return "定时触发";
   if (kind === "catchup") return "休眠补跑";
   if (kind === "manual") return "手动执行";
-  if (kind === "dry_run") return "试跑（不发飞书）";
+  if (kind === "dry_run") return "试跑（不推送）";
   return kind || "—";
 }
 
 function getCronSelectedBotObj() {
   const bid = (document.getElementById("cron-ed-bot") || {}).value || "";
   const bots = (configCache && Array.isArray(configCache.bots)) ? configCache.bots : [];
-  return bots.find(b => b.bot_id === bid) || bots[0] || null;
+  return bots.find(b => b.bot_id === bid) || null;
 }
 
 function fmtAgentShort(ag) {
@@ -7519,7 +8078,12 @@ function refreshCronGroupPickerForSelectedBot() {
   const botName = bot ? (bot.name || bot.bot_id) : "当前机器人";
   const isDT = !!(bot && String(bot.platform || "").toLowerCase() === "dingtalk");
   const syncBtn = document.getElementById("btn-cron-sync-groups");
-  if (syncBtn) syncBtn.style.display = isDT ? "none" : "inline-flex";
+  const canAdd = !!bot && bot.platform !== "weixin";
+  for (const id of ["btn-toggle-cron-user-adder", "btn-toggle-cron-chat-adder"]) {
+    document.getElementById(id).hidden = !canAdd;
+  }
+  document.getElementById("cron-ed-custom-user").placeholder = isDT ? "或手填钉钉 UserID / StaffID" : "或手填飞书 open_id（ou_xxx）";
+  if (syncBtn) syncBtn.style.display = !canAdd || isDT ? "none" : "inline-flex";
   const customChatEl = document.getElementById("cron-ed-custom-chat");
   if (customChatEl) {
     customChatEl.placeholder = isDT ? "或手填钉钉群会话 ID（cid...）" : "或手填群 chat_id（oc_xxx）";
@@ -7560,7 +8124,24 @@ async function syncCronBotGroups() {
   }
 }
 
+function resetCronRecipientPicker() {
+  cronUserPickerLoaded = false;
+  clearTimeout(cronUserSearchTimer);
+  document.getElementById("cron-ed-user-picker").innerHTML = '<option value="">从联系人中选择…</option>';
+  for (const id of ["cron-ed-user-search","cron-ed-custom-chat","cron-ed-custom-chat-name","cron-ed-custom-user","cron-ed-custom-user-name"]) {
+    document.getElementById(id).value = "";
+  }
+  toggleCronUserAdder(false);
+  toggleCronChatAdder(false);
+}
+
 function onCronBotChanged() {
+  if (cronEditorChatTargets.length) {
+    cronEditorChatTargets = [];
+    renderCronEditorChatTags();
+    toast("已更换机器人，请重新选择对应账号的推送对象");
+  }
+  resetCronRecipientPicker();
   renderCronBotSummary();
   refreshCronGroupPickerForSelectedBot();
 }
@@ -7730,7 +8311,7 @@ function renderCronJobsList(jobs) {
         </div>
         <div style="font-size:12px;color:var(--ink-2);display:flex;gap:12px;flex-wrap:wrap;align-items:center">
           <code style="font-family:var(--font-mono);background:var(--surface-subtle);padding:1px 6px;border-radius:5px">${esc(j.cron_expr)}</code>
-          <span>${j.enabled ? esc(fmtCronTime(j.next_run_at)) : "已停用"}${countdown ? ` <span style="color:var(--ink-3)">(${esc(countdown)})</span>` : ""}</span>
+          <span>${j.enabled ? (j.next_run_at ? esc(fmtCronTime(j.next_run_at)) : "未安排执行") : "已停用"}${countdown ? ` <span style="color:var(--ink-3)">(${esc(countdown)})</span>` : ""}</span>
           <span style="color:var(--ink-3)">→ ${esc(delivText)}</span>
           ${j.last_error ? `<span style="color:var(--rose-ink)">${esc(j.last_error.slice(0, 90))}</span>` : ""}
         </div>
@@ -7743,7 +8324,7 @@ function renderCronJobsList(jobs) {
         ${isRunning
           ? `<button class="btn btn-danger" style="padding:5px 11px;font-size:12px" onclick="cancelCronJob('${esc(j.job_id)}')">停止</button>`
           : `<button class="btn btn-primary" style="padding:5px 11px;font-size:12px" onclick="runCronJobNow('${esc(j.job_id)}', false)">立即执行</button>
-             <button class="btn" style="padding:5px 11px;font-size:12px" onclick="runCronJobNow('${esc(j.job_id)}', true)" title="完整运行一次但不推送飞书">试跑</button>`}
+             <button class="btn" style="padding:5px 11px;font-size:12px" onclick="runCronJobNow('${esc(j.job_id)}', true)" title="完整运行一次但不推送">试跑</button>`}
         <button class="btn" style="padding:5px 11px;font-size:12px" onclick="editCronJobById('${esc(j.job_id)}')">编辑</button>
         <button class="btn" style="padding:5px 11px;font-size:12px" onclick="filterCronRunsByJob('${esc(j.job_id)}')">历史</button>
         <button class="btn btn-danger" style="padding:5px 11px;font-size:12px" onclick="deleteCronJob('${esc(j.job_id)}', '${esc(j.name)}')">删除</button>
@@ -7809,7 +8390,7 @@ async function toggleCronRunDetail(runId) {
     if (r.output_text) parts.push("【模型输出正文】\n" + r.output_text);
     if (r.error_text) parts.push("【错误信息】\n" + r.error_text);
     if (Array.isArray(r.delivered) && r.delivered.length) {
-      parts.push("【飞书投递回执】\n" + r.delivered.map(d =>
+      parts.push("【投递回执】\n" + r.delivered.map(d =>
         `- ${d.label || d.target}: ${d.ok ? ("成功 (" + (d.message_id || "ok") + ")") : ("失败 (" + (d.error || "err") + ")")}`
       ).join("\n"));
     }
@@ -7839,17 +8420,20 @@ function debouncedSearchCronUsers() {
 }
 
 async function searchCronUsersNow() {
+  const bot = getCronSelectedBotObj();
+  if (!bot || bot.platform === "weixin") return;
   const sel = document.getElementById("cron-ed-user-picker");
   const q = ((document.getElementById("cron-ed-user-search") || {}).value || "").trim();
-  if (sel) sel.innerHTML = `<option value="">${q ? "正在搜索飞书联系人…" : "正在加载联系人…"}</option>`;
+  if (sel) sel.innerHTML = `<option value="">${q ? "正在搜索联系人…" : "正在加载联系人…"}</option>`;
   try {
-    const qs = new URLSearchParams({ chat_type: "p2p" });
+    const qs = new URLSearchParams({ chat_type: "p2p", platform: bot.platform });
     if (q) qs.set("q", q);
     const res = await api("/api/personal/candidates?" + qs.toString());
+    if (bot.bot_id !== getCronSelectedBotObj()?.bot_id) return;
     const list = Array.isArray(res.items) ? res.items.filter(x => x.target_open_id) : [];
     if (sel) {
       if (!list.length) {
-        sel.innerHTML = `<option value="">${q ? "未搜到匹配联系人，可在下方手填 open_id" : "暂无最近联系人，请在上方输入姓名搜索或下方手填 open_id"}</option>`;
+        sel.innerHTML = `<option value="">${q ? "未搜到匹配联系人，可在下方手填账号 ID" : "暂无最近联系人，请在上方输入姓名搜索或下方手填账号 ID"}</option>`;
       } else {
         sel.innerHTML = '<option value="">选择一位联系人…</option>' + list.map(u =>
           `<option value="${esc(u.target_open_id)}" data-name="${esc(u.name || u.target_open_id)}">${esc(u.name || u.target_open_id)} (${esc(u.target_open_id.slice(-8))})</option>`
@@ -7859,7 +8443,7 @@ async function searchCronUsersNow() {
     }
     cronUserPickerLoaded = true;
   } catch (e) {
-    if (sel) sel.innerHTML = '<option value="">拉取失败（需先授权个人飞书），可在下方手填 open_id</option>';
+    if (sel && bot.bot_id === getCronSelectedBotObj()?.bot_id) sel.innerHTML = '<option value="">请先授权当前平台的个人账号，或在下方手填账号 ID</option>';
   }
 }
 
@@ -8002,7 +8586,7 @@ function debouncedPreviewCron() {
 
 async function previewCronNow() {
   const expr = (document.getElementById("cron-ed-expr").value || "").trim();
-  const tz = (document.getElementById("cron-ed-tz").value || "Asia/Shanghai").trim();
+  const tz = (document.getElementById("cron-ed-tz").value || "").trim();
   const box = document.getElementById("cron-ed-preview");
   if (!box) return;
   if (!expr) { box.style.color = "var(--ink-3)"; box.textContent = "请填写 Cron 表达式"; return; }
@@ -8032,11 +8616,11 @@ async function openCronEditor(job) {
   document.getElementById("cron-ed-bot").value = isEdit ? (job.bot_id || defaultBotId) : defaultBotId;
   document.getElementById("cron-ed-access").value = isEdit ? (job.access || "read") : "read";
   document.getElementById("cron-ed-expr").value = isEdit ? (job.cron_expr || "0 10 * * *") : "0 10 * * *";
-  document.getElementById("cron-ed-tz").value = isEdit ? (job.timezone || "Asia/Shanghai") : "Asia/Shanghai";
+  document.getElementById("cron-ed-tz").value = isEdit ? (job.timezone || "") : "";
   document.getElementById("cron-ed-timeout").value = isEdit ? (job.timeout_seconds || 1800) : 1800;
   document.getElementById("cron-ed-grace").value = isEdit ? (job.missed_grace_minutes !== undefined ? job.missed_grace_minutes : 720) : 720;
   const selBot = getCronSelectedBotObj();
-  const isCustomModel = !isEdit || !!(job.agent_override || job.model_override);
+  const isCustomModel = isEdit && !!(job.agent_override || job.model_override);
   const initAccess = isEdit ? (job.access || "read") : "read";
   const initAgent = (isEdit && job.agent_override)
     || (selBot ? (initAccess === "write" ? selBot.write_agent : selBot.read_agent) : "codex")
@@ -8068,6 +8652,7 @@ async function openCronEditor(job) {
   toggleCronUserAdder(false);
   renderCronEditorChatTags();
   toggleCronChatAdder(false);
+  resetCronRecipientPicker();
   setCronDeliveryMode(isEdit ? (job.delivery_mode || "targets") : "targets");
   renderCronBotSummary();
   refreshCronGroupPickerForSelectedBot();
@@ -8079,7 +8664,7 @@ async function openCronEditor(job) {
   const advEl = document.getElementById("cron-ed-adv");
   if (advEl) {
     const hasAdv = isEdit && (
-      (job.timezone && job.timezone !== "Asia/Shanghai")
+      job.timezone
       || (job.timeout_seconds && job.timeout_seconds !== 1800)
     );
     advEl.open = !!hasAdv;
@@ -8107,6 +8692,9 @@ window.addEventListener("keydown", e => {
 });
 
 async function saveCronJob() {
+  const bot = getCronSelectedBotObj();
+  if (!bot) { toast("请选择已绑定的机器人"); return; }
+  if (bot.platform === "weixin" && cronEditorChatTargets.length) { toast("微信仅支持私聊主人，请移除其他推送对象"); return; }
   const targets = [];
   if (document.getElementById("cron-ed-target-owner").checked) {
     targets.push({ kind: "owner_dm", label: "私聊主人" });
@@ -8130,10 +8718,10 @@ async function saveCronJob() {
   const payload = {
     job_id: (document.getElementById("cron-ed-id").value || "").trim(),
     name: (document.getElementById("cron-ed-name").value || "").trim(),
-    bot_id: document.getElementById("cron-ed-bot").value || (configCache && Array.isArray(configCache.bots) && configCache.bots[0] && configCache.bots[0].bot_id) || "main",
+    bot_id: bot.bot_id,
     access: document.getElementById("cron-ed-access").value || "read",
     cron_expr: (document.getElementById("cron-ed-expr").value || "").trim(),
-    timezone: (document.getElementById("cron-ed-tz").value || "Asia/Shanghai").trim(),
+    timezone: (document.getElementById("cron-ed-tz").value || "").trim(),
     timeout_seconds: Number(document.getElementById("cron-ed-timeout").value || 1800),
     missed_grace_minutes: Number(document.getElementById("cron-ed-grace").value || 0),
     agent_override: pickedAgent,
@@ -8170,7 +8758,7 @@ async function toggleCronJob(jobId, enabled) {
 async function runCronJobNow(jobId, dryRunDelivery) {
   try {
     await api("/api/crons/run", { method: "POST", body: JSON.stringify({ job_id: jobId, dry_run_delivery: !!dryRunDelivery }) });
-    toast(dryRunDelivery ? "已启动试跑（不会发飞书），稍后在下方历史查看结果" : "已启动定时任务执行，完成后将自动推送飞书");
+    toast(dryRunDelivery ? "已启动试跑（不推送），稍后在下方历史查看结果" : "已启动定时任务，完成后按任务设置处理结果");
     await loadCrons();
   } catch (e) {
     toast("启动失败：" + e.message);
@@ -8292,9 +8880,13 @@ async function loadPersonalView() {
       botSel.innerHTML = bots.map(b =>
         `<option value="${esc(b.bot_id)}">${esc(b.name || b.bot_id)}${b.enabled === false ? "（已停用）" : ""}</option>`
       ).join("");
-      botSel.value = cfg.default_bot_id && bots.some(b => b.bot_id === cfg.default_bot_id)
-        ? cfg.default_bot_id
-        : bots[0].bot_id;
+      const active = bots.filter(b => b.enabled !== false);
+      const preferred = active.find(b => b.is_primary) || (active.length === 1 ? active[0] : null);
+      if (cfg.default_bot_id && !bots.some(b => b.bot_id === cfg.default_bot_id)) {
+        botSel.add(new Option("原机器人已失效，请重新选择", cfg.default_bot_id));
+      }
+      if (!preferred && !cfg.default_bot_id) botSel.add(new Option("请选择托管机器人", ""));
+      botSel.value = cfg.default_bot_id || preferred?.bot_id || "";
     } else {
       botSel.innerHTML = `<option value="">未绑定${platName}机器人（请先添加${platName}机器人）</option>`;
       botSel.value = "";
@@ -8529,7 +9121,7 @@ function renderPersonalRulesTable(chatType, rules, bots, botPresence) {
           </select>
         </td>
         <td style="text-align:center">
-          <label class="switch" title="开启后普通闲聊也纳入处理，关闭则仅响应研发排查与待办类消息">
+          <label class="switch" title="开启后普通闲聊也纳入处理，关闭则仅响应工作与待办类消息">
             <input type="checkbox" class="pc-rule-casual" ${r.allow_casual?'checked':''} ${isMuted?'disabled':''} onchange="savePersonalRuleRow('${esc(r.chat_id)}', '${esc(chatType)}')">
             <span class="slider"></span>
           </label>
@@ -9380,8 +9972,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.32")
-    : `已暂停 · ${svc.version || "v0.2.32"}`;
+    ? (svc.version || "v0.2.33")
+    : `已暂停 · ${svc.version || "v0.2.33"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

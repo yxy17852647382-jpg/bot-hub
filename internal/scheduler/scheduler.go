@@ -2,7 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -11,13 +14,15 @@ import (
 
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/executor"
+	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/router"
+	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
-// PersonalSender sends Feishu messages as the logged-in personal Feishu account (pure Go OAuth).
+// 定时任务沿用绑定机器人的平台，按目标指定的身份投递。
 type PersonalSender interface {
-	SendPersonalMessage(ctx context.Context, chatID, targetOpenID, text string) (string, error)
+	SendPersonalMessage(ctx context.Context, platform, chatID, targetOpenID, text string) (string, error)
 }
 
 type Scheduler struct {
@@ -31,6 +36,8 @@ type Scheduler struct {
 	cron    *cron.Cron
 	entries map[string]cron.EntryID
 	running map[string]context.CancelFunc
+	stopped bool
+	jobs    sync.WaitGroup
 }
 
 func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, rt *router.Router) *Scheduler {
@@ -50,6 +57,9 @@ func (s *Scheduler) SetPersonalSender(p PersonalSender) {
 }
 
 func (s *Scheduler) Start() error {
+	if err := s.store.RecoverScheduledRuns(); err != nil {
+		return err
+	}
 	if err := s.Reload(); err != nil {
 		return err
 	}
@@ -58,19 +68,19 @@ func (s *Scheduler) Start() error {
 }
 
 func (s *Scheduler) Stop() {
-	if s.cron != nil {
-		stopCtx := s.cron.Stop()
-		select {
-		case <-stopCtx.Done():
-		case <-time.After(3 * time.Second):
-		}
-	}
 	s.mu.Lock()
-	for id, cancel := range s.running {
+	s.stopped = true
+	for _, cancel := range s.running {
 		cancel()
-		delete(s.running, id)
 	}
 	s.mu.Unlock()
+	ctx := s.cron.Stop()
+	done := make(chan struct{})
+	go func() { s.jobs.Wait(); <-ctx.Done(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
 }
 
 func (s *Scheduler) IsRunning(jobID string) bool {
@@ -107,6 +117,20 @@ func (s *Scheduler) CancelBotRunning(botID string) int {
 	return cancelled
 }
 
+var ErrAlreadyRunning = errors.New("该定时任务正在执行中")
+
+// 独立模型只改变执行引擎，读写仍取决于绑定机器人的当前开关。
+func (s *Scheduler) jobBot(job *store.ScheduledJob) (config.BotConfig, error) {
+	b, ok := s.cfg.BotByID(job.BotID)
+	if !ok || b.BotID != job.BotID || !b.IsEnabled() {
+		return b, fmt.Errorf("定时任务绑定的机器人不存在或已停用")
+	}
+	if !(job.Access == "read" && b.EnableRead || job.Access == "write" && b.EnableWrite) {
+		return b, fmt.Errorf("绑定机器人未开启本任务所需的读写能力")
+	}
+	return b, nil
+}
+
 func (s *Scheduler) Reload() error {
 	jobs, err := s.store.ListScheduledJobs("")
 	if err != nil {
@@ -119,10 +143,8 @@ func (s *Scheduler) Reload() error {
 	}
 	valid := make([]validEntry, 0, len(jobs))
 	for _, job := range jobs {
-		if !job.Enabled || strings.TrimSpace(job.CronExpr) == "" {
-			continue
-		}
-		if bot, ok := s.cfg.BotByID(job.BotID); !ok || !bot.IsEnabled() {
+		if _, err := s.jobBot(&job); err != nil || !job.Enabled || strings.TrimSpace(job.CronExpr) == "" {
+			_ = s.store.UpdateScheduledJobNextRun(job.JobID, nil)
 			continue
 		}
 		if _, err := PreviewCron(job.CronExpr, job.Timezone, 1); err != nil {
@@ -136,15 +158,6 @@ func (s *Scheduler) Reload() error {
 	for id, eid := range s.entries {
 		s.cron.Remove(eid)
 		delete(s.entries, id)
-	}
-	for _, job := range jobs {
-		botDisabled := false
-		if bot, ok := s.cfg.BotByID(job.BotID); !ok || !bot.IsEnabled() {
-			botDisabled = true
-		}
-		if !job.Enabled || botDisabled || strings.TrimSpace(job.CronExpr) == "" {
-			_ = s.store.UpdateScheduledJobNextRun(job.JobID, nil)
-		}
 	}
 	var firstErr error
 	for _, v := range valid {
@@ -166,38 +179,83 @@ func (s *Scheduler) Reload() error {
 }
 
 func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRunDelivery bool) (*store.ScheduledJobRun, error) {
+	run, err := s.prepare(ctx, jobID, triggerKind, dryRunDelivery)
+	if err != nil {
+		return nil, err
+	}
+	return run()
+}
+
+// API 只有在校验任务并占用运行名额后才可回报已启动。
+func (s *Scheduler) StartManual(jobID string, dry bool) error {
+	run, err := s.prepare(context.Background(), jobID, "manual", dry)
+	if err != nil {
+		return err
+	}
+	go func() {
+		if _, err := run(); err != nil {
+			log.Printf("定时任务 %s 运行失败：%v", jobID, err)
+		}
+	}()
+	return nil
+}
+
+func (s *Scheduler) prepare(ctx context.Context, jobID, triggerKind string, dry bool) (func() (*store.ScheduledJobRun, error), error) {
 	job, err := s.store.GetScheduledJob(jobID)
-	if err != nil || job == nil {
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
 		return nil, fmt.Errorf("未找到定时任务 %s", jobID)
 	}
-	if dryRunDelivery {
+	if triggerKind == "schedule" && !job.Enabled {
+		return nil, fmt.Errorf("定时任务已停用")
+	}
+	bot, err := s.jobBot(job)
+	if err != nil {
+		return nil, err
+	}
+	if dry {
 		triggerKind = "dry_run"
 	}
-
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil, errors.New("调度器正在关闭")
+	}
 	if _, already := s.running[job.JobID]; already {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("任务「%s」正在运行中", job.Name)
+		return nil, ErrAlreadyRunning
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	s.running[job.JobID] = cancel
-	s.mu.Unlock()
-	defer func() {
-		cancel()
-		s.mu.Lock()
-		delete(s.running, job.JobID)
-		s.mu.Unlock()
-		if job.Enabled {
-			_ = s.store.UpdateScheduledJobNextRun(job.JobID, NextRunTimestamp(job.CronExpr, job.Timezone))
-		}
-	}()
+	s.jobs.Add(1)
+	return func() (*store.ScheduledJobRun, error) {
+		defer s.jobs.Done()
+		defer func() {
+			cancel()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.running, job.JobID)
+			if current, err := s.store.GetScheduledJob(job.JobID); err == nil && current != nil && current.Enabled {
+				if _, err = s.jobBot(current); err == nil {
+					_ = s.store.UpdateScheduledJobNextRun(current.JobID, NextRunTimestamp(current.CronExpr, current.Timezone))
+				}
+			}
+		}()
+		return s.execute(runCtx, bot, job, triggerKind, dry)
+	}, nil
+}
 
-	bot, ok := s.cfg.BotByID(job.BotID)
-	if !ok {
-		return nil, fmt.Errorf("定时任务绑定的机器人 %q 已不存在，已中止执行", job.BotID)
-	}
-	if !bot.IsEnabled() {
-		return nil, fmt.Errorf("定时任务绑定的机器人「%s」已停用，已中止执行", bot.Name)
+func (s *Scheduler) execute(runCtx context.Context, bot config.BotConfig, job *store.ScheduledJob, triggerKind string, dryRunDelivery bool) (*store.ScheduledJobRun, error) {
+	// 排队或执行期间可能被停用、改绑、修改提示词或更换投递目标。
+	current := func() bool {
+		j, err := s.store.GetScheduledJob(job.JobID)
+		if err != nil || j == nil || j.BotID != job.BotID || j.Enabled != job.Enabled || j.Access != job.Access || j.Prompt != job.Prompt ||
+			j.DeliveryMode != job.DeliveryMode || !slices.Equal(j.DeliveryTargets, job.DeliveryTargets) {
+			return false
+		}
+		b, e := s.jobBot(j)
+		return e == nil && b.AppID == bot.AppID && b.Platform == bot.Platform && b.WorkspaceRoot == bot.WorkspaceRoot && b.OwnerOpenID == bot.OwnerOpenID
 	}
 	var eng, mdl, eff string
 	var fast bool
@@ -259,20 +317,24 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 	if laneErr != nil {
 		res = executor.RunResult{OK: false, Engine: eng, Model: mdl, ErrorText: "等待执行通道取消或超时"}
 	} else {
-		defer releaseLane()
-		res = s.exec.Run(execCtx, executor.RunRequest{
-			BotID:     bot.BotID,
-			Engine:    eng,
-			Model:     mdl,
-			Effort:    eff,
-			Fast:      fast,
-			Access:    job.Access,
-			IsOwner:   true,
-			WorkRoot:  bot.WorkspaceRoot,
-			Stateless: true,
-			Prompt:    job.Prompt,
-			Timeout:   timeout,
-		})
+		if !current() {
+			res.ErrorText = "排队期间任务或权限已变更，未执行"
+		} else {
+			res = s.exec.Run(execCtx, executor.RunRequest{
+				BotID:     bot.BotID,
+				Engine:    eng,
+				Model:     mdl,
+				Effort:    eff,
+				Fast:      fast,
+				Access:    job.Access,
+				IsOwner:   true,
+				WorkRoot:  bot.WorkspaceRoot,
+				Stateless: true,
+				Prompt:    job.Prompt,
+				Timeout:   timeout,
+			})
+		}
+		releaseLane()
 	}
 
 	runRec.SessionID = res.SessionID
@@ -281,15 +343,16 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 		runRec.Status = "cancelled"
 		runRec.ErrorText = "已手动停止"
 		runRec.DeliverySummary = "已取消，未推送"
+	} else if !current() {
+		runRec.Status = "cancelled"
+		runRec.ErrorText = "任务或授权范围已变化，请核对本次执行状态"
+		runRec.DeliverySummary = "未推送"
 	} else if !res.OK {
 		runRec.Status = "error"
 		runRec.ErrorText = res.ErrorText
 		runRec.DeliverySummary = "执行失败，未推送"
 		if job.NotifyOnFailure && !dryRunDelivery {
 			ownerID := bot.OwnerOpenID
-			if ownerID == "" && bot.Platform != "dingtalk" {
-				ownerID = s.cfg.Owner.OpenID
-			}
 			if ownerID != "" {
 				if client := s.router.BotClient(bot.BotID); client != nil {
 					_, _ = client.SendText(runCtx, "open_id", ownerID, fmt.Sprintf("[定时任务失败] %s\n原因：%s", job.Name, res.ErrorText))
@@ -326,7 +389,77 @@ func (s *Scheduler) RunJob(ctx context.Context, jobID, triggerKind string, dryRu
 	runRec.FinishedAt = &fin
 	runRec.DurationMs = time.Since(t0).Milliseconds()
 	saved, err := s.store.RecordScheduledJobRun(runRec)
-	return &saved, err
+	if err != nil {
+		return &saved, err
+	}
+	if err := s.recordJobSession(bot, *job, saved, dryRunDelivery); err != nil {
+		log.Printf("记录定时任务 %s 会话失败，保留已执行结果：%v", job.JobID, err)
+	}
+	return &saved, nil
+}
+
+// 定时任务按独立 cron 身份记录运行与送达事实，不注入普通聊天，也不重跑。
+func (s *Scheduler) recordJobSession(bot config.BotConfig, job store.ScheduledJob, run store.ScheduledJobRun, dryRun bool) error {
+	scope := session.Scope{Source: "cron:" + im.NormalizePlatform(bot.Platform), BotID: bot.BotID, ChatID: cronChatID(bot, job), Actor: job.JobID}
+	conv, err := s.store.Sessions.Ensure(scope, job.Name)
+	if err != nil {
+		return err
+	}
+	delivered, decision := false, run.Status
+	for _, r := range run.Delivered {
+		delivered = delivered || r.OK
+	}
+	switch {
+	case dryRun:
+		decision = "dry_run"
+	case run.Status == "ok" && isSilentCronOutput(run.OutputText):
+		decision = "silent"
+	case job.DeliveryMode == "none" && run.Status == "ok":
+		decision = "record_only"
+	}
+	var lines []string
+	if out := strings.TrimSpace(run.OutputText); out != "" {
+		lines = append(lines, out)
+	}
+	if run.ErrorText != "" {
+		lines = append(lines, "错误："+run.ErrorText)
+	}
+	if run.DeliverySummary != "" {
+		lines = append(lines, "送达："+run.DeliverySummary)
+	}
+	ts, msgID := float64(time.Now().Unix()), run.RunID
+	if run.FinishedAt != nil && *run.FinishedAt > 0 {
+		ts = *run.FinishedAt
+	}
+	if msgID == "" {
+		msgID = fmt.Sprintf("cron:%s:%.0f", job.JobID, ts)
+	}
+	return s.store.Sessions.Record(scope, conv.ID, session.Entry{
+		MessageID: msgID, WorkID: run.SessionID, Request: fmt.Sprintf("[%s] %s", run.TriggerKind, job.Name),
+		Reply: s.router.RedactReviewText(strings.Join(lines, "\n")), Decision: decision, Delivered: delivered, CreatedAt: ts,
+	})
+}
+
+func cronChatID(bot config.BotConfig, job store.ScheduledJob) string {
+	var parts []string
+	if job.DeliveryMode != "none" {
+		for _, t := range store.NormalizeDeliveryTargets(job.DeliveryTargets) {
+			if t.Kind == "chat" && strings.TrimSpace(t.ChatID) != "" {
+				parts = append(parts, strings.TrimSpace(t.ChatID))
+			} else if t.Kind == "user" && strings.TrimSpace(t.OpenID) != "" {
+				parts = append(parts, "user:"+strings.TrimSpace(t.OpenID))
+			} else if t.Kind == "owner_dm" {
+				oid := strings.TrimSpace(bot.OwnerOpenID)
+				if oid != "" {
+					parts = append(parts, "owner:"+oid)
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "cron:" + job.JobID
+	}
+	return strings.Join(parts, ",")
 }
 
 func isSilentCronOutput(text string) bool {
@@ -356,82 +489,35 @@ func (s *Scheduler) deliver(ctx context.Context, bot config.BotConfig, job store
 			Label:  tgt.Label,
 			SendAs: tgt.SendAs,
 		}
+		idType, recID := "open_id", tgt.OpenID
 		switch tgt.Kind {
 		case "owner_dm":
-			ownerID := bot.OwnerOpenID
-			if ownerID == "" && bot.Platform != "dingtalk" {
-				ownerID = s.cfg.Owner.OpenID
-			}
-			rec.Target = ownerID
-			if rec.Label == "" {
-				rec.Label = "私聊主人"
-			}
-			if client == nil {
-				rec.Error = fmt.Sprintf("机器人 %s 未建立 IM 长连接", bot.Name)
-			} else if ownerID == "" {
-				if bot.Platform == "dingtalk" {
-					rec.Error = "尚未绑定钉钉主人，请先在钉钉私聊机器人发送任意一条消息自动绑定"
-				} else {
-					rec.Error = "未配置主人 open_id"
-				}
-			} else if mid, err := client.SendText(ctx, "open_id", ownerID, text); err != nil {
-				rec.Error = err.Error()
-			} else {
-				rec.OK = true
-				rec.MessageID = mid
-			}
-
+			recID = bot.OwnerOpenID
 		case "chat":
-			rec.Target = tgt.ChatID
-			if rec.Label == "" {
-				rec.Label = tgt.ChatID
-			}
-			if tgt.SendAs == "user" {
-				if s.personal == nil {
-					rec.Error = "个人飞书账号未授权登录"
-				} else if mid, err := s.personal.SendPersonalMessage(ctx, tgt.ChatID, "", text); err != nil {
-					rec.Error = err.Error()
-				} else {
-					rec.OK = true
-					rec.MessageID = mid
-				}
-			} else {
-				if client == nil {
-					rec.Error = fmt.Sprintf("机器人 %s 未建立飞书连接", bot.Name)
-				} else if mid, err := client.SendText(ctx, "chat_id", tgt.ChatID, text); err != nil {
-					rec.Error = err.Error()
-				} else {
-					rec.OK = true
-					rec.MessageID = mid
-				}
-			}
-
-		case "user":
-			rec.Target = tgt.OpenID
-			if rec.Label == "" {
-				rec.Label = tgt.OpenID
-			}
-			if tgt.SendAs == "bot" {
-				if client == nil {
-					rec.Error = fmt.Sprintf("机器人 %s 未建立飞书连接", bot.Name)
-				} else if mid, err := client.SendText(ctx, "open_id", tgt.OpenID, text); err != nil {
-					rec.Error = err.Error()
-				} else {
-					rec.OK = true
-					rec.MessageID = mid
-				}
-			} else {
-				if s.personal == nil {
-					rec.Error = "个人飞书账号未授权登录"
-				} else if mid, err := s.personal.SendPersonalMessage(ctx, "", tgt.OpenID, text); err != nil {
-					rec.Error = err.Error()
-				} else {
-					rec.OK = true
-					rec.MessageID = mid
-				}
-			}
+			idType, recID = "chat_id", tgt.ChatID
 		}
-
+		rec.Target = recID
+		var err error
+		switch {
+		case strings.TrimSpace(recID) == "":
+			rec.Error = "未配置有效的收件人"
+		case bot.Platform == im.PlatformWeixin && tgt.Kind != "owner_dm":
+			rec.Error = "微信仅支持已绑定本人的私聊"
+		case tgt.SendAs == "user":
+			if s.personal == nil {
+				rec.Error = "个人发送通道未启用"
+			} else {
+				rec.MessageID, err = s.personal.SendPersonalMessage(ctx, bot.Platform, tgt.ChatID, tgt.OpenID, text)
+			}
+		case client == nil || client.Platform() != im.NormalizePlatform(bot.Platform):
+			rec.Error = fmt.Sprintf("机器人 %s 连接不可用", bot.Name)
+		default:
+			rec.MessageID, err = client.SendText(ctx, idType, recID, text)
+		}
+		if err != nil {
+			rec.Error = err.Error()
+		}
+		rec.OK = rec.Error == ""
 		if rec.OK {
 			okCnt++
 		} else {
@@ -459,10 +545,11 @@ func (s *Scheduler) deliver(ctx context.Context, bot config.BotConfig, job store
 func buildCronSpec(expr, timezone string) string {
 	spec := strings.TrimSpace(expr)
 	tz := strings.TrimSpace(timezone)
-	if tz == "" {
-		tz = "Asia/Shanghai"
-	}
-	if !strings.HasPrefix(spec, "CRON_TZ=") && !strings.HasPrefix(spec, "TZ=") {
+	if strings.HasPrefix(spec, "CRON_TZ=") || strings.HasPrefix(spec, "TZ=") {
+		if !strings.Contains(spec, " ") {
+			return ""
+		}
+	} else if tz != "" && spec != "" {
 		spec = fmt.Sprintf("CRON_TZ=%s %s", tz, spec)
 	}
 	return spec
@@ -494,6 +581,9 @@ func PreviewCron(expr, timezone string, count int) ([]string, error) {
 	}
 	var out []string
 	t := time.Now()
+	if cronSpec, ok := sched.(*cron.SpecSchedule); ok && cronSpec.Location != nil {
+		t = t.In(cronSpec.Location)
+	}
 	for i := 0; i < count; i++ {
 		t = sched.Next(t)
 		out = append(out, t.Format("2006-01-02 15:04:05 MST"))

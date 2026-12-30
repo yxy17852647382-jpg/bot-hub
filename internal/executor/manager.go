@@ -16,7 +16,7 @@ const (
 	defaultPoolMaxSessions = 16
 	prewarmHeadroom        = 4 // reserve at least 4 slots for real user traffic
 	defaultWorkIdleTTL     = 30 * time.Minute
-	defaultCasualIdleTTL   = 30 * time.Minute
+	defaultConsultIdleTTL  = 30 * time.Minute
 	defaultReapInterval    = 60 * time.Second
 	defaultCancelGrace     = 3 * time.Second
 	defaultResetGrace      = 2 * time.Second
@@ -179,6 +179,7 @@ func buildSessionKey(spec SessionSpec) string {
 		spec.Model,
 		spec.Effort,
 		fmt.Sprintf("fast=%t", spec.Fast),
+		fmt.Sprintf("ephem=%t", spec.Ephemeral),
 	}, "|")
 }
 
@@ -186,6 +187,7 @@ func buildStandbyKey(spec SessionSpec) string {
 	return strings.Join([]string{
 		spec.Engine,
 		config.SanitizeBotID(spec.BotID),
+		spec.RoleKey,
 		spec.Access,
 		fmt.Sprintf("owner=%t/restricted=%t", spec.IsOwner, spec.Restricted),
 		spec.WorkDir,
@@ -344,7 +346,7 @@ func (m *SessionManager) prewarmInternal(ctx context.Context, spec SessionSpec, 
 		}
 		ttl := spec.IdleTTL
 		if ttl == 0 {
-			ttl = defaultCasualIdleTTL
+			ttl = defaultConsultIdleTTL
 		}
 		ms := newManagedSession("", sbKey, botID, "", spec.Engine, sess, spec.MaxTurns, ttl)
 
@@ -520,6 +522,11 @@ func (m *SessionManager) HasLiveSession(spec SessionSpec) bool {
 	if !ok || ms == nil || ms.closed.Load() || ms.sess == nil || !ms.sess.Alive() {
 		return false
 	}
+	if spec.NativeSession != "" {
+		if curSID := ms.sess.CurrentSessionID(); curSID != "" && curSID != spec.NativeSession {
+			return false
+		}
+	}
 	ms.metaMu.Lock()
 	reachedCap := ms.maxTurns > 0 && ms.turns >= ms.maxTurns
 	ms.metaMu.Unlock()
@@ -676,8 +683,8 @@ func (m *SessionManager) acquire(ctx context.Context, key, sbKey string, spec Se
 			continue
 		}
 
-		// 2. Claim a prewarmed zero-token standby process if compatible.
-		canClaimStandby := spec.NativeSession == "" || spec.Engine == config.EngineCodex
+		// 首次调用可领取权限和持久化模式完全相同的空会话。按原生 ID 恢复必须独立启动。
+		canClaimStandby := spec.NativeSession == "" && (spec.Ephemeral || spec.Restricted && spec.Access == "consult")
 		if canClaimStandby {
 			if sb, ok := m.standby[sbKey]; ok {
 				delete(m.standby, sbKey)
@@ -689,11 +696,6 @@ func (m *SessionManager) acquire(ctx context.Context, key, sbKey string, spec Se
 					sb.idleTTL = spec.IdleTTL
 					sb.lastUsed = time.Now()
 					sb.metaMu.Unlock()
-					if spec.NativeSession != "" {
-						if cs, ok := sb.sess.(*codexSession); ok {
-							cs.SetResumeTarget(spec.NativeSession)
-						}
-					}
 					// Claim turn slot synchronously while still holding m.mu so no concurrent caller steals first turn.
 					_ = sb.tryAcquireTurn()
 					m.sessions[key] = sb
@@ -768,8 +770,8 @@ func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, 
 		Model:  spec.Model,
 	}
 	if spec.IdleTTL == 0 {
-		if spec.Access == "casual" {
-			spec.IdleTTL = defaultCasualIdleTTL
+		if spec.Access == "consult" {
+			spec.IdleTTL = defaultConsultIdleTTL
 		} else {
 			spec.IdleTTL = defaultWorkIdleTTL
 		}
@@ -800,6 +802,7 @@ func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, 
 		}
 
 		out, turnErr := ms.sess.SendTurn(runCtx, in)
+		res.ResumeRejected = spec.Engine == config.EngineCodex && spec.NativeSession != "" && turnErr != nil && !out.RequestSent && strings.Contains(out.ErrText, "resume")
 		if runCtx.Err() != nil {
 			cancelCtx, cancel := context.WithTimeout(context.Background(), defaultCancelGrace)
 			cErr := ms.sess.CancelTurn(cancelCtx)
@@ -847,8 +850,8 @@ func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, 
 			m.closeDetached(ms, cb)
 
 			// Only transparently respawn if the dead process failed BEFORE the prompt was sent
-			// (never replay a turn that may already have caused side effects).
-			if reused && attempt == 0 && !out.RequestSent && runCtx.Err() == nil && !IsStaleSessionError(out.ErrText) {
+			// (never replay a turn that may already have caused side effects, and never mask native resume failures).
+			if reused && attempt == 0 && !out.RequestSent && runCtx.Err() == nil && spec.NativeSession == "" && !IsStaleSessionError(out.ErrText) {
 				continue
 			}
 			errMsg := strings.TrimSpace(out.ErrText)

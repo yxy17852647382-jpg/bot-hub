@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,7 +93,11 @@ func downloadAttachmentsWith(ctx context.Context, messageID, msgType, contentRaw
 	}
 	dir := filepath.Join(destRoot, im.SanitizeFilename(messageID))
 	var out []Attachment
-	for _, ref := range refs {
+	for _, ref := range refs[:min(len(refs), 6)] {
+		if ctx.Err() != nil {
+			break
+		}
+		dir := filepath.Join(dir, im.SanitizeFilename(ref.Key))
 		existingPath := filepath.Join(dir, im.SanitizeFilename(ref.Name))
 		if st, statErr := os.Stat(existingPath); statErr == nil && !st.IsDir() && st.Size() > 0 && st.Size() <= im.MaxAttachmentBytes {
 			ref.LocalPath = existingPath
@@ -123,7 +128,7 @@ func (c *BotClient) DownloadAttachments(ctx context.Context, messageID, msgType,
 	if c == nil || c.api == nil {
 		return nil
 	}
-	return downloadAttachmentsWith(ctx, messageID, msgType, contentRaw, destRoot, func(ctx context.Context, mid, fileKey, resType string) (io.ReadCloser, error) {
+	return downloadAttachmentsWith(ctx, messageID, msgType, contentRaw, filepath.Join(destRoot, "bot", im.SanitizeFilename(c.BotID)), func(ctx context.Context, mid, fileKey, resType string) (io.ReadCloser, error) {
 		req := larkim.NewGetMessageResourceReqBuilder().
 			MessageId(mid).
 			FileKey(fileKey).
@@ -304,7 +309,7 @@ func (c *BotClient) ListRecentMessages(ctx context.Context, containerType, conta
 				continue
 			}
 			hm, _ := c.toHistoryMessage(it)
-			if strings.TrimSpace(hm.Text) != "" {
+			if strings.TrimSpace(hm.Text) != "" || len(ExtractMediaRefs(hm.MessageType, hm.ContentRaw)) > 0 {
 				rev = append(rev, hm)
 			}
 			if len(rev) == limit {
@@ -352,6 +357,7 @@ func (c *BotClient) toHistoryMessage(it *larkim.Message) (im.HistoryMessage, str
 		updated = parseCreateTimeMs(strPtr(it.UpdateTime))
 	}
 	return im.HistoryMessage{
+		ContentRaw: contentRaw, Mentions: mentions,
 		UpdatedMS:    updated,
 		ChatID:       strPtr(it.ChatId),
 		MessageID:    strPtr(it.MessageId),
@@ -440,4 +446,45 @@ func (c *BotClient) UploadAndSendImage(ctx context.Context, imagePath, replyMess
 		return strPtr(resp.Data.MessageId), nil
 	}
 	return "", nil
+}
+
+// 改编自 cc-connect platform/feishu/thread_files.go（MIT）。从最新向前扫描到该发起人上次有效点名。
+// 调用者只传入通过当前身份查到的会话记录。显式引用和本轮附件由入口优先处理。
+func PriorMedia(msg im.IncomingMessage, items []im.HistoryMessage, after, before int64, skip map[string]struct{}, recipients ...string) []im.HistoryMessage {
+	if msg.SenderOpenID == "" || before <= 0 || im.IsBotSender(msg.SenderType, msg.SenderOpenID) {
+		return nil
+	}
+	items = slices.Clone(items)
+	slices.SortStableFunc(items, func(a, b im.HistoryMessage) int {
+		if a.CreateTimeMs > b.CreateTimeMs {
+			return -1
+		}
+		if a.CreateTimeMs < b.CreateTimeMs {
+			return 1
+		}
+		return 0
+	})
+	var picked []im.HistoryMessage
+	seen := map[string]bool{}
+	for _, h := range items {
+		if h.MessageID == "" || h.ChatID != msg.ChatID || h.SenderID != msg.SenderOpenID || h.CreateTimeMs >= before || h.CreateTimeMs <= after || h.UpdatedMS >= before || !msg.InHistory(h) || h.SenderType == "system" || im.IsBotSender(h.SenderType, h.SenderID) {
+			continue
+		}
+		if im.MentionsID(h.Mentions, recipients...) || strings.TrimSpace(h.Text) == "/new" {
+			break
+		}
+		if _, ok := skip[h.MessageID]; ok || seen[h.MessageID] || len(ExtractMediaRefs(h.MessageType, h.ContentRaw)) == 0 {
+			continue
+		}
+		if len(h.Mentions) > 0 {
+			continue
+		}
+		seen[h.MessageID] = true
+		picked = append(picked, h)
+		if len(picked) >= 6 {
+			break
+		}
+	}
+	slices.Reverse(picked)
+	return picked
 }

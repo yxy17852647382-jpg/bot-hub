@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/agent-bridge/bot-hub/internal/session"
 	"slices"
 	"strings"
 	"time"
@@ -38,13 +40,18 @@ func (s *Store) ReceiveMessage(m MessageRecord) (bool, error) {
 			return false, nil
 		}
 	}
+	if m.Inbound != nil {
+		if err := session.Enqueue(tx, *m.Inbound); err != nil {
+			return false, err
+		}
+	}
 	id := newShortID("I")
 	result, err := tx.Exec(`INSERT INTO intent_events(record_id,created_at,bot_id,chat_id,chat_name,chat_type,sender_name,is_owner,
 		trigger_message_id,trigger_text,source,status,note)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,'running','已收到消息，等待处理')
-		ON CONFLICT(bot_id,trigger_message_id) DO UPDATE SET source=excluded.source,status='running',note=excluded.note,
+		ON CONFLICT(bot_id,source,chat_id,trigger_message_id) DO UPDATE SET status='running',note=excluded.note,
 		chat_id=excluded.chat_id,trigger_text=excluded.trigger_text,sender_name=excluded.sender_name
-		WHERE intent_events.source='personal' AND (excluded.source='bot' OR intent_events.status='cancelled')`,
+		WHERE intent_events.source='personal' AND intent_events.status='cancelled'`,
 		id, m.CreatedAt, m.BotID, m.ChatID, m.ChatName, m.ChatType, m.SenderName, m.IsOwner, m.TriggerMessageID, m.TriggerText, m.Source)
 	if err != nil {
 		return false, err
@@ -66,8 +73,8 @@ func (s *Store) SaveIntentEvent(m MessageRecord) error {
 	}
 	result, err := s.db.Exec(`UPDATE intent_events SET route=?,status=?,note=?,reply_text=?,replied_at=?,media_json=?,
 		sender_name=coalesce(nullif(?,''),sender_name),chat_name=coalesce(nullif(?,''),chat_name)
-		WHERE bot_id=? AND trigger_message_id=? AND source=? AND status='running'`,
-		m.Route, m.Status, m.Note, m.ReplyText, m.RepliedAt, string(media), m.SenderName, m.ChatName, m.BotID, m.TriggerMessageID, m.Source)
+		WHERE bot_id=? AND trigger_message_id=? AND source=? AND chat_id=? AND status='running'`,
+		m.Route, m.Status, m.Note, m.ReplyText, m.RepliedAt, string(media), m.SenderName, m.ChatName, m.BotID, m.TriggerMessageID, m.Source, m.ChatID)
 	if err != nil {
 		return err
 	}
@@ -93,6 +100,9 @@ func (s *Store) MergeBotReceipts(botID, anchor, text string, ids []string) error
 	for _, id := range ids {
 		if id == anchor {
 			continue
+		}
+		if _, err = tx.Exec(`DELETE FROM session_inbound_queue WHERE bot_id=? AND message_id=?`, botID, id); err != nil {
+			return err
 		}
 		if _, err = tx.Exec(`DELETE FROM intent_events WHERE bot_id=? AND trigger_message_id=? AND source='bot' AND status='running'`, botID, id); err != nil {
 			return err
@@ -122,9 +132,8 @@ const botReview = `SELECT record_id,created_at,bot_id,chat_id,chat_name,chat_typ
 const allReview = botReview + `
 	UNION ALL SELECT record_id,created_at,bot_id,chat_id,chat_name,chat_type,sender_name,is_owner,
 	trigger_message_id,trigger_text,route,status,reply_text,'',note,'','','local','',0,replied_at,media_json,source,'' FROM intent_events e
-	WHERE NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.trigger_message_id=e.trigger_message_id AND (t.bot_id=e.bot_id OR (e.source='personal' AND t.chat_id=e.chat_id)))
-	AND NOT EXISTS (SELECT 1 FROM personal_drafts d WHERE d.trigger_message_id=e.trigger_message_id AND d.source_ms>0 AND d.chat_id IN (e.chat_id,'dt:'||e.chat_id))
-	AND (e.source='bot' OR NOT EXISTS (SELECT 1 FROM intent_events b WHERE b.trigger_message_id=e.trigger_message_id AND b.source='bot' AND b.chat_id=e.chat_id))
+	WHERE (e.source='bot' AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.trigger_message_id=e.trigger_message_id AND t.bot_id=e.bot_id AND t.chat_id=e.chat_id))
+	   OR (e.source='personal' AND NOT EXISTS (SELECT 1 FROM personal_drafts d WHERE d.bot_id=e.bot_id AND d.trigger_message_id=e.trigger_message_id AND d.source_ms>0 AND d.chat_id IN (e.chat_id,'dt:'||e.chat_id)))
 	UNION ALL SELECT draft_id,source_ms/1000.0,bot_id,chat_id,chat_name,chat_type,sender_name,0,
 	trigger_message_id,trigger_text,route_kind,
 	CASE WHEN status='sent' THEN 'done'
@@ -141,7 +150,6 @@ const allReview = botReview + `
 	     WHEN status='failed' AND error_text LIKE '服务中断%' THEN '服务中断，操作结果待核实，请勿重复执行'
 	     WHEN status='failed' AND draft_text<>'' THEN '回复发送失败'
 	     WHEN status='failed' AND route_kind='' AND analysis_summary<>'' THEN analysis_summary
-	     WHEN status='failed' AND route_kind='read' AND analysis_summary LIKE '证据校验未通过：%' THEN analysis_summary
 	     WHEN status='failed' AND route_kind='read' THEN '只读调查未完成，暂时无法核实'
 	     WHEN status='failed' THEN '托管处理失败，请在审批中心查看详情'
 	     WHEN status='superseded' THEN coalesce(nullif(error_text,''),'原会话已更新')
@@ -151,7 +159,7 @@ const allReview = botReview + `
 	     WHEN status='silent' AND write_id<>'' THEN '写入已终止'
 	     WHEN status='silent' THEN analysis_summary
 	     WHEN status='ignored' THEN '判断无需回复，未生成草稿'
-	     WHEN status IN ('pending','approval_needed') AND is_external=1 THEN '外部会话，等待本人手动回复'
+	     WHEN status IN ('pending','approval_needed') AND is_external=1 THEN '外部或归属未确认的会话，等待本人手动回复'
 	     WHEN status IN ('pending','approval_needed') AND write_id<>'' THEN '写入已完成，等待本人确认代发结果'
 	     WHEN status IN ('pending','approval_needed') AND todo_id<>'' THEN '已收入跟进，等待本人确认代发回复'
 	     WHEN status IN ('pending','approval_needed') THEN '等待本人确认代发回复'
@@ -160,8 +168,7 @@ const allReview = botReview + `
 	     WHEN json_valid(plan_json) THEN coalesce(json_extract(plan_json,'$.Decision.Reason'),'')
 	     ELSE '' END,
 	model_label,work_id,'local',write_id,0,CASE WHEN status='sent' THEN updated_at ELSE 0 END,'[]','personal',mode
-	FROM personal_drafts d WHERE source_ms>0 AND NOT EXISTS (
-		SELECT 1 FROM conversation_turns t WHERE t.trigger_message_id=d.trigger_message_id AND d.chat_id IN (t.chat_id,'dt:'||t.chat_id))`
+	FROM personal_drafts d WHERE source_ms>0`
 
 var reviewStatuses = []string{"running", "pending", "handled", "silent", "terminated", "failed"}
 var workStatuses = []string{"pending_approval", "running", "done", "terminated", "failed"}
@@ -212,7 +219,7 @@ func reviewCTE(workHistory bool) string {
 		outcome = `CASE WHEN r.status='pending_approval' AND a.status IN ('expired','rejected','cancelled','ignored') THEN 'cancelled'
 			WHEN r.status='pending_approval' AND a.status='approved' THEN 'running' ELSE r.status END`
 	}
-	return `WITH records AS (` + source + `), review AS (
+	return `WITH records AS (` + source + `), reviews AS (
 		SELECT r.*, coalesce(a.status,'') AS approval_state,coalesce(a.decided_at,0) AS decided_at,
 		coalesce(a.expires_at,0) AS approval_expires, coalesce(a.scope,'') AS approval_scope,
 		CASE WHEN a.decided_by='console' THEN '控制台' WHEN a.decided_by<>'' THEN '本人' ELSE '' END AS approval_actor,` + outcome + ` AS outcome, ` + note + ` AS detail
@@ -220,8 +227,15 @@ func reviewCTE(workHistory bool) string {
 			SELECT action_id,bot_id,decided_at,expires_at,decided_by,` + approvalStatus + ` AS status,
 				CASE WHEN json_valid(payload_json) THEN coalesce(nullif(json_extract(payload_json,'$.target'),''),summary) ELSE summary END AS scope FROM approvals
 		) a ON a.action_id=r.approval_id AND a.bot_id=r.bot_id
+	), review AS (
+	 SELECT *, CASE WHEN chat_id LIKE 'dt:%' THEN substr(chat_id,4) ELSE chat_id END AS chat_key,
+	 COALESCE(NULLIF(trigger_message_id,''),record_id) AS message_key FROM reviews
 	) `
 }
+
+// 同一原消息按身份独立保存。待处理的入口优先展示，按来源筛选时仍能查看另一入口的结果。
+const reviewPriority = `CASE outcome WHEN 'pending' THEN 1 WHEN 'running' THEN 2 WHEN 'failed' THEN 3 WHEN 'handled' THEN 4 WHEN 'terminated' THEN 5 ELSE 6 END, source ASC,record_id DESC`
+const reviewGroup = "bot_id,chat_key,message_key"
 
 func (s *Store) countStatuses(counts map[string]int, query string, args []any) error {
 	rows, err := s.db.Query(query, args...)
@@ -250,9 +264,13 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 	cte := reviewCTE(f.WorkID != "")
 	if f.WorkID == "" {
 		out.Counts = newStatusCounts(reviewStatuses)
-		cte += reviewDisplay
+		cte += reviewDisplay + `, annotated AS (
+		 SELECT *,json_group_array(json_object('source',source,'status',outcome,'route',route,'note',detail,
+		  'work_id',work_id,'approval_id',approval_id,'approval_state',approval_state,'model',model_label,'delivered',replied_at,'reply',CASE WHEN replied_at>0 THEN reply_text ELSE '' END)) OVER (PARTITION BY ` + reviewGroup + `) receipts
+		 FROM displayed
+		) `
 	} else {
-		cte += `, displayed AS (SELECT *,trigger_text display_text,'' initial_text,0 is_card,0 card_updated_at,0 has_topic FROM review) `
+		cte += `, displayed AS (SELECT *,'[]' receipts,trigger_text display_text,'' initial_text,0 is_card,0 card_updated_at,0 has_topic FROM review) `
 	}
 	where := " WHERE 1=1"
 	var args []any
@@ -280,7 +298,13 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		where += " AND instr(lower(t.sender_name||' '||t.chat_name||' '||t.display_text||' '||t.initial_text||' '||t.reply_text||' '||t.work_id||' '||t.approval_id||' '||t.record_id||' '||t.detail),?)>0"
 		args = append(args, strings.ToLower(f.Query))
 	}
-	if err := s.countStatuses(out.Counts, cte+"SELECT t.outcome,count(*) FROM displayed t"+where+" GROUP BY 1", args); err != nil {
+	if f.WorkID == "" {
+		cte += `, matched AS (SELECT *,row_number() OVER(PARTITION BY ` + reviewGroup + ` ORDER BY ` + reviewPriority + `) AS pick FROM annotated t` + where + `) `
+		where = " WHERE t.pick=1"
+	} else {
+		cte += ", matched AS (SELECT * FROM displayed) "
+	}
+	if err := s.countStatuses(out.Counts, cte+"SELECT t.outcome,count(*) FROM matched t"+where+" GROUP BY 1", args); err != nil {
 		return out, err
 	}
 	if f.Status != "" {
@@ -295,7 +319,7 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 	t.trigger_message_id,t.display_text,t.initial_text,t.route,t.outcome,t.reply_text,t.reaction,t.detail,t.model_label,t.work_id,t.backend,t.approval_id,t.duration_ms,t.replied_at,
 	t.approval_state,t.decided_at,t.approval_expires,t.approval_scope,t.approval_actor,t.media_json,t.source,t.is_card,t.card_updated_at,t.has_topic,
 	EXISTS(SELECT 1 FROM work_sessions w WHERE w.work_id=t.work_id AND w.bot_id=t.bot_id AND w.status!='closed')
-	FROM displayed t`+where+
+	,t.receipts FROM matched t`+where+
 		" ORDER BY t.created_at DESC,t.record_id DESC LIMIT ?", append(args, f.Limit+1)...)
 	if err != nil {
 		return out, err
@@ -307,9 +331,12 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 			break
 		}
 		var m MessageRecord
-		var media string
-		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.InitialText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &m.ApprovalExpires, &m.ApprovalScope, &m.ApprovalActor, &media, &m.Source, &m.IsCard, &m.CardUpdatedAt, &m.HasTopic, &m.WorkOpen); err != nil {
+		var media, receipts string
+		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.InitialText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &m.ApprovalExpires, &m.ApprovalScope, &m.ApprovalActor, &media, &m.Source, &m.IsCard, &m.CardUpdatedAt, &m.HasTopic, &m.WorkOpen, &receipts); err != nil {
 			return out, err
+		}
+		if f.WorkID == "" {
+			m.Receipts = json.RawMessage(receipts)
 		}
 		if err := json.Unmarshal([]byte(media), &m.Media); err != nil {
 			return out, err
@@ -399,7 +426,6 @@ const personalWorkSummary = `CASE
 	WHEN draft_text<>'' AND status='failed' AND error_text LIKE '服务中断%' THEN '已完成，回复送达情况待核实'
 	WHEN draft_text<>'' AND status='failed' THEN '已完成，回复未送达'
 	WHEN draft_text<>'' THEN '已完成，等待确认回复'
-	WHEN status='failed' AND route_kind='read' AND analysis_summary LIKE '证据校验未通过：%' THEN analysis_summary
 	WHEN status='failed' THEN '执行异常，请查看对话审查'
 	WHEN status IN ('cancelled','silent','ignored') THEN '执行已终止'
 	ELSE '正在执行' END`
@@ -551,9 +577,12 @@ func (s *Store) WorkEvents(botID, workID string) ([]WorkEvent, error) {
 
 // 同一话题可能包含多个任务，优先使用直接回复的那一轮定位事项。
 func (s *Store) FindQuotedWork(botID, chatID, mid string) (*WorkItem, error) {
-	row := s.db.QueryRow(`SELECT `+workItemCols+` FROM work_sessions WHERE bot_id=? AND source_chat_id=? AND status!='closed' AND work_id=(
-	SELECT work_id FROM conversation_turns WHERE bot_id=? AND chat_id=? AND work_id!='' AND (trigger_message_id=? OR sent_message_id=?) ORDER BY created_at DESC LIMIT 1)`, botID, chatID, botID, chatID, mid, mid)
+	row := s.db.QueryRow(`SELECT `+workItemCols+` FROM work_sessions WHERE bot_id=? AND source_chat_id=? AND work_id=(
+	SELECT work_id FROM conversation_turns WHERE bot_id=? AND chat_id=? AND work_id!='' AND in_context=1 AND (trigger_message_id=? OR sent_message_id=?) ORDER BY created_at DESC LIMIT 1)`, botID, chatID, botID, chatID, mid, mid)
 	item, err := scanWorkItem(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -568,40 +597,26 @@ func (s *Store) HistoryResetMS(botID, chatID, thread string) (int64, error) {
 }
 
 // ExcludeRecalledTurn 防止撤回消息在短期撤回标记过期后被本地历史补回。
-func (s *Store) ExcludeRecalledTurn(botID, chatID, mid string) error {
-	_, err := s.db.Exec(`UPDATE conversation_turns SET in_context=0 WHERE bot_id=? AND chat_id=? AND (trigger_message_id=? OR sent_message_id=?)`, botID, chatID, mid, mid)
-	return err
-}
-
-// RecentTurns 仅同步用户可见且已成功送达的轮次。事项用 work_id 隔离，普通对话按会话及话题隔离。
-func (s *Store) RecentTurns(botID, chatID, thread, workID string, after, before float64, limit int) []MessageRecord {
-	query := `SELECT sender_name,trigger_text,reply_text,route,trigger_message_id,sent_message_id,created_at,replied_at FROM conversation_turns
-		WHERE bot_id=? AND chat_id=? AND in_context=1 AND status='done' AND replied_at>? AND replied_at<?`
-	args := []any{botID, chatID, after, before}
-	if workID != "" {
-		query += " AND work_id=?"
-		args = append(args, workID)
-	} else {
-		query += " AND thread_key=?"
-		args = append(args, thread)
+func (s *Store) ExcludeRecalledTurn(botID, chatID, mid string) (workID string, err error) {
+	// 与撤回同步查明进程和审批归属，避免旧上下文从仍存活的执行者中重新出现。
+	var approval string
+	err = s.db.QueryRow(`UPDATE conversation_turns SET in_context=0
+		WHERE bot_id=? AND chat_id=? AND (trigger_message_id=? OR sent_message_id=?)
+		RETURNING work_id,approval_id`, botID, chatID, mid, mid).Scan(&workID, &approval)
+	if err == sql.ErrNoRows {
+		return "", nil
 	}
-	rows, err := s.db.Query(query+" ORDER BY replied_at DESC,record_id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
-		return nil
+		return "", err
 	}
-	defer rows.Close()
-	var turns []MessageRecord
-	for rows.Next() {
-		var t MessageRecord
-		if err := rows.Scan(&t.SenderName, &t.TriggerText, &t.ReplyText, &t.Route, &t.TriggerMessageID, &t.SentMessageID, &t.CreatedAt, &t.RepliedAt); err != nil {
-			return nil
+	if approval != "" {
+		if _, ok, _ := s.DecideApproval(approval, "cancelled", "recall", "原消息已撤回", ""); ok {
+			s.CancelPendingWrite(approval)
 		}
-		turns = append(turns, t)
 	}
-	return turns
+	return workID, nil
 }
 
-// 只允许按对话记录和附件序号读取服务端保存的图片。
 func (s *Store) TurnImage(botID, recordID string, index int) (string, error) {
 	var path string
 	table := "conversation_turns"
@@ -611,4 +626,12 @@ func (s *Store) TurnImage(botID, recordID string, index int) (string, error) {
 	err := s.db.QueryRow(`SELECT json_extract(m.value,'$.path') FROM `+table+` t,json_each(t.media_json) m
 	WHERE t.bot_id=? AND t.record_id=? AND m.key=? AND json_extract(m.value,'$.image')=1`, botID, recordID, index).Scan(&path)
 	return path, err
+}
+
+func (s *Store) MarkQueued(bot, mid string) error {
+	_, e := s.db.Exec(`UPDATE intent_events SET note='补充已排队，等待当前工作完成' WHERE bot_id=? AND trigger_message_id=? AND source='bot' AND status='running'`, bot, mid)
+	if e == nil {
+		s.Publish("message_updated", mid)
+	}
+	return e
 }

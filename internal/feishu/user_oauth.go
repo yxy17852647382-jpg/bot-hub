@@ -712,7 +712,7 @@ func (s *UserOAuthStore) ListConversationAsUser(ctx context.Context, token, bran
 			}
 		}
 		next, _ := data["page_token"].(string)
-		if beforeMs <= 0 || earlier >= im.HistoryLimit || data["has_more"] != true || next == "" {
+		if beforeMs <= 0 || earlier >= limit || data["has_more"] != true || next == "" {
 			break
 		}
 		q.Set("page_token", next)
@@ -741,7 +741,7 @@ func (s *UserOAuthStore) DownloadAttachmentsAsUser(ctx context.Context, token, b
 		return nil
 	}
 	_, openBase := oauthDomains(brand)
-	return downloadAttachmentsWith(ctx, messageID, msgType, contentRaw, destRoot, func(ctx context.Context, mid, fileKey, resType string) (io.ReadCloser, error) {
+	return downloadAttachmentsWith(ctx, messageID, msgType, contentRaw, filepath.Join(destRoot, "personal"), func(ctx context.Context, mid, fileKey, resType string) (io.ReadCloser, error) {
 		u := fmt.Sprintf("%s/open-apis/im/v1/messages/%s/resources/%s?type=%s",
 			openBase, url.PathEscape(mid), url.PathEscape(fileKey), url.QueryEscape(resType))
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -777,7 +777,7 @@ type UserChatMeta struct {
 func (s *UserOAuthStore) GetChatMetaAsUser(ctx context.Context, token, brand, chatID string) (UserChatMeta, error) {
 	cid := strings.TrimSpace(chatID)
 	if cid == "" || strings.HasPrefix(cid, "open:") || strings.HasPrefix(cid, "dt:") {
-		return UserChatMeta{ChatID: cid}, nil
+		return UserChatMeta{ChatID: cid}, fmt.Errorf("缺少可核对的飞书会话")
 	}
 	_, openBase := oauthDomains(brand)
 	u := openBase + "/open-apis/im/v1/chats/" + url.PathEscape(cid)
@@ -788,7 +788,10 @@ func (s *UserOAuthStore) GetChatMetaAsUser(ctx context.Context, token, brand, ch
 	data, _ := res["data"].(map[string]any)
 	mode, _ := data["chat_mode"].(string)
 	name, _ := data["name"].(string)
-	ext, _ := data["external"].(bool)
+	ext, known := data["external"].(bool)
+	if !known {
+		return UserChatMeta{ChatID: cid}, fmt.Errorf("无法确认飞书会话归属")
+	}
 	return UserChatMeta{
 		ChatID:   cid,
 		ChatMode: mode,
@@ -922,7 +925,7 @@ func (s *UserOAuthStore) ResolveGroupMentionsAsUser(ctx context.Context, token, 
 		return text
 	}
 	_, openBase := oauthDomains(brand)
-	roster := make(map[string]string)
+	members := make(map[string]string)
 	pageToken := ""
 	for page := 0; page < 3; page++ {
 		u := openBase + "/open-apis/im/v1/chats/" + url.PathEscape(cid) + "/members/list?member_id_type=open_id&page_size=100"
@@ -946,7 +949,7 @@ func (s *UserOAuthStore) ResolveGroupMentionsAsUser(ctx context.Context, token, 
 				id = strings.TrimSpace(id)
 				name = strings.TrimSpace(name)
 				if id != "" && name != "" && id != selfOpenID && !strings.HasPrefix(name, "ou_") {
-					roster[name] = id
+					members[id] = name
 				}
 			}
 		}
@@ -957,6 +960,7 @@ func (s *UserOAuthStore) ResolveGroupMentionsAsUser(ctx context.Context, token, 
 		}
 		pageToken = strings.TrimSpace(nextToken)
 	}
+	roster := im.UniqueMentionTargets(members, selfOpenID)
 	if len(roster) == 0 {
 		return text
 	}

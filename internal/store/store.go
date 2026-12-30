@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
@@ -20,6 +21,7 @@ type Event struct {
 }
 
 type Store struct {
+	Sessions *session.Manager
 	DBPath   string
 	StateDir string
 	db       *sql.DB
@@ -49,6 +51,17 @@ func Open(dbPath string) (*Store, error) {
 	if err := s.initSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	s.Sessions, err = session.New(db)
+	if err == nil {
+		err = s.Sessions.InitMemory()
+	}
+	if err == nil {
+		err = s.Sessions.InitRuntime()
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("初始化会话存储失败: %w", err)
 	}
 	return s, nil
 }
@@ -87,16 +100,7 @@ func (s *Store) Publish(eventType string, data any) {
 	s.subMu.RUnlock()
 }
 
-func (s *Store) initSchema() error {
-	stmts := []string{
-		reviewCardSchema,
-		`CREATE TABLE IF NOT EXISTS history_resets (
-			bot_id TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', thread_key TEXT NOT NULL DEFAULT '',
-			reset_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot_id,chat_id,thread_key)
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_feishu_review_due ON feishu_review(next_at) WHERE next_at>0`,
-		`CREATE INDEX IF NOT EXISTS idx_feishu_review_root ON feishu_review(bot_id,chat_id,root_id)`,
-		`CREATE TABLE IF NOT EXISTS intent_events (
+const intentSchema = `CREATE TABLE IF NOT EXISTS intent_events (
 			record_id TEXT PRIMARY KEY,
 			source TEXT NOT NULL DEFAULT 'bot',
 			created_at REAL NOT NULL DEFAULT 0,
@@ -114,8 +118,61 @@ func (s *Store) initSchema() error {
 			reply_text TEXT NOT NULL DEFAULT '',
 			replied_at REAL NOT NULL DEFAULT 0,
 			media_json TEXT NOT NULL DEFAULT '[]',
-			UNIQUE(bot_id,trigger_message_id)
-		);`,
+			UNIQUE(bot_id,source,chat_id,trigger_message_id)
+		);`
+
+// 旧版的唯一键会使先到的一路被另一身份覆盖。按列复制，兼容历史库的列顺序。
+func (s *Store) splitReceipts() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var schema string
+	err = tx.QueryRow("SELECT sql FROM sqlite_master WHERE type='table' AND name='intent_events'").Scan(&schema)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.Contains(strings.ReplaceAll(schema, " ", ""), "UNIQUE(bot_id,source,chat_id,trigger_message_id)") {
+		return nil
+	}
+	const cols = "record_id,source,created_at,bot_id,chat_id,chat_name,chat_type,sender_name,is_owner,trigger_message_id,trigger_text,route,status,note,reply_text,replied_at,media_json"
+	for _, stmt := range []string{"ALTER TABLE intent_events RENAME TO intent_before_split", intentSchema, "INSERT INTO intent_events (" + cols + ") SELECT " + cols + " FROM intent_before_split", "DROP TABLE intent_before_split"} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("更新收件记录身份范围：%w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) initSchema() error {
+	if err := s.splitReceipts(); err != nil {
+		return err
+	}
+	stmts := []string{
+		reviewCardSchema,
+		`CREATE TABLE IF NOT EXISTS relay_bindings(
+		 platform TEXT NOT NULL,chat_id TEXT NOT NULL,bot_id TEXT NOT NULL,app_id TEXT NOT NULL,owner_id TEXT NOT NULL,
+		 PRIMARY KEY(platform,chat_id,bot_id))`,
+		`CREATE TABLE IF NOT EXISTS relay_requests(
+		 work_id TEXT NOT NULL,source_id TEXT NOT NULL,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,
+		 target_id TEXT NOT NULL,status TEXT NOT NULL,updated_at REAL NOT NULL,
+		 PRIMARY KEY(source_id,chat_id,message_id,target_id))`,
+
+		`CREATE TABLE IF NOT EXISTS work_handoff_log (
+			work_id TEXT NOT NULL, orca_id TEXT NOT NULL, seq INTEGER NOT NULL,
+			body TEXT NOT NULL, partial INTEGER NOT NULL, PRIMARY KEY(work_id,orca_id,seq)
+		)`,
+		`CREATE TABLE IF NOT EXISTS history_resets (
+			bot_id TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', thread_key TEXT NOT NULL DEFAULT '',
+			reset_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot_id,chat_id,thread_key)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_feishu_review_due ON feishu_review(next_at) WHERE next_at>0`,
+		`CREATE INDEX IF NOT EXISTS idx_feishu_review_root ON feishu_review(bot_id,chat_id,root_id)`,
+		intentSchema,
 		`CREATE INDEX IF NOT EXISTS idx_intent_message ON intent_events(trigger_message_id,chat_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_intent_created ON intent_events(created_at DESC,record_id DESC);`,
 		`CREATE TABLE IF NOT EXISTS conversation_turns (
@@ -145,7 +202,7 @@ func (s *Store) initSchema() error {
 			session_id TEXT NOT NULL DEFAULT '',
 			approval_id TEXT NOT NULL DEFAULT '',
 			duration_ms INTEGER NOT NULL DEFAULT 0,
-			bot_id TEXT NOT NULL DEFAULT 'main'
+			bot_id TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_turns_created ON conversation_turns(created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_turn_trigger ON conversation_turns(trigger_message_id);`,
@@ -180,7 +237,7 @@ func (s *Store) initSchema() error {
 			status TEXT NOT NULL DEFAULT 'running',
 			created_at REAL NOT NULL,
 			updated_at REAL NOT NULL,
-			bot_id TEXT NOT NULL DEFAULT 'main'
+			bot_id TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_work_sessions_updated ON work_sessions(updated_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_work_sessions_thread ON work_sessions(bot_id, source_chat_id, source_thread_key);`,
@@ -206,7 +263,7 @@ func (s *Store) initSchema() error {
 			backend TEXT NOT NULL DEFAULT '',
 			session_id TEXT NOT NULL DEFAULT '',
 			created_at REAL NOT NULL,
-			bot_id TEXT NOT NULL DEFAULT 'main'
+			bot_id TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS todos (
 			todo_id TEXT PRIMARY KEY,
@@ -226,21 +283,21 @@ func (s *Store) initSchema() error {
 			created_at REAL NOT NULL,
 			updated_at REAL NOT NULL,
 			completed_at REAL,
-			bot_id TEXT NOT NULL DEFAULT 'main'
+			bot_id TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS processed_batches (
 			batch_id TEXT PRIMARY KEY,
 			chat_id TEXT NOT NULL,
 			created_at REAL NOT NULL,
-			bot_id TEXT NOT NULL DEFAULT 'main'
+			bot_id TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS scheduled_jobs (
 			job_id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
 			enabled INTEGER NOT NULL DEFAULT 1,
-			bot_id TEXT NOT NULL DEFAULT 'main',
+			bot_id TEXT NOT NULL DEFAULT '',
 			cron_expr TEXT NOT NULL,
-			timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+			timezone TEXT NOT NULL DEFAULT '',
 			prompt TEXT NOT NULL,
 			access TEXT NOT NULL DEFAULT 'read',
 			agent_override TEXT NOT NULL DEFAULT '',
@@ -265,7 +322,7 @@ func (s *Store) initSchema() error {
 			run_id TEXT PRIMARY KEY,
 			job_id TEXT NOT NULL,
 			job_name TEXT NOT NULL DEFAULT '',
-			bot_id TEXT NOT NULL DEFAULT 'main',
+			bot_id TEXT NOT NULL DEFAULT '',
 			trigger_kind TEXT NOT NULL DEFAULT 'schedule',
 			scheduled_for REAL,
 			status TEXT NOT NULL DEFAULT 'running',
@@ -290,7 +347,7 @@ func (s *Store) initSchema() error {
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			enabled INTEGER NOT NULL DEFAULT 0,
 			poll_interval_seconds INTEGER NOT NULL DEFAULT 30,
-			default_bot_id TEXT NOT NULL DEFAULT 'main',
+			default_bot_id TEXT NOT NULL DEFAULT '',
 			dm_enabled INTEGER NOT NULL DEFAULT 1,
 			group_at_enabled INTEGER NOT NULL DEFAULT 1,
 			ignore_at_all INTEGER NOT NULL DEFAULT 1,
@@ -329,7 +386,7 @@ func (s *Store) initSchema() error {
 			reply_target_message_id TEXT NOT NULL DEFAULT '',
 			trigger_text TEXT NOT NULL DEFAULT '',
 			context_preview TEXT NOT NULL DEFAULT '',
-			bot_id TEXT NOT NULL DEFAULT 'main',
+			bot_id TEXT NOT NULL DEFAULT '',
 			bot_name TEXT NOT NULL DEFAULT 'BotHub',
 			route_kind TEXT NOT NULL DEFAULT '',
 			plan_json TEXT NOT NULL DEFAULT '',
@@ -375,6 +432,9 @@ func (s *Store) initSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN missed_grace_minutes INTEGER NOT NULL DEFAULT 720`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN fast_override INTEGER NOT NULL DEFAULT -1`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_job_runs ADD COLUMN delivered_json TEXT NOT NULL DEFAULT '[]'`)
+	if _, err := s.db.Exec(`ALTER TABLE conversation_turns ADD COLUMN completed_at REAL NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return err
+	}
 	for _, col := range []string{"is_external INTEGER NOT NULL DEFAULT 0", "route_kind TEXT NOT NULL DEFAULT ''", "plan_json TEXT NOT NULL DEFAULT ''", "topic_key TEXT NOT NULL DEFAULT ''", "source_ms INTEGER NOT NULL DEFAULT 0", "write_id TEXT NOT NULL DEFAULT ''", "model_label TEXT NOT NULL DEFAULT ''"} {
 		if _, err := s.db.Exec("ALTER TABLE personal_drafts ADD COLUMN " + col); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return err
@@ -401,44 +461,49 @@ type TurnMedia struct {
 }
 
 type MessageRecord struct {
-	InitialText      string      `json:"initial_text,omitempty"`
-	IsCard           bool        `json:"is_card,omitempty"`
-	CardUpdatedAt    float64     `json:"card_updated_at,omitempty"`
-	HasTopic         bool        `json:"has_topic,omitempty"`
-	Platform         string      `json:"platform,omitempty"`
-	Source           string      `json:"source"`
-	Media            []TurnMedia `json:"media,omitempty"`
-	ThreadKey        string      `json:"thread_key"`
-	SentMessageID    string      `json:"sent_message_id"`
-	RepliedAt        float64     `json:"replied_at"`
-	ApprovalState    string      `json:"approval_state,omitempty"`
-	ApprovalScope    string      `json:"approval_scope,omitempty"`
-	ApprovalExpires  float64     `json:"approval_expires,omitempty"`
-	ApprovalActor    string      `json:"approval_actor,omitempty"`
-	DecidedAt        float64     `json:"decided_at,omitempty"`
-	RecordID         string      `json:"record_id"`
-	CreatedAt        float64     `json:"created_at"`
-	ChatID           string      `json:"chat_id"`
-	ChatName         string      `json:"chat_name"`
-	ChatType         string      `json:"chat_type"`
-	SenderOpenID     string      `json:"sender_open_id"`
-	SenderName       string      `json:"sender_name"`
-	IsOwner          bool        `json:"is_owner"`
-	TriggerMessageID string      `json:"trigger_message_id"`
-	TriggerText      string      `json:"trigger_text"`
-	Route            string      `json:"route"`
-	Status           string      `json:"status"`
-	ReplyText        string      `json:"reply_text"`
-	Reaction         string      `json:"reaction"`
-	Note             string      `json:"note"`
-	ModelLabel       string      `json:"model_label"`
-	WorkID           string      `json:"work_id"`
-	WorkOpen         bool        `json:"work_open,omitempty"`
-	Backend          string      `json:"backend"`
-	SessionID        string      `json:"session_id"`
-	ApprovalID       string      `json:"approval_id"`
-	DurationMs       int64       `json:"duration_ms"`
-	BotID            string      `json:"bot_id"`
+	Receipts         json.RawMessage  `json:"receipts,omitempty"`
+	MainConversation string           `json:"-"`
+	MemoryEntry      session.Entry    `json:"-"`
+	Inbound          *session.Pending `json:"-"`
+	InitialText      string           `json:"initial_text,omitempty"`
+	IsCard           bool             `json:"is_card,omitempty"`
+	CardUpdatedAt    float64          `json:"card_updated_at,omitempty"`
+	HasTopic         bool             `json:"has_topic,omitempty"`
+	Platform         string           `json:"platform,omitempty"`
+	Source           string           `json:"source"`
+	Media            []TurnMedia      `json:"media,omitempty"`
+	ThreadKey        string           `json:"thread_key"`
+	SentMessageID    string           `json:"sent_message_id"`
+	CompletedAt      float64          `json:"completed_at"`
+	RepliedAt        float64          `json:"replied_at"`
+	ApprovalState    string           `json:"approval_state,omitempty"`
+	ApprovalScope    string           `json:"approval_scope,omitempty"`
+	ApprovalExpires  float64          `json:"approval_expires,omitempty"`
+	ApprovalActor    string           `json:"approval_actor,omitempty"`
+	DecidedAt        float64          `json:"decided_at,omitempty"`
+	RecordID         string           `json:"record_id"`
+	CreatedAt        float64          `json:"created_at"`
+	ChatID           string           `json:"chat_id"`
+	ChatName         string           `json:"chat_name"`
+	ChatType         string           `json:"chat_type"`
+	SenderOpenID     string           `json:"sender_open_id"`
+	SenderName       string           `json:"sender_name"`
+	IsOwner          bool             `json:"is_owner"`
+	TriggerMessageID string           `json:"trigger_message_id"`
+	TriggerText      string           `json:"trigger_text"`
+	Route            string           `json:"route"`
+	Status           string           `json:"status"`
+	ReplyText        string           `json:"reply_text"`
+	Reaction         string           `json:"reaction"`
+	Note             string           `json:"note"`
+	ModelLabel       string           `json:"model_label"`
+	WorkID           string           `json:"work_id"`
+	WorkOpen         bool             `json:"work_open,omitempty"`
+	Backend          string           `json:"backend"`
+	SessionID        string           `json:"session_id"`
+	ApprovalID       string           `json:"approval_id"`
+	DurationMs       int64            `json:"duration_ms"`
+	BotID            string           `json:"bot_id"`
 }
 
 func NewRecordID() string { return newShortID("M") }
@@ -451,7 +516,7 @@ func (s *Store) SaveMessage(m MessageRecord) error {
 		m.CreatedAt = nowFloat()
 	}
 	if m.BotID == "" {
-		m.BotID = "main"
+		return fmt.Errorf("缺少机器人标识")
 	}
 	isOwn := 0
 	if m.IsOwner {
@@ -482,7 +547,7 @@ func (s *Store) SaveMessage(m MessageRecord) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`DELETE FROM intent_events WHERE trigger_message_id=? AND (bot_id=? OR (source='personal' AND chat_id=?))`, m.TriggerMessageID, m.BotID, m.ChatID); err != nil {
+	if _, err = tx.Exec(`DELETE FROM intent_events WHERE trigger_message_id=? AND bot_id=? AND source='bot' AND chat_id=?`, m.TriggerMessageID, m.BotID, m.ChatID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err == nil {
@@ -491,9 +556,117 @@ func (s *Store) SaveMessage(m MessageRecord) error {
 	return err
 }
 
+func (s *Store) CommitWorkExecution(m MessageRecord, w WorkItem) error {
+	if m.BotID == "" || m.WorkID == "" || m.RecordID == "" || m.TriggerMessageID == "" {
+		return fmt.Errorf("提交工作结果缺少匹配键")
+	}
+	rcBytes, err := json.Marshal(w.RawContext)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`UPDATE conversation_turns
+		SET status=?, reply_text=?, note=?, model_label=?, backend=?, session_id=?, duration_ms=?, completed_at=?, thread_key=?
+		WHERE record_id=? AND bot_id=? AND work_id=? AND chat_id=? AND sender_open_id=? AND trigger_message_id=? AND status='running'`,
+		m.Status, m.ReplyText, m.Note, m.ModelLabel, m.Backend, m.SessionID, m.DurationMs, m.CompletedAt, m.ThreadKey,
+		m.RecordID, m.BotID, m.WorkID, m.ChatID, m.SenderOpenID, m.TriggerMessageID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return fmt.Errorf("运行中记录不存在或状态已变化")
+	}
+
+	wRes, err := tx.Exec(`UPDATE work_sessions
+		SET status=?, access=?, summary=?, session_id=?, engine=?, raw_context_json=?, updated_at=?
+		WHERE work_id=? AND bot_id=? AND status!='closed' AND taken_over=0`,
+		w.Status, w.Access, w.Summary, w.SessionID, w.Engine, string(rcBytes), nowFloat(),
+		m.WorkID, m.BotID,
+	)
+	if err != nil {
+		return err
+	}
+	if wn, err := wRes.RowsAffected(); err != nil {
+		return err
+	} else if wn != 1 {
+		return fmt.Errorf("事项不存在、已接管或已关闭")
+	}
+
+	if m.ApprovalID != "" {
+		approval, err := tx.Exec(`UPDATE approvals SET work_id=?,result_text=?
+			WHERE action_id=? AND bot_id=? AND action_type='work_write' AND status='approved'
+			AND chat_id=? AND requester_open_id=? AND trigger_message_id=?`,
+			m.WorkID, w.Summary, m.ApprovalID, m.BotID, m.ChatID, m.SenderOpenID, m.TriggerMessageID)
+		if err != nil {
+			return err
+		}
+		if n, err := approval.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("批准单与工作不匹配")
+		}
+	}
+	if _, err = tx.Exec(`DELETE FROM intent_events WHERE trigger_message_id=? AND bot_id=? AND source='bot' AND chat_id=?`, m.TriggerMessageID, m.BotID, m.ChatID); err != nil {
+		return err
+	}
+	if m.MainConversation != "" && m.CompletedAt > 0 {
+		if err = session.RecordTx(tx, m.MainConversation, m.MemoryEntry); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.Publish("message_saved", m.RecordID)
+	s.Publish("work_item_updated", m.WorkID)
+	return nil
+}
+
+func (s *Store) UpdateWorkTurnDelivery(botID, workID, recordID, triggerMessageID, status, sentMessageID string, repliedAt float64, note string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`UPDATE conversation_turns SET status=?,sent_message_id=?,replied_at=?,note=?
+		WHERE record_id=? AND bot_id=? AND work_id=? AND trigger_message_id=? AND replied_at=0`,
+		status, sentMessageID, repliedAt, note, recordID, botID, workID, triggerMessageID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if sentMessageID != "" && repliedAt > 0 {
+		if _, err = tx.Exec(`UPDATE work_sessions SET sent_message_id=? WHERE work_id=? AND bot_id=? AND status!='closed'`, sentMessageID, workID, botID); err != nil {
+			return err
+		}
+	}
+	if status == "done" && repliedAt > 0 {
+		if _, err = tx.Exec(`UPDATE session_history SET delivered=1 WHERE message_id=? AND work_id=? AND recalled=0 AND conversation_id IN(SELECT id FROM session_conversations WHERE bot_id=?)`, triggerMessageID, workID, botID); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.Publish("message_saved", recordID)
+	if sentMessageID != "" {
+		s.Publish("work_item_updated", workID)
+	}
+	return nil
+}
+
 func (s *Store) CountMessages() int {
 	var cnt int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM (` + allReview + `)`).Scan(&cnt)
+	_ = s.db.QueryRow(reviewCTE(false) + `SELECT COUNT(*) FROM (SELECT 1 FROM review GROUP BY ` + reviewGroup + `)`).Scan(&cnt)
 	return cnt
 }
 
@@ -542,7 +715,7 @@ func (s *Store) CreateWorkItem(w WorkItem) (WorkItem, error) {
 		w.WorkID = newShortID("W")
 	}
 	if w.BotID == "" {
-		w.BotID = "main"
+		return WorkItem{}, fmt.Errorf("缺少机器人标识")
 	}
 	if w.Workspace == "" {
 		w.Workspace = "work"
@@ -611,52 +784,6 @@ const workItemCols = `work_id, title, workspace, project_path, backend, access, 
 
 func (s *Store) GetWorkItem(workID string) (*WorkItem, error) {
 	row := s.db.QueryRow(`SELECT `+workItemCols+` FROM work_sessions WHERE work_id = ?`, workID)
-	w, err := scanWorkItem(row)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &w, nil
-}
-
-func (s *Store) FindWorkItemByThread(botID, chatID, threadKey string) (*WorkItem, error) {
-	if threadKey == "" {
-		return nil, nil
-	}
-	row := s.db.QueryRow(`SELECT `+workItemCols+` FROM work_sessions
-		WHERE bot_id = ? AND source_chat_id = ? AND source_thread_key = ? AND status != 'closed'
-		ORDER BY updated_at DESC LIMIT 1`, botID, chatID, threadKey)
-	w, err := scanWorkItem(row)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &w, nil
-}
-
-// FindLatestActiveP2PWorkItem 查询私聊中最近活跃且未关闭的 WorkItem，用于连续对话续接。
-// 当 maxAge <= 0 时不限制空闲时间（与 cc-connect 默认 reset_on_idle_mins=0 一致，由 /new 手动重置）。
-func (s *Store) FindLatestActiveP2PWorkItem(botID, chatID string, maxAge time.Duration) (*WorkItem, error) {
-	if chatID == "" {
-		return nil, nil
-	}
-	var row *sql.Row
-	if maxAge > 0 {
-		cutoff := float64(time.Now().Add(-maxAge).UnixNano()) / 1e9
-		row = s.db.QueryRow(`SELECT `+workItemCols+` FROM work_sessions
-			WHERE bot_id = ? AND source_chat_id = ? AND visibility_scope = 'owner_only'
-			  AND status != 'closed' AND updated_at >= ?
-			ORDER BY updated_at DESC LIMIT 1`, botID, chatID, cutoff)
-	} else {
-		row = s.db.QueryRow(`SELECT `+workItemCols+` FROM work_sessions
-			WHERE bot_id = ? AND source_chat_id = ? AND visibility_scope = 'owner_only'
-			  AND status != 'closed'
-			ORDER BY updated_at DESC LIMIT 1`, botID, chatID)
-	}
 	w, err := scanWorkItem(row)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -840,7 +967,7 @@ func insertApproval(db interface {
 		a.ActionType = "work_write"
 	}
 	if a.BotID == "" {
-		a.BotID = "main"
+		return Approval{}, fmt.Errorf("缺少机器人标识")
 	}
 	now := nowFloat()
 	if a.CreatedAt == 0 {
@@ -942,6 +1069,20 @@ func (s *Store) ListApprovals(botID, status string, limit int) ([]Approval, erro
 	return out, nil
 }
 
+// 只有原平台消息标识唯一匹配当前机器人的待处理单据时才允许引用操作。
+func (s *Store) PendingCardAction(botID, messageID string) (string, error) {
+	if botID == "" || messageID == "" {
+		return "", nil
+	}
+	var id string
+	err := s.db.QueryRow(`SELECT COALESCE(MIN(id), '') FROM (
+		SELECT action_id AS id FROM approvals WHERE bot_id=? AND card_message_id=? AND status='pending'
+		UNION ALL
+		SELECT draft_id FROM personal_drafts WHERE bot_id=? AND card_message_id=? AND status IN ('pending','approval_needed')
+	) HAVING COUNT(*) <= 1`, botID, messageID, botID, messageID).Scan(&id)
+	return id, err
+}
+
 func (s *Store) UpdateApprovalCard(actionID, cardMessageID string) error {
 	_, err := s.db.Exec(`UPDATE approvals SET card_message_id = ? WHERE action_id = ?`, cardMessageID, actionID)
 	return err
@@ -957,8 +1098,16 @@ func (s *Store) DecideApproval(actionID, newStatus, decidedBy, resultText, workI
 	s.expireStaleApprovals()
 	now := nowFloat()
 	res, err := s.db.Exec(`UPDATE approvals SET status = ?, decided_by = ?, decided_at = ?, result_text = ?, work_id = CASE WHEN ? != '' THEN ? ELSE work_id END
-		WHERE action_id = ? AND status = 'pending' AND (expires_at = 0 OR expires_at > ?)`,
-		newStatus, decidedBy, now, resultText, workID, workID, actionID, now)
+		WHERE action_id = ? AND status = 'pending' AND (expires_at = 0 OR expires_at > ?)
+		AND (?<>'approved' OR trigger_message_id='' OR NOT EXISTS (
+		  SELECT 1 FROM approvals old WHERE old.bot_id=approvals.bot_id AND old.status='approved'
+		  AND old.trigger_message_id=approvals.trigger_message_id AND old.action_type<>approvals.action_type
+		  AND (old.chat_id=approvals.chat_id OR old.chat_id='dt:'||approvals.chat_id OR 'dt:'||old.chat_id=approvals.chat_id)
+		  AND json_extract(old.payload_json,'$.approved_root')=json_extract(approvals.payload_json,'$.approved_root')
+		  AND coalesce(json_extract(old.payload_json,'$.target'),json_extract(old.payload_json,'$.work_target'))=
+		  coalesce(json_extract(approvals.payload_json,'$.target'),json_extract(approvals.payload_json,'$.work_target'))
+		))`,
+		newStatus, decidedBy, now, resultText, workID, workID, actionID, now, newStatus)
 	if err != nil {
 		return nil, false, err
 	}
@@ -968,6 +1117,51 @@ func (s *Store) DecideApproval(actionID, newStatus, decidedBy, resultText, workI
 		s.Publish("approval_updated", a)
 	}
 	return a, n > 0, err
+}
+
+// 只撤销同账号、发起人和目标范围的机器人写入申请。托管审批不经过此路径。
+func (s *Store) CancelPendingWorkApprovals(botID, chatID, sender, thread, workID string, wholeDM bool) (int, bool) {
+	if botID == "" || chatID == "" || sender == "" {
+		return 0, false
+	}
+	query := `SELECT a.action_id FROM approvals a JOIN conversation_turns t
+		ON t.record_id=a.action_id AND t.bot_id=a.bot_id AND t.trigger_message_id=a.trigger_message_id
+		WHERE a.action_type='work_write' AND a.status='pending' AND a.bot_id=? AND a.chat_id=?
+		AND a.requester_open_id=? AND t.status='pending_approval'`
+	args := []any{botID, chatID, sender}
+	if !wholeDM {
+		if workID != "" {
+			query += " AND a.work_id=?"
+			args = append(args, workID)
+		} else {
+			query += " AND t.thread_key=? LIMIT 2"
+			args = append(args, thread)
+		}
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return 0, true
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err != nil || rows.Err() != nil || (!wholeDM && workID == "" && len(ids) > 1) {
+		return 0, true
+	}
+	count := 0
+	for _, id := range ids {
+		if _, ok, _ := s.DecideApproval(id, "cancelled", sender, "请求已停止或重置，未执行写入", ""); ok {
+			s.CancelPendingWrite(id)
+			count++
+		}
+	}
+	return count, false
 }
 
 func (s *Store) CountPendingApprovals(botID string) int {
@@ -1019,9 +1213,6 @@ func (s *Store) CreateTodo(t Todo) (Todo, error) {
 	}
 	if t.SourceChatType == "" {
 		t.SourceChatType = "manual"
-	}
-	if t.BotID == "" {
-		t.BotID = "main"
 	}
 	now := nowFloat()
 	t.CreatedAt = now

@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -133,12 +134,10 @@ func (s *Store) UpsertScheduledJob(j ScheduledJob) (ScheduledJob, error) {
 	if j.JobID == "" {
 		j.JobID = newShortID("CRON")
 	}
-	if j.BotID == "" {
-		j.BotID = "main"
+	if strings.TrimSpace(j.BotID) == "" {
+		return ScheduledJob{}, fmt.Errorf("定时任务缺少机器人")
 	}
-	if j.Timezone == "" {
-		j.Timezone = "Asia/Shanghai"
-	}
+	j.Timezone = strings.TrimSpace(j.Timezone)
 	if j.Access == "" {
 		j.Access = "read"
 	}
@@ -310,13 +309,49 @@ func (s *Store) ToggleScheduledJob(jobID string, enabled bool) error {
 	if enabled {
 		en = 1
 	}
-	_, err := s.db.Exec(`UPDATE scheduled_jobs SET enabled = ?, updated_at = ? WHERE job_id = ?`, en, nowFloat(), jobID)
-	return err
+	res, err := s.db.Exec(`UPDATE scheduled_jobs SET enabled = ?, updated_at = ? WHERE job_id = ?`, en, nowFloat(), jobID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (s *Store) DeleteScheduledJob(jobID string) error {
-	_, err := s.db.Exec(`DELETE FROM scheduled_jobs WHERE job_id = ?`, jobID)
-	return err
+	res, err := s.db.Exec(`DELETE FROM scheduled_jobs WHERE job_id = ?`, jobID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// 只在服务取得监听权后调用。中断时可能已经执行或发送，保留记录但不重放。
+func (s *Store) RecoverScheduledRuns() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := nowFloat()
+	const reason = "服务上次退出时任务仍在运行，执行和送达结果需核实"
+	if _, err = tx.Exec(`UPDATE scheduled_job_runs SET status='error',error_text=?,delivery_summary='状态未知，未重试',finished_at=?
+		WHERE status='running'`, reason, now); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE scheduled_jobs SET last_status='error',last_error=?,last_run_at=?
+		WHERE last_status='running' AND last_run_id IN (SELECT run_id FROM scheduled_job_runs WHERE status='error' AND error_text=?)`, reason, now, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) RecordScheduledJobRun(r ScheduledJobRun) (ScheduledJobRun, error) {
@@ -532,7 +567,6 @@ type PersonalDraft struct {
 func defaultPersonalConfig() PersonalCustodyConfig {
 	return PersonalCustodyConfig{
 		PollIntervalSeconds: 30,
-		DefaultBotID:        "main",
 		DMEnabled:           true,
 		GroupAtEnabled:      true,
 		IgnoreAtAll:         true,
@@ -635,50 +669,6 @@ func (s *Store) ListPersonalRulesFor(platform string) ([]PersonalCustodyRule, er
 		}
 	}
 	return out, nil
-}
-
-// HasBotHandledMessage reports whether any bot has already processed
-// the given trigger_message_id so personal custody does not emit a duplicate reply or draft.
-func (s *Store) HasBotHandledMessage(triggerMessageID string) bool {
-	mid := strings.TrimSpace(triggerMessageID)
-	if mid == "" {
-		return false
-	}
-	var n int
-	err := s.db.QueryRow(
-		`SELECT 1 FROM conversation_turns WHERE trigger_message_id=? LIMIT 1`,
-		mid,
-	).Scan(&n)
-	return err == nil && n == 1
-}
-
-// IsPersonalGroupCovered reports whether personal custody is enabled for group @me
-// and resolves to a non-ignore mode for chatID on platform.
-func (s *Store) IsPersonalGroupCovered(platform, chatID string) bool {
-	isDT := strings.EqualFold(strings.TrimSpace(platform), "dingtalk")
-	plat := "feishu"
-	if isDT {
-		plat = "dingtalk"
-	}
-	pc := s.GetPersonalConfigFor(plat)
-	if !pc.Enabled || !pc.GroupAtEnabled {
-		return false
-	}
-	mode := strings.TrimSpace(pc.DefaultGroupMode)
-	scopedID := strings.TrimSpace(chatID)
-	if isDT && scopedID != "" && !strings.HasPrefix(scopedID, "dt:") {
-		scopedID = "dt:" + scopedID
-	}
-	if scopedID != "" {
-		rules, _ := s.ListPersonalRulesFor(plat)
-		for _, r := range rules {
-			if r.ChatID == scopedID && strings.TrimSpace(r.Mode) != "" {
-				mode = strings.TrimSpace(r.Mode)
-				break
-			}
-		}
-	}
-	return mode != "" && mode != "ignore"
 }
 
 func (s *Store) ListPersonalRules() ([]PersonalCustodyRule, error) {
@@ -880,6 +870,11 @@ func (s *Store) UpdatePersonalDraftStatus(draftID, status, sentText, todoID, err
 	if err == nil {
 		s.Publish("personal_draft_updated", map[string]any{"draft_id": draftID, "status": status})
 	}
+	return err
+}
+
+func (s *Store) UpdatePersonalDraftCard(id, messageID string) error {
+	_, err := s.db.Exec(`UPDATE personal_drafts SET card_message_id=? WHERE draft_id=? AND status='pending'`, messageID, id)
 	return err
 }
 

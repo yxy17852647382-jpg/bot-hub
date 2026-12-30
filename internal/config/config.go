@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,7 +75,12 @@ type ServiceConfig struct {
 
 // AutoStartEnabled reports whether login auto-start is enabled (defaults to true).
 func (c *Config) AutoStartEnabled() bool {
-	return c == nil || c.Service.AutoStart == nil || *c.Service.AutoStart
+	if c == nil {
+		return true
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Service.AutoStart == nil || *c.Service.AutoStart
 }
 
 type FeishuConfig struct {
@@ -145,6 +151,30 @@ func (c *Config) ConsoleSnapshot() ConsoleConfig {
 }
 
 // ProxySnapshot returns a thread-safe value copy of ProxyConfig.
+// 读取时取副本，避免后台处理与控制台热更新共享可变配置。
+func (c *Config) PolicySnapshot() PolicyConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	p := c.Policy
+	p.PrivacyDenyPaths = slices.Clone(p.PrivacyDenyPaths)
+	return p
+}
+func (c *Config) ServiceSnapshot() ServiceConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	s := c.Service
+	if s.AutoStart != nil {
+		v := *s.AutoStart
+		s.AutoStart = &v
+	}
+	return s
+}
+func (c *Config) MemesSnapshot() MemesConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Memes
+}
+
 func (c *Config) ProxySnapshot() ProxyConfig {
 	if c == nil {
 		return ProxyConfig{NoProxy: DefaultNoProxy}
@@ -152,6 +182,61 @@ func (c *Config) ProxySnapshot() ProxyConfig {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.Proxy
+}
+
+// 在配置内部遮盖密钥及角色原文，避免把整份私人配置复制给调用方。
+func (c *Config) RedactPrivateValues(text string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	hide := func(value string) {
+		if value != "" && strings.Contains(text, value) {
+			text = strings.ReplaceAll(text, value, "[REDACTED_SECRET]")
+		}
+	}
+	for _, b := range c.Bots {
+		role := b.customRole()
+		if len(role) >= 8 || text == role {
+			hide(role)
+			if strings.Contains(role, "\n") {
+				hide(strings.ReplaceAll(role, "\n", `\n`))
+			}
+		}
+		if secret := strings.TrimSpace(b.AppSecret); len(secret) >= 8 {
+			hide(secret)
+		}
+	}
+	if secret := strings.TrimSpace(c.Feishu.AppSecret); len(secret) >= 8 {
+		hide(secret)
+	}
+	for _, secret := range []string{c.Console.TunnelToken, c.Memes.MemeCubToken, c.Memes.KlipyAPIKey, c.Memes.RuseoAPIKey, c.Memes.ApiHZKey} {
+		if len(secret) >= 8 {
+			hide(secret)
+		}
+	}
+	hide(c.Console.WebKey)
+	return text
+}
+
+// 隐私路径变化后，已有原生会话不得复用旧的进程权限。
+func (c *Config) PrivacyPaths() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]string(nil), c.Policy.PrivacyDenyPaths...)
+}
+
+// 非主人执行器始终隔离宿主账号、角色与运行记录。用户配置只能增加自己的保护目录。
+func (c *Config) ExecutionPrivacyPaths() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	paths := slices.Clone(c.Policy.PrivacyDenyPaths)
+	paths = append(paths, c.ConfigPath, c.Service.StateDir)
+	if root := c.Service.BotHubRoot; root != "" {
+		paths = append(paths, filepath.Join(root, "backups"), filepath.Join(root, "logs"))
+		for _, bot := range c.Bots {
+			paths = append(paths, filepath.Join(root, "bots", SanitizeBotID(bot.BotID), "ROLE.md"))
+		}
+	}
+	return paths
 }
 
 // BinariesSnapshot returns a thread-safe value copy of BinariesConfig.
@@ -202,11 +287,6 @@ type EnginesConfig struct {
 	WriteModel  string `toml:"write_model" json:"write_model"`
 	WriteEffort string `toml:"write_effort" json:"write_effort"`
 	WriteFast   bool   `toml:"write_fast" json:"write_fast"`
-
-	CasualAgent  string `toml:"casual_agent" json:"casual_agent"`
-	CasualModel  string `toml:"casual_model" json:"casual_model"`
-	CasualEffort string `toml:"casual_effort" json:"casual_effort"`
-	CasualFast   bool   `toml:"casual_fast" json:"casual_fast"`
 }
 
 type BinariesConfig struct {
@@ -410,18 +490,42 @@ type GroupRule struct {
 	Role   string `toml:"role" json:"role"`
 }
 
+// 只接受控制台支持的群策略。未知值不启用跟进、免点名或闲聊。
+func groupRole(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	if !slices.Contains(GroupRoles, value) {
+		return "work_mentions"
+	}
+	return value
+}
+
+// 机器人与托管使用同一份群设置，直接按聊天 ID 查找。
+func (b BotConfig) GroupFor(chatID string) GroupRule {
+	for _, g := range b.Groups {
+		if g.ChatID == chatID {
+			g.Role = groupRole(g.Role, "work_mentions")
+			return g
+		}
+	}
+	return GroupRule{ChatID: chatID, Role: groupRole(b.DefaultGroupRole, "work_follow")}
+}
+
 type MemeWeights struct {
 	Local   int `toml:"local" json:"local"`
 	Memecub int `toml:"memecub" json:"memecub"`
 }
 
 type BotConfig struct {
-	// 旧客户端不传时保留原值，显式传空字符串时清除。
-	RolePrompt       *string      `toml:"role_prompt,omitempty" json:"role_prompt,omitempty"`
+	// 只用于接收新建或旧配置中的初始角色，写入 ROLE.md 后清空。运行时角色不参与序列化。
+	role             string
+	RolePrompt       *string      `toml:"role_prompt,omitempty" json:"-"`
 	BotID            string       `toml:"bot_id" json:"bot_id"`
 	Name             string       `toml:"name" json:"name"`
 	Enabled          *bool        `toml:"enabled,omitempty" json:"enabled"`
-	Platform         string       `toml:"platform" json:"platform"` // "feishu" (default) | "dingtalk"
+	Platform         string       `toml:"platform" json:"platform"` // "feishu" (default) | "dingtalk" | "weixin"
 	Avatar           string       `toml:"avatar" json:"avatar"`
 	IsPrimary        bool         `toml:"is_primary" json:"is_primary"`
 	AppID            string       `toml:"app_id" json:"bot_app_id"`
@@ -452,23 +556,12 @@ type BotConfig struct {
 	WriteModel       string       `toml:"write_model" json:"write_model"`
 	WriteEffort      string       `toml:"write_effort" json:"write_effort"`
 	WriteFast        bool         `toml:"write_fast" json:"write_fast"`
-	CasualAgent      string       `toml:"casual_agent" json:"casual_agent"`
-	CasualModel      string       `toml:"casual_model" json:"casual_model"`
-	CasualEffort     string       `toml:"casual_effort" json:"casual_effort"`
-	CasualFast       bool         `toml:"casual_fast" json:"casual_fast"`
 	NotifyOwnerDM    *bool        `toml:"notify_owner_dm" json:"notify_owner_dm"`
 	ActionTTLSeconds int          `toml:"action_ttl_seconds" json:"action_ttl_seconds"`
 	MemesEnabled     *bool        `toml:"memes_enabled" json:"memes_enabled"`
 	MemeStrategy     string       `toml:"meme_strategy" json:"meme_strategy"`
 	MemeWeights      *MemeWeights `toml:"meme_weights" json:"meme_weights"`
 	Groups           []GroupRule  `toml:"groups" json:"groups"`
-}
-
-func (b BotConfig) RoleText() string {
-	if b.RolePrompt == nil {
-		return ""
-	}
-	return strings.TrimSpace(*b.RolePrompt)
 }
 
 // IsEnabled reports whether this bot is enabled (defaults to true when unset).
@@ -641,9 +734,6 @@ func DefaultConfig() *Config {
 			WriteAgent:   defaultEngine,
 			WriteModel:   defaultModel,
 			WriteEffort:  "high",
-			CasualAgent:  defaultEngine,
-			CasualModel:  defaultModel,
-			CasualEffort: "low",
 		},
 		Binaries: BinariesConfig{
 			Codex:       codexBin,
@@ -703,7 +793,8 @@ func Load(path string) (*Config, error) {
 	}
 	cfg.ConfigPath = path
 	cfg.Normalize()
-	return cfg, nil
+	_, err = cfg.loadRoles()
+	return cfg, err
 }
 
 func withConfigFileLock(configPath string, fn func() error) error {
@@ -757,6 +848,15 @@ func writeConfigBytesAtomic(path string, content []byte) error {
 
 func (c *Config) saveLocked() error {
 	c.normalizeLocked()
+	// 先原子保存私有角色，成功后才移除原配置中的内联值。
+	for i := range c.Bots {
+		b := &c.Bots[i]
+		if b.RolePrompt != nil {
+			if err := c.writeRole(b, *b.RolePrompt); err != nil {
+				return err
+			}
+		}
+	}
 	path := c.ConfigPath
 	if path == "" {
 		path = DefaultConfigPath()
@@ -886,7 +986,8 @@ func (c *Config) buildCandidateFromDiskOrMemLocked(path string) (*Config, error)
 	}
 	diskCfg.ConfigPath = path
 	diskCfg.normalizeLocked()
-	return diskCfg, nil
+	_, err = diskCfg.loadRoles()
+	return diskCfg, err
 }
 
 func (c *Config) Save() error {
@@ -930,7 +1031,11 @@ func (c *Config) EnsurePersisted() error {
 				diskCfg.Console.WebKey = c.Console.WebKey
 			}
 			diskCfg.normalizeLocked()
-			if !hadKey {
+			migrate, err := diskCfg.loadRoles()
+			if err != nil {
+				return err
+			}
+			if !hadKey || migrate {
 				if err := diskCfg.saveLocked(); err != nil {
 					return err
 				}
@@ -1120,9 +1225,7 @@ func (c *Config) normalizeLocked() {
 	if c.Policy.TypingAckEmoji == "" {
 		c.Policy.TypingAckEmoji = "Typing"
 	}
-	if c.Policy.DefaultGroupRole == "" {
-		c.Policy.DefaultGroupRole = "work_follow"
-	}
+	c.Policy.DefaultGroupRole = groupRole(c.Policy.DefaultGroupRole, "work_follow")
 	if c.Memes.Strategy == "" {
 		c.Memes.Strategy = "weighted"
 	}
@@ -1139,7 +1242,6 @@ func (c *Config) normalizeLocked() {
 	c.Engines.RouterAgent = NormalizeEngine(c.Engines.RouterAgent, EngineCodex)
 	c.Engines.ReadAgent = NormalizeEngine(c.Engines.ReadAgent, c.Engines.RouterAgent)
 	c.Engines.WriteAgent = NormalizeEngine(c.Engines.WriteAgent, c.Engines.ReadAgent)
-	c.Engines.CasualAgent = NormalizeEngine(c.Engines.CasualAgent, c.Engines.RouterAgent)
 
 	// Sync a primary bot from top-level [feishu] only when real credentials are configured.
 	if len(c.Bots) == 0 && strings.TrimSpace(c.Feishu.AppID) != "" {
@@ -1173,10 +1275,6 @@ func (c *Config) normalizeLocked() {
 				WriteModel:     c.Engines.WriteModel,
 				WriteEffort:    c.Engines.WriteEffort,
 				WriteFast:      c.Engines.WriteFast,
-				CasualAgent:    c.Engines.CasualAgent,
-				CasualModel:    c.Engines.CasualModel,
-				CasualEffort:   c.Engines.CasualEffort,
-				CasualFast:     c.Engines.CasualFast,
 			},
 		}
 	}
@@ -1191,7 +1289,9 @@ func (c *Config) normalizeLocked() {
 		if strings.TrimSpace(b.Name) == "" {
 			b.Name = b.BotID
 		}
-		if strings.ToLower(strings.TrimSpace(b.Platform)) == "dingtalk" {
+		if strings.EqualFold(strings.TrimSpace(b.Platform), "weixin") {
+			b.Platform = "weixin"
+		} else if strings.ToLower(strings.TrimSpace(b.Platform)) == "dingtalk" {
 			b.Platform = "dingtalk"
 		} else {
 			b.Platform = "feishu"
@@ -1200,13 +1300,6 @@ func (c *Config) normalizeLocked() {
 			if b.Brand == "" {
 				b.Brand = c.Feishu.Brand
 			}
-			// Only inherit legacy top-level [owner].open_id when b belongs to the exact same legacy Feishu AppID.
-			if b.OwnerOpenID == "" && b.AppID != "" && b.AppID == c.Feishu.AppID {
-				b.OwnerOpenID = c.Owner.OpenID
-			}
-		}
-		if b.OwnerName == "" {
-			b.OwnerName = c.Owner.Name
 		}
 		if b.WorkspaceRoot == "" {
 			b.WorkspaceRoot = c.Service.DefaultWorkspace
@@ -1228,12 +1321,9 @@ func (c *Config) normalizeLocked() {
 		if strings.TrimSpace(b.WriteModel) == "" {
 			b.WriteModel = DefaultModelForEngine(b.WriteAgent)
 		}
-		b.CasualAgent = NormalizeEngine(b.CasualAgent, c.Engines.CasualAgent)
-		if strings.TrimSpace(b.CasualModel) == "" {
-			b.CasualModel = DefaultModelForEngine(b.CasualAgent)
-		}
-		if strings.TrimSpace(b.DefaultGroupRole) == "" {
-			b.DefaultGroupRole = c.Policy.DefaultGroupRole
+		b.DefaultGroupRole = groupRole(b.DefaultGroupRole, c.Policy.DefaultGroupRole)
+		for j := range b.Groups {
+			b.Groups[j].Role = groupRole(b.Groups[j].Role, "work_mentions")
 		}
 		if b.NotifyOwnerDM == nil {
 			b.NotifyOwnerDM = boolPtr(c.Policy.ApprovalNotifyMode != "off")
@@ -1352,10 +1442,6 @@ func (c *Config) PrimaryBot() BotConfig {
 		WriteModel:       c.Engines.WriteModel,
 		WriteEffort:      c.Engines.WriteEffort,
 		WriteFast:        c.Engines.WriteFast,
-		CasualAgent:      c.Engines.CasualAgent,
-		CasualModel:      c.Engines.CasualModel,
-		CasualEffort:     c.Engines.CasualEffort,
-		CasualFast:       c.Engines.CasualFast,
 	}
 }
 
@@ -1376,7 +1462,7 @@ func (c *Config) FindBotByPlatformApp(platform, appID string) (BotConfig, bool) 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	plat := strings.ToLower(strings.TrimSpace(platform))
-	if plat != "dingtalk" {
+	if plat != "weixin" && plat != "dingtalk" {
 		plat = "feishu"
 	}
 	appID = strings.TrimSpace(appID)
@@ -1385,7 +1471,7 @@ func (c *Config) FindBotByPlatformApp(platform, appID string) (BotConfig, bool) 
 	}
 	for _, b := range c.Bots {
 		bp := strings.ToLower(strings.TrimSpace(b.Platform))
-		if bp != "dingtalk" {
+		if bp != "weixin" && bp != "dingtalk" {
 			bp = "feishu"
 		}
 		if bp == plat && strings.TrimSpace(b.AppID) == appID {
@@ -1441,8 +1527,6 @@ func (c *Config) NewBotDefaults(botID, name string) BotConfig {
 		Platform:         "feishu",
 		Avatar:           c.pickUnusedAvatar(id + ":" + name),
 		Brand:            c.Feishu.Brand,
-		OwnerOpenID:      "",
-		OwnerName:        c.Owner.Name,
 		WorkspaceRoot:    c.Service.DefaultWorkspace,
 		ConsultProject:   filepath.Join(c.Service.BotHubRoot, "bots", id, "consult"),
 		EnableRead:       true,
@@ -1461,10 +1545,6 @@ func (c *Config) NewBotDefaults(botID, name string) BotConfig {
 		WriteModel:       c.Engines.WriteModel,
 		WriteEffort:      c.Engines.WriteEffort,
 		WriteFast:        c.Engines.WriteFast,
-		CasualAgent:      c.Engines.CasualAgent,
-		CasualModel:      c.Engines.CasualModel,
-		CasualEffort:     c.Engines.CasualEffort,
-		CasualFast:       c.Engines.CasualFast,
 		NotifyOwnerDM:    boolPtr(c.Policy.ApprovalNotifyMode != "off"),
 		ActionTTLSeconds: ttl,
 		MemesEnabled:     boolPtr(c.Memes.Enabled),
@@ -1531,9 +1611,8 @@ func (c *Config) upsertBotLocked(bot BotConfig) {
 	for i := range c.Bots {
 		if c.Bots[i].BotID == bot.BotID {
 			prev := c.Bots[i]
-			if bot.RolePrompt == nil {
-				bot.RolePrompt = prev.RolePrompt
-			}
+			// 编辑模型、群策略或重新绑定同一账号时，保留磁盘中的最新角色。
+			bot.role, bot.RolePrompt = prev.role, prev.RolePrompt
 			if bot.AppSecret == "" {
 				bot.AppSecret = prev.AppSecret
 			}
@@ -1685,7 +1764,20 @@ func (c *Config) RemoveBot(botID string) (bool, error) {
 		if !cand.deleteBotLocked(botID) {
 			return nil
 		}
+		// 同一编号可能再次分配。移走旧角色，避免新机器人继承之前的私人规则。
+		role, err := cand.rolePath(SanitizeBotID(botID))
+		if err != nil {
+			return err
+		}
+		archive := fmt.Sprintf("%s.removed-%d", role, time.Now().UnixNano())
+		moved := os.Rename(role, archive)
+		if moved != nil && !os.IsNotExist(moved) {
+			return moved
+		}
 		if err := cand.saveLocked(); err != nil {
+			if moved == nil {
+				return errors.Join(err, os.Rename(archive, role))
+			}
 			return err
 		}
 		removed = true

@@ -186,7 +186,12 @@ func (d *messageDebouncer) Enqueue(msg feishu.IncomingMessage) {
 	if b.timer != nil {
 		b.timer.Stop()
 	}
-	b.timer = time.AfterFunc(d.window, func() {
+	// 首条纯文本优先响应。附件和已形成的连续消息使用完整合并窗口。
+	wait := d.window
+	if len(b.messages) == 1 && msg.MessageType == "text" && !strings.Contains(msg.ContentRaw, "downloadCode") {
+		wait = min(wait, 500*time.Millisecond)
+	}
+	b.timer = time.AfterFunc(wait, func() {
 		d.mu.Lock()
 		cur, exists := d.batches[key]
 		if !exists || cur != b || cur.gen != myGen || d.closed {

@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	PlatformWeixin   = "weixin"
 	PlatformFeishu   = "feishu"
 	PlatformDingTalk = "dingtalk"
 )
@@ -15,6 +16,8 @@ const (
 // NormalizePlatform normalizes empty or unknown values to "feishu" for backward compatibility.
 func NormalizePlatform(p string) string {
 	switch p {
+	case "weixin":
+		return PlatformWeixin
 	case "dingtalk", "dt":
 		return PlatformDingTalk
 	default:
@@ -23,6 +26,17 @@ func NormalizePlatform(p string) string {
 }
 
 type IncomingMessage struct {
+	RelayTargets []string `json:"-"` // 经过宿主校验的本次协作对象
+
+	WorkTarget     string `json:"-"` // 主模型限定的本轮分工，保留原始请求核对授权。
+	MainChatOrigin bool   `json:"-"`
+	MemoryDecision string `json:"-"`
+	InspectFirst   bool   `json:"-"`
+	VerifyAfter    bool   `json:"-"`
+	// 由本机接入层填写，永远不从平台正文或模型输出反推。
+	ConversationID string `json:"-"`
+	ParentWork     string `json:"-"`
+	Recovered      bool   `json:"-"`
 	ToBot          bool   // 平台明确投递给当前机器人，与正文中的昵称区分
 	Platform       string // "feishu" | "dingtalk"
 	BotID          string
@@ -97,6 +111,8 @@ type ChatSummary struct {
 
 // HistoryMessage 表示一条可用于上下文注入的历史或引用消息。
 type HistoryMessage struct {
+	ContentRaw   string    `json:"-"`
+	Mentions     []Mention `json:"-"`
 	UpdatedMS    int64
 	ChatID       string
 	MessageID    string
@@ -153,6 +169,7 @@ type Client interface {
 // TypingReactionAck adds a lightweight emoji reaction on the triggering message
 // while the agent is processing, and cleanly removes it on Release().
 type TypingReactionAck struct {
+	stopTyping context.CancelFunc
 	client     Client
 	messageID  string
 	mu         sync.Mutex
@@ -163,6 +180,12 @@ type TypingReactionAck struct {
 func StartTypingAck(client Client, messageID, emojiType string) *TypingReactionAck {
 	ack := &TypingReactionAck{client: client, messageID: messageID}
 	if client == nil || messageID == "" {
+		return ack
+	}
+	if native, ok := client.(interface{ KeepTyping(context.Context, string) }); ok {
+		ctx, cancel := context.WithCancel(context.Background())
+		ack.stopTyping = cancel
+		go native.KeepTyping(ctx, messageID)
 		return ack
 	}
 	go func() {
@@ -197,6 +220,9 @@ func (a *TypingReactionAck) Release() {
 		return
 	}
 	a.released = true
+	if a.stopTyping != nil {
+		a.stopTyping()
+	}
 	rid := a.reactionID
 	a.reactionID = ""
 	a.mu.Unlock()

@@ -298,7 +298,7 @@ func probeClaudeAuth(parent context.Context, bin string, env []string) EngineAut
 		sCmd.Stdin = nil
 		sOut, sErr := sCmd.CombinedOutput()
 		rawStr := strings.TrimSpace(string(sOut))
-		if obj := extractLastJSONObject(rawStr); obj != nil {
+		if obj := ExtractLastJSONObject(rawStr); obj != nil {
 			if logged, ok := obj["loggedIn"].(bool); ok {
 				if logged {
 					method, _ := obj["authMethod"].(string)

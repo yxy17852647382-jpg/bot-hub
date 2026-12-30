@@ -66,10 +66,10 @@ Add / Edit Options:
   --cron <expr>            Standard 5-field cron expression (e.g. "23 * * * *", "0 9 * * 1-5")
   --prompt <text>          Prompt executed by the agent on each run
   --access <read|write>    Execution access mode (default: read)
-  --tz <timezone>          IANA timezone (default: Asia/Shanghai)
+  --tz <timezone>          IANA timezone (default: local time)
   --owner-dm               Deliver result to owner's bot DM (default when in DM or no target set)
   --chat <chat_id>         Deliver result to a group chat_id (repeatable; defaults to $BOT_HUB_CHAT_ID in groups)
-  --user <open_id>         Deliver result to a user open_id (repeatable)
+  --user <id>              Feishu Open ID or DingTalk UserID / StaffID (repeatable)
   --send-as <bot|user>     Delivery identity for --chat/--user targets (default: bot for chat, user for user)
   --delivery <notify|none> Delivery mode (default: notify; use "none" to record only)
   --engine <name>          Optional engine override (codex | antigravity | claude)
@@ -208,11 +208,7 @@ func resolveCronBotID(cfg *config.Config, flagVal string) string {
 	if s := strings.TrimSpace(os.Getenv("BOT_HUB_BOT_ID")); s != "" {
 		return config.SanitizeBotID(s)
 	}
-	pb := cfg.PrimaryBot()
-	if pb.BotID != "" {
-		return pb.BotID
-	}
-	return "main"
+	return cfg.PrimaryBot().BotID
 }
 
 func runCronList(args []string) {
@@ -278,7 +274,7 @@ func runCronAdd(args []string) {
 	cronExpr := fs.String("cron", "", "5-field cron expression")
 	prompt := fs.String("prompt", "", "agent prompt")
 	access := fs.String("access", "read", "read or write")
-	tz := fs.String("tz", "Asia/Shanghai", "timezone")
+	tz := fs.String("tz", "", "timezone")
 	ownerDM := fs.Bool("owner-dm", false, "deliver to owner DM")
 	var chats multiStringFlag
 	var users multiStringFlag
@@ -330,6 +326,9 @@ func runCronAdd(args []string) {
 		MissedGraceMinutes: 30,
 	}
 
+	if b, ok := cfg.BotByID(job.BotID); !ok || b.BotID != job.BotID || b.AppID == "" {
+		fatal(fmt.Errorf("请指定已绑定的机器人"))
+	}
 	var saved store.ScheduledJob
 	status, raw, err := cronAPIRequest(cfg, http.MethodPost, "/api/crons/save", map[string]any{"job": job})
 	if err == nil {
@@ -481,6 +480,9 @@ func runCronEdit(args []string) {
 		job.Enabled = false
 	}
 
+	if b, ok := cfg.BotByID(job.BotID); !ok || b.BotID != job.BotID || b.AppID == "" {
+		fatal(fmt.Errorf("请指定已绑定的机器人"))
+	}
 	var saved store.ScheduledJob
 	status, raw, err = cronAPIRequest(cfg, http.MethodPost, "/api/crons/save", map[string]any{"job": job})
 	if err == nil {

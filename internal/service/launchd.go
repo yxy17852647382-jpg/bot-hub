@@ -55,7 +55,7 @@ func GetAutoStartStatus(cfg *config.Config) AutoStartInfo {
 				enabled = false
 			}
 		}
-	} else if cfg != nil && cfg.Service.AutoStart == nil {
+	} else if cfg != nil && cfg.ServiceSnapshot().AutoStart == nil {
 		enabled = true
 	}
 	return AutoStartInfo{
@@ -174,26 +174,26 @@ func Start(cfg *config.Config) error {
 	}
 	target := uidDomain() + "/" + config.LaunchdLabel
 	_ = exec.Command("launchctl", "enable", target).Run()
+	// 启停交接期间服务可能尚未卸载完成。依据实际加载结果重试，不依赖某一个系统错误码。
+	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * time.Second)
+		}
+		args := []string{"bootstrap", uidDomain(), plistFile}
 		if IsLoaded() {
-			if err := exec.Command("launchctl", "kickstart", "-k", target).Run(); err == nil {
-				return waitHealthy(cfg, 15*time.Second)
-			}
-			time.Sleep(500 * time.Millisecond)
+			args = []string{"kickstart", "-k", target}
+		}
+		if out, err := exec.Command("launchctl", args...).CombinedOutput(); err != nil {
+			lastErr = fmt.Errorf("launchctl %s: %w (%s)", args[0], err, strings.TrimSpace(string(out)))
 			continue
 		}
-		out, err := exec.Command("launchctl", "bootstrap", uidDomain(), plistFile).CombinedOutput()
-		if err == nil {
-			return waitHealthy(cfg, 15*time.Second)
+		lastErr = waitHealthy(cfg, 15*time.Second)
+		if lastErr == nil || IsLoaded() {
+			return lastErr
 		}
-		// Retry on transient launchd exit 37 (teardown still in progress)
-		if attempt < 3 && strings.Contains(err.Error(), "37") {
-			time.Sleep(600 * time.Millisecond)
-			continue
-		}
-		return fmt.Errorf("launchctl bootstrap failed: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return waitHealthy(cfg, 15*time.Second)
+	return lastErr
 }
 
 func Stop() error {

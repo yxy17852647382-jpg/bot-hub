@@ -39,13 +39,15 @@ bot-hub doctor --json
   bot-hub feishu setup --json
   ```
   1. 收到 `{"event":"qr_ready","url":"...","ascii":"..."}` 后，立即把二维码或授权链接 `url` 发给用户，请用户用飞书 App 扫码确认。
-  2. 等待输出完成事件即自动完成权限、长连接事件与卡片回调配置。
+  2. 收到完成事件后，核对应用线上版本的权限、长连接事件与卡片回调状态。
 
 - **方式 2（手动绑定已有飞书应用）**：
   ```bash
   bot-hub feishu permissions
   bot-hub feishu bind --app <APP_ID>:<APP_SECRET> --owner-open-id <OWNER_OPEN_ID> --json
   ```
+
+两种方式均需核对飞书接收消息事件 `im.message.receive_v1`。默认清单在应用身份下申请 `im:message.group_at_msg.include_bot:readonly`（接收其他机器人的直接点名）和 `im:message.group_msg.include_bot:read`（包含其他机器人未点名的群消息）。手动绑定不会修改线上权限。若已有应用缺少权限，只补缺少的项，并区分待发布、审核中和已生效。不要用个人授权或长连接成功代替应用权限核验。
 
 ### 选项 B：绑定钉钉机器人（Stream 长连接）
 
@@ -61,7 +63,7 @@ bot-hub doctor --json
   bot-hub dingtalk bind --app <CLIENT_ID>:<CLIENT_SECRET> [--owner-user-id <USER_ID>] --json
   ```
 
-> 钉钉机器人如未预先填写 `--owner-user-id`，服务启动后用手机钉钉给该机器人发送**第一条私聊消息**即可自动绑定主人身份。
+> 钉钉机器人通过 `--owner-user-id` 或控制台填写的 UserID / StaffID 绑定主人。未绑定时不授予主人权限。
 
 ### （可选）钉钉个人消息托管依赖 `dws`
 
@@ -86,9 +88,8 @@ bot-hub service restart
 
 ```bash
 bot-hub doctor --json
-bot-hub web --json
 ```
 
 确认 `ok: true` 且 `service_loaded: true` 后，告知用户：
-- Web 控制台：`http://127.0.0.1:8766`（运行监控：`http://127.0.0.1:8766/monitor`）及 `bot-hub web --json` 输出的初始 `web_key`（提醒用户登录后可在「系统配置」自定义修改或开启 Cloudflare 远程域名，也可在飞书/钉钉私聊机器人发 `/web` 查看）
+- 提供 [Web 控制台](http://127.0.0.1:8766) 和 [运行监控](http://127.0.0.1:8766/monitor) 的入口。用户可以在本机终端执行 `bot-hub web` 查看密钥，已绑定的主人也可以私聊机器人发送 `/web`。交付消息中不附带密钥。
 - 在已绑定的飞书或钉钉中私聊机器人，或在群内 `@机器人` 即可直接对话；如需新增更多平台机器人，可在控制台左上角随时添加。

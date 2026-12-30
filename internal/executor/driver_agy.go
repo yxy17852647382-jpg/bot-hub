@@ -114,7 +114,7 @@ func buildAgyStreamArgs(spec SessionSpec) []string {
 		args = append(args, "--disable-slash-commands", "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","edit_file(*)","replace_file_content(*)","multi_replace_file_content(*)","view_file(*)","read_file(*)","list_dir(*)","grep_search(*)","find_by_name(*)","read_url_content(*)","browser_subagent(*)","search_web(*)"]}}`)
 	case spec.Access == "write":
 		// Full tool execution in workspace root
-	case spec.Access == "casual":
+	case spec.Access == "consult":
 		args = append(args, "--disable-slash-commands")
 		if spec.IsOwner {
 			args = append(args, "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}`)
@@ -132,8 +132,9 @@ func buildAgyStreamArgs(spec SessionSpec) []string {
 	if spec.Effort != "" {
 		args = append(args, "--effort", spec.Effort)
 	}
-	if spec.NativeSession != "" {
-		args = append(args, "--conversation", spec.NativeSession)
+	resumeID := strings.TrimSpace(spec.NativeSession)
+	if resumeID != "" && resumeID != "--continue" && !strings.EqualFold(resumeID, "continue") {
+		args = append(args, "--conversation", resumeID)
 	}
 	return args
 }
@@ -146,15 +147,20 @@ func (d *agyDriver) StartSession(ctx context.Context, spec SessionSpec) (AgentSe
 	if err != nil {
 		return nil, err
 	}
+	resumeID := strings.TrimSpace(spec.NativeSession)
+	if resumeID == "--continue" || strings.EqualFold(resumeID, "continue") {
+		resumeID = ""
+	}
 	s := &agySession{
-		cmd:    cmd,
-		stdin:  stdin,
-		stdout: stdout,
-		stderr: stderr,
+		cmd:      cmd,
+		stdin:    stdin,
+		stdout:   stdout,
+		stderr:   stderr,
+		expected: resumeID,
 	}
 	s.alive.Store(true)
-	if spec.NativeSession != "" {
-		s.conversationID.Store(spec.NativeSession)
+	if resumeID != "" {
+		s.conversationID.Store(resumeID)
 	}
 	return s, nil
 }
@@ -164,6 +170,7 @@ type agySession struct {
 	stdin          io.WriteCloser
 	stdout         *bufio.Reader
 	stderr         *cappedBuffer
+	expected       string
 	conversationID atomic.Value // stores string
 	alive          atomic.Bool
 	closeOnce      sync.Once
@@ -180,7 +187,29 @@ func (s *agySession) Alive() bool {
 	return s.alive.Load()
 }
 
-func (s *agySession) readUntilResult() TurnOutput {
+// readUntilResult 解析 Antigravity stream-json 事件流，按现有 --conversation 恢复防错校验 ID 并触发真实工具阶段码。
+func (s *agySession) readUntilResult(emit, onText func(string)) TurnOutput {
+	var step any
+	var observedCID string
+	checkCID := func(cid string) (TurnOutput, bool) {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			return TurnOutput{}, true
+		}
+		observedCID = cid
+		if s.expected != "" && cid != s.expected {
+			s.alive.Store(false)
+			return TurnOutput{
+				NativeSessionID: cid,
+				ErrText:         fmt.Sprintf("antigravity resumed a different conversation: requested %q, got %q", s.expected, cid),
+				ProcessDead:     true,
+				RequestSent:     true,
+			}, false
+		}
+		s.conversationID.Store(cid)
+		return TurnOutput{}, true
+	}
+
 	for {
 		line, err := s.stdout.ReadString('\n')
 		trimmed := strings.TrimSpace(line)
@@ -188,10 +217,32 @@ func (s *agySession) readUntilResult() TurnOutput {
 			var ev map[string]any
 			if json.Unmarshal([]byte(trimmed), &ev) == nil {
 				evType, _ := ev["event"].(string)
+				if evType == "" {
+					evType, _ = ev["type"].(string)
+				}
 				if cid, _ := ev["conversation_id"].(string); cid != "" {
-					s.conversationID.Store(cid)
+					if badOut, ok := checkCID(cid); !ok {
+						return badOut
+					}
+				}
+				if stage := classifyAgyToolStage(evType, ev); stage != "" {
+					emit(stage)
 				}
 				switch evType {
+				case "step_update":
+					u, _ := ev["step_update"].(map[string]any)
+					if cid, _ := u["conversation_id"].(string); cid != "" && s.expected != "" && cid != s.expected {
+						continue
+					}
+					if onText != nil && u["step_type"] == "agent_response" {
+						if index, ok := u["step_index"].(float64); ok && index != step {
+							onText("")
+							step = index
+						}
+						if delta, _ := u["text_delta"].(string); delta != "" {
+							onText(delta)
+						}
+					}
 				case "init":
 					// Session initialized; continue reading for turn result.
 				case "result":
@@ -200,7 +251,9 @@ func (s *agySession) readUntilResult() TurnOutput {
 						resObj = ev
 					}
 					if cid, _ := resObj["conversation_id"].(string); cid != "" {
-						s.conversationID.Store(cid)
+						if badOut, ok := checkCID(cid); !ok {
+							return badOut
+						}
 					}
 					status, _ := resObj["status"].(string)
 					resp, _ := resObj["response"].(string)
@@ -209,6 +262,15 @@ func (s *agySession) readUntilResult() TurnOutput {
 						errMsg = strings.TrimSpace(resp)
 						if errMsg == "" {
 							errMsg = "antigravity returned status=ERROR"
+						}
+					}
+					if strings.TrimSpace(errMsg) == "" && s.expected != "" && observedCID == "" {
+						s.alive.Store(false)
+						return TurnOutput{
+							NativeSessionID: s.CurrentSessionID(),
+							ErrText:         "antigravity resume returned empty conversation_id",
+							ProcessDead:     true,
+							RequestSent:     true,
 						}
 					}
 					if looksLikeAgyAuthError(errMsg) {
@@ -262,6 +324,41 @@ func (s *agySession) readUntilResult() TurnOutput {
 	}
 }
 
+func classifyAgyToolStage(evType string, ev map[string]any) string {
+	switch strings.ToLower(strings.TrimSpace(evType)) {
+	case "step_update":
+		u, _ := ev["step_update"].(map[string]any)
+		if u["step_type"] == "tool" {
+			switch u["state"] {
+			case "ACTIVE", "RUNNING":
+				return "tool_start"
+			case "DONE", "ERROR", "CANCELLED":
+				return "tool_done"
+			}
+		}
+	case "tool_call", "tool_use", "tool_start", "tool_started":
+		return "tool_start"
+	case "tool_result", "tool_response", "tool_output", "tool_end", "tool_completed", "tool_done":
+		return "tool_done"
+	case "assistant", "message":
+		if msg, ok := ev["message"].(map[string]any); ok {
+			if hasClaudeBlockType(msg["content"], "tool_use", "tool_call") {
+				return "tool_start"
+			}
+			if hasClaudeBlockType(msg["content"], "tool_result", "tool_response") {
+				return "tool_done"
+			}
+		}
+	case "user":
+		if msg, ok := ev["message"].(map[string]any); ok {
+			if hasClaudeBlockType(msg["content"], "tool_result", "tool_response") {
+				return "tool_done"
+			}
+		}
+	}
+	return ""
+}
+
 func (s *agySession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, error) {
 	if !s.alive.Load() {
 		return TurnOutput{ProcessDead: true, ErrText: "antigravity 进程未运行"}, io.ErrClosedPipe
@@ -289,9 +386,18 @@ func (s *agySession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, er
 		}, err
 	}
 
+	var progClosed atomic.Bool
+	emit := func(stage string) {
+		if progClosed.Load() {
+			return
+		}
+		emitTurnProgress(in.OnProgress, stage)
+	}
+	defer progClosed.Store(true)
+
 	ch := make(chan TurnOutput, 1)
 	go func() {
-		ch <- s.readUntilResult()
+		ch <- s.readUntilResult(emit, in.OnText)
 	}()
 
 	select {

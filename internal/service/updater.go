@@ -40,8 +40,10 @@ type UpdateInfo struct {
 }
 
 func detectUpdateRepo(cfg *config.Config) string {
-	if cfg != nil && strings.TrimSpace(cfg.Service.UpdateRepo) != "" {
-		return cleanRepoSlug(cfg.Service.UpdateRepo)
+	if cfg != nil {
+		if repo := strings.TrimSpace(cfg.ServiceSnapshot().UpdateRepo); repo != "" {
+			return cleanRepoSlug(repo)
+		}
 	}
 	return DefaultUpdateRepo
 }

@@ -33,15 +33,21 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
+// 绑定页面只需识别新应用。平台密钥不放入轮询结果。
+type boundApplication struct {
+	AppID string `json:"app_id"`
+	Brand string `json:"brand"`
+}
+
 type qrSetupSession struct {
-	ID        string                       `json:"id"`
-	Platform  string                       `json:"platform"` // "feishu" | "dingtalk"
-	Status    string                       `json:"status"`   // "initializing" | "qr_ready" | "polling" | "succeeded" | "failed"
-	QR        *feishu.QRReadyInfo          `json:"qr,omitempty"`
-	Result    *feishu.QRRegistrationResult `json:"result,omitempty"`
-	Error     string                       `json:"error,omitempty"`
-	BotName   string                       `json:"bot_name"`
-	UpdatedAt int64                        `json:"updated_at"`
+	ID        string              `json:"id"`
+	Platform  string              `json:"platform"` // "feishu" | "dingtalk"
+	Status    string              `json:"status"`   // "initializing" | "qr_ready" | "polling" | "succeeded" | "failed"
+	QR        *feishu.QRReadyInfo `json:"qr,omitempty"`
+	Result    *boundApplication   `json:"result,omitempty"`
+	Error     string              `json:"error,omitempty"`
+	BotName   string              `json:"bot_name"`
+	UpdatedAt int64               `json:"updated_at"`
 }
 
 type Server struct {
@@ -137,7 +143,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.32"
+	return "v0.2.33"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -387,12 +393,20 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	case path == "/api/approvals/decide" && r.Method == http.MethodPost:
 		s.handleDecideApproval(w, r)
+	case path == "/api/sessions" && r.Method == http.MethodGet:
+		s.handleSessionList(w, r)
+	case path == "/api/sessions/history" && r.Method == http.MethodGet:
+		s.handleSessionHistory(w, r)
+	case path == "/api/sessions/action" && r.Method == http.MethodPost:
+		s.handleSessionAction(w, r)
 	case path == "/api/works" && r.Method == http.MethodGet:
 		s.handleWorkList(w, r)
 	case path == "/api/works/history" && r.Method == http.MethodGet:
 		s.handleListMessages(w, r)
 	case path == "/api/works/model" && r.Method == http.MethodPost:
 		s.handleWorkModel(w, r)
+	case path == "/api/works/focus" && r.Method == http.MethodPost:
+		s.handleWorkFocus(w, r)
 	case path == "/api/works/takeover" && r.Method == http.MethodPost:
 		s.handleWorkTakeover(w, r)
 	case path == "/api/works/release" && r.Method == http.MethodPost:
@@ -427,10 +441,9 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			jobs[i].Running = s.scheduler.IsRunning(jobs[i].JobID)
 			if jobs[i].Enabled {
 				enabledCnt++
-				if jobs[i].NextRunAt == nil || *jobs[i].NextRunAt <= float64(time.Now().Unix()) {
+				if jobs[i].NextRunAt != nil && *jobs[i].NextRunAt <= float64(time.Now().Unix()) {
 					if next := scheduler.NextRunTimestamp(jobs[i].CronExpr, jobs[i].Timezone); next != nil {
 						jobs[i].NextRunAt = next
-						_ = s.store.UpdateScheduledJobNextRun(jobs[i].JobID, next)
 					}
 				}
 			} else {
@@ -568,6 +581,8 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		s.handleDraftAction(w, r, "ignore")
 	case path == "/api/toggle" && r.Method == http.MethodPost:
 		s.handleToggle(w, r)
+	case path == "/api/bots/role" && (r.Method == http.MethodPost || r.Method == http.MethodGet):
+		s.handleBotRole(w, r)
 	case path == "/api/bots/save" && r.Method == http.MethodPost:
 		s.handleBotSave(w, r)
 	case path == "/api/bots/toggle" && r.Method == http.MethodPost:
@@ -585,6 +600,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/config/remote" && r.Method == http.MethodPost:
 		s.handleConfigRemote(w, r, authKind)
 	case path == "/api/remote/status" && r.Method == http.MethodGet:
+		w.Header().Set("Cache-Control", "private, no-store")
 		includeKey := r.URL.Query().Get("full") == "1"
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "remote": s.buildRemoteStatus(includeKey)})
 	case path == "/api/config/memes" && r.Method == http.MethodPost:
@@ -643,10 +659,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		_ = s.cfg.Mutate(func(c *config.Config) {
+		if err := s.cfg.Mutate(func(c *config.Config) {
 			v := en
 			c.Service.AutoStart = &v
-		})
+		}); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auto_start": service.GetAutoStartStatus(s.cfg)})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
@@ -670,7 +689,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request, authed boo
 		"bot_id":         pb.BotID,
 		"assistant_name": pb.Name,
 		"owner_name":     pb.OwnerName,
-		"enabled":        s.cfg.Policy.Enabled,
+		"enabled":        s.cfg.PolicySnapshot().Enabled,
 		"enable_read":    s.cfg.Policy.EnableRead,
 		"enable_write":   s.cfg.Policy.EnableWrite,
 		"casual_enabled": s.cfg.Policy.EnableCasual,
@@ -748,9 +767,6 @@ func (s *Server) friendlyOwnerName(botID string) string {
 			return n
 		}
 	}
-	if n := strings.TrimSpace(s.cfg.Owner.Name); n != "" && !strings.EqualFold(n, "Owner") && !isRawIDString(n) {
-		return n
-	}
 	return "主人"
 }
 
@@ -759,10 +775,6 @@ func (s *Server) friendlyBotName(botID string) string {
 		if n := strings.TrimSpace(b.Name); n != "" {
 			return n
 		}
-	}
-	pb := s.cfg.PrimaryBot()
-	if n := strings.TrimSpace(pb.Name); n != "" {
-		return n
 	}
 	if strings.TrimSpace(botID) != "" {
 		return strings.TrimSpace(botID)
@@ -782,13 +794,6 @@ func (s *Server) friendlyChatName(botID, chatID, chatName, chatType string) stri
 		return chatName
 	}
 	if b, ok := s.cfg.BotByID(botID); ok {
-		for _, g := range b.Groups {
-			if g.ChatID == chatID && strings.TrimSpace(g.Name) != "" && !isRawIDString(g.Name) {
-				return strings.TrimSpace(g.Name)
-			}
-		}
-	}
-	for _, b := range s.cfg.Bots {
 		for _, g := range b.Groups {
 			if g.ChatID == chatID && strings.TrimSpace(g.Name) != "" && !isRawIDString(g.Name) {
 				return strings.TrimSpace(g.Name)
@@ -816,27 +821,43 @@ func (s *Server) detectInstalledEngines() []string {
 	return out
 }
 
+// 常规配置只返回凭据是否已设置。Web Key 通过单独的显式查看操作读取。
+func memeSettings(m config.MemesConfig) map[string]any {
+	return map[string]any{
+		"enabled": m.Enabled, "strategy": m.Strategy,
+		"local_weight": m.LocalWeight, "online_weight": m.OnlineWeight,
+		"online_provider": m.OnlineProvider, "apihz_id": m.ApiHZID,
+		"has_memecub_token": strings.TrimSpace(m.MemeCubToken) != "",
+		"has_klipy_key":     strings.TrimSpace(m.KlipyAPIKey) != "",
+		"has_ruseo_key":     strings.TrimSpace(m.RuseoAPIKey) != "",
+		"has_apihz_key":     strings.TrimSpace(m.ApiHZKey) != "",
+	}
+}
+
 func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
+	policy := s.cfg.PolicySnapshot()
+	svc := s.cfg.ServiceSnapshot()
 	pb := s.cfg.PrimaryBot()
 	safeBots := s.safeBoundBots()
 	px := s.cfg.ProxySnapshot()
 	bins := s.cfg.BinariesSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
+		"default_role_prompt":        config.DefaultRolePrompt,
 		"bot_id":                     pb.BotID,
 		"assistant_name":             pb.Name,
 		"owner_name":                 pb.OwnerName,
 		"owner_open_id":              pb.OwnerOpenID,
-		"enabled":                    s.cfg.Policy.Enabled,
-		"enable_read":                s.cfg.Policy.EnableRead,
-		"enable_write":               s.cfg.Policy.EnableWrite,
-		"casual_enabled":             s.cfg.Policy.EnableCasual,
-		"approval_notify_mode":       s.cfg.Policy.ApprovalNotifyMode,
-		"typing_ack_enabled":         s.cfg.Policy.TypingAckEnabled,
+		"enabled":                    policy.Enabled,
+		"enable_read":                policy.EnableRead,
+		"enable_write":               policy.EnableWrite,
+		"casual_enabled":             policy.EnableCasual,
+		"approval_notify_mode":       policy.ApprovalNotifyMode,
+		"typing_ack_enabled":         policy.TypingAckEnabled,
 		"config_path":                s.cfg.ConfigPath,
-		"update_repo":                s.cfg.Service.UpdateRepo,
+		"update_repo":                svc.UpdateRepo,
 		"auto_start":                 service.GetAutoStartStatus(s.cfg),
-		"default_workspace":          s.cfg.Service.DefaultWorkspace,
-		"privacy_deny_paths":         s.cfg.Policy.PrivacyDenyPaths,
+		"default_workspace":          svc.DefaultWorkspace,
+		"privacy_deny_paths":         policy.PrivacyDenyPaths,
 		"default_privacy_deny_paths": config.DefaultPrivacyDenyPaths(),
 		"binaries":                   bins,
 		"network": map[string]string{
@@ -846,26 +867,10 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 		},
 		"bots":              safeBots,
 		"groups":            pb.Groups,
-		"models":            executor.DiscoverModels(s.cfg, false),
 		"installed_engines": s.detectInstalledEngines(),
-		"memes": map[string]any{
-			"enabled":           s.cfg.Memes.Enabled,
-			"strategy":          s.cfg.Memes.Strategy,
-			"local_weight":      s.cfg.Memes.LocalWeight,
-			"online_weight":     s.cfg.Memes.OnlineWeight,
-			"online_provider":   s.cfg.Memes.OnlineProvider,
-			"memecub_token":     s.cfg.Memes.MemeCubToken,
-			"klipy_api_key":     s.cfg.Memes.KlipyAPIKey,
-			"ruseo_api_key":     s.cfg.Memes.RuseoAPIKey,
-			"apihz_id":          s.cfg.Memes.ApiHZID,
-			"apihz_key":         s.cfg.Memes.ApiHZKey,
-			"has_memecub_token": strings.TrimSpace(s.cfg.Memes.MemeCubToken) != "",
-			"has_klipy_key":     strings.TrimSpace(s.cfg.Memes.KlipyAPIKey) != "",
-			"has_ruseo_key":     strings.TrimSpace(s.cfg.Memes.RuseoAPIKey) != "",
-			"has_apihz_key":     strings.TrimSpace(s.cfg.Memes.ApiHZKey) != "",
-		},
-		"orca_available": s.router.OrcaAvailable(),
-		"remote":         s.buildRemoteStatus(true),
+		"memes":             memeSettings(s.cfg.MemesSnapshot()),
+		"orca_available":    s.router.OrcaAvailable(),
+		"remote":            s.buildRemoteStatus(false),
 	})
 }
 
@@ -1097,6 +1102,31 @@ func (s *Server) handleWorkModel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "work_item": item})
 }
 
+func (s *Server) handleWorkFocus(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BotID  string `json:"bot_id"`
+		WorkID string `json:"work_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	botID := strings.TrimSpace(body.BotID)
+	workID := strings.TrimSpace(body.WorkID)
+	if botID == "" || workID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bot_id 与 work_id 不能为空"})
+		return
+	}
+	b, ok := s.cfg.BotByID(botID)
+	if !ok || !b.IsEnabled() || strings.TrimSpace(b.OwnerOpenID) == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "未绑定主人身份，须由原发起人在原对话切回"})
+		return
+	}
+	ownerID := strings.TrimSpace(b.OwnerOpenID)
+	if err := s.router.FocusWork(botID, workID, ownerID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "该事项不属于当前主人或不可切换，须由原发起人在原对话切回"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot_id": botID, "work_id": workID})
+}
+
 func (s *Server) handleWorkTakeover(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		WorkID string `json:"work_id"`
@@ -1220,6 +1250,10 @@ func (s *Server) handleCronSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "任务名称、Cron 表达式与提示词不能为空"})
 		return
 	}
+	if b, ok := s.cfg.BotByID(job.BotID); !ok || b.BotID != job.BotID || b.AppID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请选择已绑定的机器人"})
+		return
+	}
 	if _, err := scheduler.PreviewCron(job.CronExpr, job.Timezone, 1); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Cron 表达式无效：" + err.Error()})
 		return
@@ -1234,7 +1268,10 @@ func (s *Server) handleCronSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	_ = s.scheduler.Reload()
+	if err := s.scheduler.Reload(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "任务已保存，重新加载调度失败"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": saved})
 }
 
@@ -1255,11 +1292,27 @@ func (s *Server) handleCronRunDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCronToggle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		JobID   string `json:"job_id"`
-		Enabled bool   `json:"enabled"`
+		Enabled *bool  `json:"enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	_ = s.store.ToggleScheduledJob(body.JobID, body.Enabled)
-	_ = s.scheduler.Reload()
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.JobID) == "" || body.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请指定任务和启用状态"})
+		return
+	}
+	if err := s.store.ToggleScheduledJob(body.JobID, *body.Enabled); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "定时任务不存在或更新失败"})
+		return
+	}
+	if !*body.Enabled {
+		s.scheduler.CancelJob(body.JobID)
+	}
+	s.reloadCron(w)
+}
+
+func (s *Server) reloadCron(w http.ResponseWriter) {
+	if err := s.scheduler.Reload(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "任务已更新，重新加载调度失败"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1267,10 +1320,16 @@ func (s *Server) handleCronDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		JobID string `json:"job_id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	_ = s.store.DeleteScheduledJob(body.JobID)
-	_ = s.scheduler.Reload()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.JobID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请指定定时任务"})
+		return
+	}
+	if err := s.store.DeleteScheduledJob(body.JobID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "定时任务不存在或删除失败"})
+		return
+	}
+	s.scheduler.CancelJob(body.JobID)
+	s.reloadCron(w)
 }
 
 func (s *Server) handleCronRun(w http.ResponseWriter, r *http.Request) {
@@ -1278,18 +1337,18 @@ func (s *Server) handleCronRun(w http.ResponseWriter, r *http.Request) {
 		JobID          string `json:"job_id"`
 		DryRunDelivery bool   `json:"dry_run_delivery"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if strings.TrimSpace(body.JobID) == "" {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.JobID) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "job_id_required"})
 		return
 	}
-	if s.scheduler.IsRunning(body.JobID) {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "该定时任务正在执行中"})
+	if err := s.scheduler.StartManual(body.JobID, body.DryRunDelivery); err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, scheduler.ErrAlreadyRunning) {
+			code = http.StatusConflict
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	go func() {
-		_, _ = s.scheduler.RunJob(context.Background(), body.JobID, "manual", body.DryRunDelivery)
-	}()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "dry_run": body.DryRunDelivery})
 }
 
@@ -1367,8 +1426,9 @@ func (s *Server) handlePersonalConfigSave(w http.ResponseWriter, r *http.Request
 	cur := s.store.GetPersonalConfigFor(plat)
 	_ = json.NewDecoder(r.Body).Decode(&cur)
 	if strings.TrimSpace(cur.DefaultBotID) != "" {
-		if b, ok := s.cfg.BotByID(cur.DefaultBotID); !ok || im.NormalizePlatform(b.Platform) != plat {
-			cur.DefaultBotID = ""
+		if b, ok := s.cfg.BotByID(cur.DefaultBotID); cur.Enabled && (!ok || b.BotID != cur.DefaultBotID || im.NormalizePlatform(b.Platform) != plat || b.AppID == "" || !b.IsEnabled()) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请选择当前平台已启用的托管机器人"})
+			return
 		}
 	}
 	if cur.Enabled {
@@ -1466,14 +1526,15 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Enabled *bool `json:"enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if body.Enabled != nil {
-		v := *body.Enabled
-		_ = s.cfg.Mutate(func(c *config.Config) {
-			c.Policy.Enabled = v
-		})
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.cfg.Policy.Enabled})
+	if err := s.cfg.Mutate(func(c *config.Config) { c.Policy.Enabled = *body.Enabled }); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.cfg.PolicySnapshot().Enabled})
 }
 
 func (s *Server) SetVersion(v string) {
@@ -1484,6 +1545,12 @@ func (s *Server) SetOnBotDeleted(fn func(string)) {
 	s.onBotDeleted = fn
 }
 
+func consoleBot(b config.BotConfig) config.BotConfig {
+	b.HasAppSecret = strings.TrimSpace(b.AppSecret) != ""
+	b.AppSecret = ""
+	return b
+}
+
 func (s *Server) safeBoundBots() []config.BotConfig {
 	bots := s.cfg.BotsSnapshot()
 	out := make([]config.BotConfig, 0, len(bots))
@@ -1491,7 +1558,7 @@ func (s *Server) safeBoundBots() []config.BotConfig {
 		if strings.TrimSpace(b.AppID) == "" {
 			continue
 		}
-		b.HasAppSecret = strings.TrimSpace(b.AppSecret) != ""
+		b = consoleBot(b)
 		if b.IsEnabled() && s.router != nil {
 			if c := s.router.BotClient(b.BotID); c != nil {
 				b.Connected = c.IsConnected()
@@ -1502,9 +1569,42 @@ func (s *Server) safeBoundBots() []config.BotConfig {
 	return out
 }
 
+func (s *Server) handleBotRole(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if r.Method == http.MethodGet {
+		id := r.URL.Query().Get("bot_id")
+		bot, ok := s.cfg.BotByID(id)
+		if !ok || id == "" || bot.BotID != id || strings.TrimSpace(bot.AppID) == "" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "机器人不存在"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role_prompt": bot.RoleText(), "is_default": bot.RoleText() == config.DefaultRolePrompt})
+		return
+	}
+	var body struct {
+		BotID      string  `json:"bot_id"`
+		RolePrompt *string `json:"role_prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.BotID == "" || body.RolePrompt == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+	if bot, ok := s.cfg.BotByID(body.BotID); !ok || bot.BotID != body.BotID || strings.TrimSpace(bot.AppID) == "" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "机器人不存在"})
+		return
+	}
+
+	if err := s.cfg.SaveRole(body.BotID, *body.RolePrompt); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Bot config.BotConfig `json:"bot"`
+		Bot         config.BotConfig `json:"bot"`
+		InitialRole string           `json:"initial_role"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -1513,7 +1613,14 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.Bot.BotID) == "" {
 		body.Bot.BotID = s.cfg.AllocateBotID(body.Bot.Name, body.Bot.AppID)
 	}
+	if im.NormalizePlatform(body.Bot.Platform) == im.PlatformWeixin && (strings.TrimSpace(body.Bot.OwnerOpenID) == "" || strings.TrimSpace(body.Bot.AppID) == "") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "微信机器人需填写 iLink 账号和本人 ID"})
+		return
+	}
 	prev, existed := s.cfg.BotByID(body.Bot.BotID)
+	if role := strings.TrimSpace(body.InitialRole); !existed && role != "" {
+		body.Bot.RolePrompt = &role
+	}
 	saved, err := s.cfg.SaveBot(body.Bot, nil)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -1532,6 +1639,9 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 		s.router.CancelBotRunning(saved.BotID)
 		_ = s.scheduler.Reload()
 	} else {
+		if !existed || prev.EnableRead != saved.EnableRead || prev.EnableWrite != saved.EnableWrite {
+			_ = s.scheduler.Reload()
+		}
 		needReconnect := !existed ||
 			prev.Platform != saved.Platform ||
 			prev.AppID != saved.AppID ||
@@ -1545,13 +1655,13 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 		} else if !existed ||
 			prev.RouterAgent != saved.RouterAgent || prev.RouterModel != saved.RouterModel ||
 			prev.RouterEffort != saved.RouterEffort || prev.RouterFast != saved.RouterFast ||
-			prev.CasualAgent != saved.CasualAgent || prev.CasualModel != saved.CasualModel ||
-			prev.CasualEffort != saved.CasualEffort || prev.CasualFast != saved.CasualFast ||
+			prev.ReadAgent != saved.ReadAgent || prev.ReadModel != saved.ReadModel ||
+			prev.ReadEffort != saved.ReadEffort || prev.ReadFast != saved.ReadFast ||
 			prev.EnableCasual != saved.EnableCasual {
 			s.router.PrewarmBot(saved)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot": saved, "bots": s.safeBoundBots()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot": consoleBot(saved), "bots": s.safeBoundBots()})
 }
 
 func (s *Server) handleBotToggle(w http.ResponseWriter, r *http.Request) {
@@ -1570,6 +1680,7 @@ func (s *Server) handleBotToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	en := *body.Enabled
 	bot.Enabled = &en
+	bot.RolePrompt = nil
 	saved, err := s.cfg.SaveBot(bot, nil)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -1593,7 +1704,7 @@ func (s *Server) handleBotToggle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"enabled":         en,
-		"bot":             saved,
+		"bot":             consoleBot(saved),
 		"bots":            s.safeBoundBots(),
 		"cancelled_works": cancelledWorks,
 		"cancelled_crons": cancelledCrons,
@@ -1696,6 +1807,7 @@ func (s *Server) handleGroupsSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bot.Groups = merged
+	bot.RolePrompt = nil
 	if _, err := s.cfg.SaveBot(bot, nil); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -1734,6 +1846,7 @@ func (s *Server) handleConfigGroups(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.DefaultGroupRole) != "" {
 		bot.DefaultGroupRole = strings.TrimSpace(body.DefaultGroupRole)
 	}
+	bot.RolePrompt = nil
 	if _, err := s.cfg.SaveBot(bot, nil); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -1749,15 +1862,21 @@ func (s *Server) handleConfigRouter(w http.ResponseWriter, r *http.Request) {
 		Effort string `json:"effort"`
 		Fast   bool   `json:"fast"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	_ = s.cfg.Mutate(func(c *config.Config) {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+	if err := s.cfg.Mutate(func(c *config.Config) {
 		c.Engines.RouterAgent = config.NormalizeEngine(body.Agent, c.Engines.RouterAgent)
 		if body.Model != "" {
 			c.Engines.RouterModel = body.Model
 		}
 		c.Engines.RouterEffort = body.Effort
 		c.Engines.RouterFast = body.Fast
-	})
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1778,8 +1897,11 @@ func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 		ApiHZID      *string `json:"apihz_id"`
 		ApiHZKey     *string `json:"apihz_key"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	_ = s.cfg.Mutate(func(c *config.Config) {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+		return
+	}
+	if err := s.cfg.Mutate(func(c *config.Config) {
 		if body.Enabled != nil {
 			c.Memes.Enabled = *body.Enabled
 		}
@@ -1818,25 +1940,13 @@ func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 		if body.ApiHZKey != nil {
 			c.Memes.ApiHZKey = strings.TrimSpace(*body.ApiHZKey)
 		}
-	})
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true,
-		"memes": map[string]any{
-			"enabled":           s.cfg.Memes.Enabled,
-			"strategy":          s.cfg.Memes.Strategy,
-			"local_weight":      s.cfg.Memes.LocalWeight,
-			"online_weight":     s.cfg.Memes.OnlineWeight,
-			"online_provider":   s.cfg.Memes.OnlineProvider,
-			"memecub_token":     s.cfg.Memes.MemeCubToken,
-			"klipy_api_key":     s.cfg.Memes.KlipyAPIKey,
-			"ruseo_api_key":     s.cfg.Memes.RuseoAPIKey,
-			"apihz_id":          s.cfg.Memes.ApiHZID,
-			"apihz_key":         s.cfg.Memes.ApiHZKey,
-			"has_memecub_token": strings.TrimSpace(s.cfg.Memes.MemeCubToken) != "",
-			"has_klipy_key":     strings.TrimSpace(s.cfg.Memes.KlipyAPIKey) != "",
-			"has_ruseo_key":     strings.TrimSpace(s.cfg.Memes.RuseoAPIKey) != "",
-			"has_apihz_key":     strings.TrimSpace(s.cfg.Memes.ApiHZKey) != "",
-		},
+		"ok":    true,
+		"memes": memeSettings(s.cfg.MemesSnapshot()),
 	})
 }
 
@@ -1918,8 +2028,8 @@ func (s *Server) handleConfigSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                 true,
-		"default_workspace":  s.cfg.Service.DefaultWorkspace,
-		"privacy_deny_paths": s.cfg.Policy.PrivacyDenyPaths,
+		"default_workspace":  s.cfg.ServiceSnapshot().DefaultWorkspace,
+		"privacy_deny_paths": s.cfg.PrivacyPaths(),
 		"binaries":           s.cfg.BinariesSnapshot(),
 	})
 }
@@ -1939,9 +2049,7 @@ func (s *Server) handleQRSetupStart(w http.ResponseWriter, r *http.Request) {
 		BotName:   body.BotName,
 		UpdatedAt: time.Now().Unix(),
 	}
-	s.qrMu.Lock()
-	s.qrSessions[sessID] = sess
-	s.qrMu.Unlock()
+	s.trackSetup(sess)
 
 	qrReadyCh := make(chan struct{}, 1)
 	go func() {
@@ -1976,7 +2084,8 @@ func (s *Server) handleQRSetupStart(w http.ResponseWriter, r *http.Request) {
 			sess.Error = err.Error()
 		} else {
 			sess.Status = "succeeded"
-			sess.Result = res
+			sess.QR = nil
+			sess.Result = &boundApplication{AppID: res.AppID, Brand: res.Brand}
 			// Auto-save newly created Feishu Bot cleanly without ever inheriting DingTalk primary bot fields
 			name := strings.TrimSpace(body.BotName)
 			if name == "" {
@@ -2059,9 +2168,7 @@ func (s *Server) handleDingTalkQRSetupStart(w http.ResponseWriter, r *http.Reque
 		BotName:   body.BotName,
 		UpdatedAt: time.Now().Unix(),
 	}
-	s.qrMu.Lock()
-	s.qrSessions[sessID] = sess
-	s.qrMu.Unlock()
+	s.trackSetup(sess)
 
 	qrReadyCh := make(chan struct{}, 1)
 	go func() {
@@ -2099,11 +2206,8 @@ func (s *Server) handleDingTalkQRSetupStart(w http.ResponseWriter, r *http.Reque
 			sess.Error = err.Error()
 		} else {
 			sess.Status = "succeeded"
-			sess.Result = &feishu.QRRegistrationResult{
-				AppID:     res.ClientID,
-				AppSecret: res.ClientSecret,
-				Brand:     "dingtalk",
-			}
+			sess.QR = nil
+			sess.Result = &boundApplication{AppID: res.ClientID, Brand: "dingtalk"}
 			name := strings.TrimSpace(body.BotName)
 			if name == "" {
 				name = "钉钉助手"
@@ -2122,8 +2226,6 @@ func (s *Server) handleDingTalkQRSetupStart(w http.ResponseWriter, r *http.Reque
 				nb.AppSecret = res.ClientSecret
 				nb.RobotCode = res.ClientID
 				nb.Brand = "dingtalk"
-				nb.OwnerOpenID = "" // Never inherit Feishu owner_open_id; auto-binds on first DingTalk DM
-				nb.DefaultGroupRole = "work_mentions"
 				savedBot = nb
 			}
 			saved, saveErr := s.cfg.SaveBot(savedBot, nil)
@@ -2155,16 +2257,29 @@ func (s *Server) handleDingTalkQRSetupStart(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) trackSetup(next *qrSetupSession) {
+	s.qrMu.Lock()
+	defer s.qrMu.Unlock()
+	for id, v := range s.qrSessions {
+		if v.UpdatedAt < time.Now().Add(-15*time.Minute).Unix() {
+			delete(s.qrSessions, id)
+		}
+	}
+	s.qrSessions[next.ID] = next
+}
+
 func (s *Server) handleQRSetupStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	s.qrMu.RLock()
 	sess, ok := s.qrSessions[id]
-	s.qrMu.RUnlock()
 	if !ok {
+		s.qrMu.RUnlock()
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session_not_found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	out := *sess
+	s.qrMu.RUnlock()
+	writeJSON(w, http.StatusOK, out)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -45,6 +45,7 @@ type DWSLoginSession struct {
 }
 
 type DWSChatItem struct {
+	UserID   string `json:"user_id,omitempty"`
 	ChatID   string `json:"chat_id"`
 	ChatType string `json:"chat_type"` // "p2p" | "group"
 	Name     string `json:"name"`
@@ -52,6 +53,8 @@ type DWSChatItem struct {
 }
 
 type DWSMessage struct {
+	External         *bool
+	SenderCorpID     string
 	ThreadID         string
 	RootID, ParentID string
 	MessageID        string
@@ -338,11 +341,23 @@ func DWSSearchUsers(ctx context.Context, bin, query string) ([]DWSChatItem, erro
 		name := firstNonEmpty(strField(it, "name"), strField(it, "nick"), strField(it, "userName"), uid)
 		out = append(out, DWSChatItem{
 			ChatID:   "user:" + uid,
+			UserID:   firstNonEmpty(strField(it, "userId"), strField(it, "staffId")),
 			ChatType: "p2p",
 			Name:     name,
 		})
 	}
 	return out, nil
+}
+
+// 群聊需要核对整个会话，单凭发送人所属组织不能确认群内成员范围。
+func (m DWSMessage) Internal(corp string) bool {
+	if corp == "" || m.SenderCorpID != "" && m.SenderCorpID != corp {
+		return false
+	}
+	if m.External != nil {
+		return !*m.External
+	}
+	return m.ChatType == "p2p" && m.SenderCorpID == corp
 }
 
 func dwsMessageRef(it map[string]any) DWSMessage {
@@ -353,6 +368,15 @@ func dwsMessageRef(it map[string]any) DWSMessage {
 		ParentID:  firstNonEmpty(strField(it, "parentMessageId"), strField(firstMap(it, "quotedMessage"), "messageId")),
 		SenderID:  firstNonEmpty(strField(it, "senderId"), strField(it, "senderStaffId"), strField(it, "senderOpenDingTalkId"), strField(it, "senderOpenId")),
 		CreateMs:  parseDWSCreateMs(it),
+	}
+	msg.SenderCorpID = strField(it, "senderCorpId")
+	for _, key := range []string{"external", "isExternal"} {
+		if v, ok := it[key].(bool); ok {
+			msg.External = &v
+			if v {
+				break
+			}
+		}
 	}
 	msg.ChatID = firstNonEmpty(strField(it, "openConversationId"), strField(it, "conversationId"), strField(it, "chatId"))
 	msg.SenderType = strField(it, "senderType")
@@ -852,6 +876,11 @@ func extractArrayPayload(raw []byte) []map[string]any {
 				msg, ok := entry.(map[string]any)
 				if !ok {
 					continue
+				}
+				for _, key := range []string{"external", "isExternal"} {
+					if value, ok := group[key].(bool); ok && (value || msg[key] == nil) {
+						msg[key] = value
+					}
 				}
 				for _, key := range []string{"openConversationId", "conversationId", "conversationType", "conversationTitle", "chatType", "chatId", "singleChat", "title"} {
 					if msg[key] == nil {

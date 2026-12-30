@@ -163,7 +163,7 @@ func buildMemeHTTPClient(cfg *config.Config, timeout time.Duration) *http.Client
 func pickOnlineMeme(ctx context.Context, cfg *config.Config, cacheDir, query string) *MemeEntry {
 	q := strings.TrimSpace(query)
 	if q == "" {
-		q = "开心"
+		return nil
 	}
 	if len([]rune(q)) > 16 {
 		q = string([]rune(q)[:16])

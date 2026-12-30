@@ -6,31 +6,21 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
-	"github.com/agent-bridge/bot-hub/internal/console"
-	"github.com/agent-bridge/bot-hub/internal/custody"
 	"github.com/agent-bridge/bot-hub/internal/dingtalk"
-	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 	"github.com/agent-bridge/bot-hub/internal/im"
-	"github.com/agent-bridge/bot-hub/internal/router"
-	"github.com/agent-bridge/bot-hub/internal/scheduler"
 	"github.com/agent-bridge/bot-hub/internal/service"
-	"github.com/agent-bridge/bot-hub/internal/store"
-	"github.com/agent-bridge/bot-hub/internal/takeover"
 	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
-var Version = "v0.2.32"
+var Version = "v0.2.33"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -126,13 +116,13 @@ func runInit(args []string) {
 		emitJSON(map[string]any{
 			"ok":          true,
 			"config_path": cfg.ConfigPath,
-			"web_key":     cfg.CurrentWebKey(),
 			"doctor":      report,
 		})
 		return
 	}
 	fmt.Printf("Initialized bot-hub at %s\n", cfg.ConfigPath)
-	fmt.Printf("Web Console Key: %s  (customize via: bot-hub web --set-key <key>)\n", cfg.CurrentWebKey())
+	fmt.Println("新机器人自动使用通用角色，可在控制台「机器人 → 角色提示词」中单独修改。")
+	fmt.Println("可在本机终端运行 bot-hub web 查看登录密钥。")
 	for _, step := range report.NextSteps {
 		fmt.Printf("Next: %s\n", step)
 	}
@@ -396,7 +386,7 @@ func runDingTalk(args []string) {
 				*botName = prompt("机器人名称", *botName)
 				*clientID = prompt("钉钉 Client ID (AppKey)", *clientID)
 				*clientSecret = prompt("钉钉 Client Secret", *clientSecret)
-				*ownerUserID = prompt("主人 userId/staffId (可选，留空可在首次私聊自动绑定)", *ownerUserID)
+				*ownerUserID = prompt("主人 userId/staffId（可选，未绑定时不授予主人权限）", *ownerUserID)
 			}
 			if *clientID == "" || *clientSecret == "" {
 				fatal(fmt.Errorf("client_id and client_secret are required"))
@@ -464,7 +454,9 @@ func runDingTalk(args []string) {
 			return
 		}
 		fmt.Printf("\n✓ 钉钉机器人扫码创建成功！\n  Client ID: %s\n  已写入配置: %s (0600)\n", res.ClientID, cfg.ConfigPath)
-		fmt.Println("提示：服务启动后，用手机钉钉给该机器人发第一条私聊消息即可自动绑定主人身份。")
+		if strings.TrimSpace(*ownerUserID) == "" {
+			fmt.Println("如需主人权限，请在控制台中填写该机器人的主人 UserID 或 StaffID。")
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown dingtalk subcommand: %s\n", action)
 		os.Exit(1)
@@ -496,7 +488,6 @@ func applyDingTalkCredentials(cfg *config.Config, botName, clientID, clientSecre
 	nb.RobotCode = clientID
 	nb.Brand = "dingtalk"
 	nb.OwnerOpenID = strings.TrimSpace(ownerUserID)
-	nb.DefaultGroupRole = "work_mentions"
 	cfg.UpsertBot(nb)
 }
 
@@ -559,7 +550,7 @@ func runService(args []string) {
 		}
 		cc := cfg.ConsoleSnapshot()
 		fmt.Printf("Started & verified healthy: %s (%s)\n", config.LaunchdLabel, cc.LocalBaseURL())
-		fmt.Printf("Web Key: %s  (customize via: bot-hub web --set-key <key>)\n", cc.WebKey)
+		fmt.Println("可在本机终端运行 bot-hub web 查看登录密钥。")
 	case "stop":
 		if err := service.Stop(); err != nil {
 			fatal(err)
@@ -577,7 +568,7 @@ func runService(args []string) {
 		}
 		cc := cfg.ConsoleSnapshot()
 		fmt.Printf("Restarted & verified healthy: %s (%s)\n", config.LaunchdLabel, cc.LocalBaseURL())
-		fmt.Printf("Web Key: %s  (customize via: bot-hub web --set-key <key>)\n", cc.WebKey)
+		fmt.Println("可在本机终端运行 bot-hub web 查看登录密钥。")
 	case "uninstall":
 		if err := service.Uninstall(); err != nil {
 			fatal(err)
@@ -656,163 +647,11 @@ func serveMain(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.EnsureDirs(); err != nil {
-		return err
-	}
-	service.EnsureDefaultAutoStart(cfg)
-	if err := cfg.EnsurePersisted(); err != nil {
-		return fmt.Errorf("persist initial config: %w", err)
-	}
-
-	dbPath := filepath.Join(cfg.Service.StateDir, "bridge.sqlite3")
-	st, err := store.Open(dbPath)
+	rt, err := buildServeRuntime(cfg, Version)
 	if err != nil {
 		return err
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	execEngine := executor.NewDirectExecutor(cfg)
-	cls := executor.NewClassifier(cfg, execEngine)
-	orca := takeover.NewOrcaClient(cfg)
-	rt := router.New(cfg, st, execEngine, cls, orca)
-	rt.SetBaseContext(ctx)
-	cm := custody.NewManager(cfg, st, rt)
-	sc := scheduler.New(cfg, st, execEngine, rt)
-	sc.SetPersonalSender(cm)
-
-	tm := tunnel.NewManager(
-		cfg,
-		func(ts tunnel.Status) {
-			st.Publish("tunnel", ts)
-		},
-		func(tCtx context.Context, pubURL string) {
-			rt.NotifyQuickTunnelReady(tCtx, pubURL)
-		},
-	)
-	rt.SetTunnelManager(tm)
-
-	var cleanupOnce sync.Once
-	cleanupAll := func() {
-		cleanupOnce.Do(func() {
-			stop()
-			tm.Stop()
-			sc.Stop()
-			rt.Shutdown()
-			execEngine.Close()
-			_ = st.Close()
-		})
-	}
-	defer cleanupAll()
-
-	var botMu sync.Mutex
-	botCancels := map[string]context.CancelFunc{}
-
-	stopBotWS := func(botID string) {
-		id := config.SanitizeBotID(botID)
-		botMu.Lock()
-		if cancel, ok := botCancels[id]; ok {
-			cancel()
-			delete(botCancels, id)
-		}
-		botMu.Unlock()
-		rt.UnregisterBotClient(id)
-	}
-
-	startBotWS := func(bot config.BotConfig) {
-		if !bot.IsEnabled() {
-			stopBotWS(bot.BotID)
-			return
-		}
-		if bot.AppID == "" || bot.AppSecret == "" {
-			return
-		}
-		id := config.SanitizeBotID(bot.BotID)
-		botMu.Lock()
-		if prev, ok := botCancels[id]; ok {
-			prev()
-		}
-		bCtx, bCancel := context.WithCancel(ctx)
-		botCancels[id] = bCancel
-		botMu.Unlock()
-
-		// Zero-token prewarm of this bot's hot channels (router + casual) to eliminate first-turn cold start.
-		execEngine.PrewarmBot(bCtx, bot)
-
-		var client im.Client
-		if im.NormalizePlatform(bot.Platform) == im.PlatformDingTalk {
-			dtClient := dingtalk.NewBotClient(bot.BotID, bot.AppID, bot.AppSecret, bot.RobotCode, bot.CardTemplateID)
-			client = dtClient
-			rt.RegisterBotClient(bot.BotID, client)
-		} else {
-			fsClient := feishu.NewBotClient(bot.BotID, bot.AppID, bot.AppSecret, bot.Brand)
-			client = fsClient
-			rt.RegisterBotClient(bot.BotID, client)
-			// Auto-resolve this bot's real Feishu open_id so multi-bot identities never collide
-			go func(b config.BotConfig, cl *feishu.BotClient) {
-				infoCtx, cancel := context.WithTimeout(bCtx, 10*time.Second)
-				defer cancel()
-				if realOpenID, _, err := cl.FetchBotOpenID(infoCtx); err == nil && realOpenID != "" {
-					if latest, ok := cfg.BotByID(b.BotID); ok && latest.BotOpenID != realOpenID {
-						latest.BotOpenID = realOpenID
-						_, _ = cfg.SaveBot(latest, nil)
-					}
-				}
-			}(bot, fsClient)
-		}
-		go func() {
-			for {
-				if err := client.StartWS(bCtx); err != nil && bCtx.Err() == nil {
-					log.Printf("[%s:%s] ws exited: %v; reconnecting in 5s", client.Platform(), bot.BotID, err)
-				}
-				select {
-				case <-bCtx.Done():
-					return
-				case <-time.After(5 * time.Second):
-				}
-			}
-		}()
-	}
-
-	srv, err := console.NewServer(cfg, st, rt, cm, sc, startBotWS)
-	if err != nil {
-		return err
-	}
-	srv.SetTunnelManager(tm)
-	srv.SetVersion(Version)
-	srv.SetOnBotDeleted(stopBotWS)
-	srv.SetOnRestartSignal(stop)
-
-	// 先确认端口可用，避免重复启动时把正在执行的任务误判为中断。
-	ln, err := srv.Listen()
-	if err != nil {
-		return err
-	}
-	if err := st.CloseInterruptedReceipts(); err != nil {
-		_ = ln.Close()
-		return fmt.Errorf("恢复消息审查记录失败：%w", err)
-	}
-	for _, bot := range cfg.BotsSnapshot() {
-		startBotWS(bot)
-	}
-
-	cm.Start(ctx)
-	if err := sc.Start(); err != nil {
-		log.Printf("WARN: scheduler start failed: %v", err)
-	}
-
-	tm.Start(ctx)
-
-	log.Printf("bot-hub %s serving console at http://%s (state=%s)", Version, ln.Addr().String(), dbPath)
-	serveErr := srv.Serve(ctx, ln)
-
-	// 释放主服务资源，临时隧道保留短暂的重启接管窗口。
-	cleanupAll()
-	if srv.RestartRequested() {
-		return service.RestartCurrentDaemon(cfg)
-	}
-	return serveErr
+	return rt.Run()
 }
 
 func emitJSON(v any) {

@@ -8,10 +8,24 @@ import (
 )
 
 type rosterEntry struct {
-	name      string
-	lowerName string
-	id        string
-	asciiOnly bool
+	name, id string
+}
+
+// 名字只用于当前群的展示。多个人使用同一个名字时保留原文，不能由遍历顺序决定点名对象。
+func UniqueMentionTargets(byID map[string]string, selfID string) map[string]string {
+	targets := make(map[string]string, len(byID))
+	for id, name := range byID {
+		name = strings.TrimSpace(name)
+		if id == "" || id == selfID || name == "" {
+			continue
+		}
+		if prev, ok := targets[name]; ok && prev != id {
+			targets[name] = ""
+		} else {
+			targets[name] = id
+		}
+	}
+	return targets
 }
 
 func isASCIIWord(r rune) bool {
@@ -20,15 +34,6 @@ func isASCIIWord(r rune) bool {
 
 func isEmailPrefixRune(r rune) bool {
 	return isASCIIWord(r) || r == '.' || r == '+' || r == '-'
-}
-
-func isASCIIOnlyString(s string) bool {
-	for _, r := range s {
-		if r > unicode.MaxASCII {
-			return false
-		}
-	}
-	return true
 }
 
 // RewriteMentions replaces plain-text @Name tokens with platform-native mention markup
@@ -44,19 +49,14 @@ func RewriteMentions(text string, roster map[string]string, format func(name, id
 	for rawName, rawID := range roster {
 		name := strings.TrimSpace(rawName)
 		id := strings.TrimSpace(rawID)
-		if name == "" || id == "" {
+		if name == "" {
 			continue
 		}
 		low := strings.ToLower(name)
 		if low == "all" || name == "所有人" {
 			continue
 		}
-		entries = append(entries, rosterEntry{
-			name:      name,
-			lowerName: low,
-			id:        id,
-			asciiOnly: isASCIIOnlyString(name),
-		})
+		entries = append(entries, rosterEntry{name: name, id: id})
 	}
 	if len(entries) == 0 {
 		return text, nil
@@ -149,22 +149,18 @@ func RewriteMentions(text string, roster map[string]string, format func(name, id
 
 			replaced := false
 			for _, e := range entries {
-				if len(rest) < len(e.name) {
+				if !strings.HasPrefix(rest, e.name) {
 					continue
 				}
-				matched := strings.HasPrefix(rest, e.name)
-				if !matched && e.asciiOnly {
-					matched = strings.EqualFold(rest[:len(e.name)], e.name)
-				}
-				if !matched {
-					continue
-				}
-				// Guard ASCII names from matching prefixes of longer ASCII tokens (e.g. @bot inside @bot-hub)
-				if e.asciiOnly && len(rest) > len(e.name) {
+				// 完整昵称匹配。字母、数字和连接符是名称的一部分，不能把带后缀的名字截短。
+				if len(rest) > len(e.name) {
 					nr, _ := utf8.DecodeRuneInString(rest[len(e.name):])
-					if isASCIIWord(nr) || nr == '-' {
+					if unicode.IsLetter(nr) || unicode.IsNumber(nr) || unicode.IsMark(nr) || nr == '_' || nr == '-' {
 						continue
 					}
+				}
+				if e.id == "" {
+					break
 				}
 				out.WriteString(format(e.name, e.id))
 				if !seenID[e.id] {

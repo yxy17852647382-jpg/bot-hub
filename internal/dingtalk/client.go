@@ -37,6 +37,8 @@ var (
 )
 
 type cachedWebhook struct {
+	StaffID   string
+	Threaded  bool // 话题回信不能降级为普通群发。
 	URL       string
 	ChatID    string
 	ChatType  string
@@ -65,18 +67,15 @@ type BotClient struct {
 	connSince int64
 	connErr   string
 
-	// Lightweight caches for sessionWebhook reply routing, reaction recall, and dedup
+	// 回复目标和表情撤回缓存。
 	msgHooks  sync.Map // msgID -> cachedWebhook
 	chatHooks sync.Map // chatID -> cachedWebhook
 	chatNames sync.Map // chatID -> title
 	userNames sync.Map // staffID -> nick
 	cardOwner sync.Map // outTrackId -> ownerUserID
-	dedupMu   sync.Mutex
-	dedupSeen map[string]time.Time
 
 	rosterMu   sync.RWMutex
-	chatRoster map[string]map[string]string // chatID -> (nick -> staffID)
-	nickToID   map[string]string            // global fallback (nick -> staffID)
+	chatRoster map[string]map[string]string // 群 ID → 成员 ID → 群内昵称
 
 	onMessage    func(context.Context, im.IncomingMessage)
 	onCardAction func(context.Context, im.CardAction) (string, map[string]any)
@@ -94,9 +93,7 @@ func NewBotClient(botID, clientID, clientSecret, robotCode, cardTemplateID strin
 		RobotCode:      rc,
 		CardTemplateID: strings.TrimSpace(cardTemplateID),
 		httpClient:     &http.Client{Timeout: 25 * time.Second},
-		dedupSeen:      make(map[string]time.Time),
 		chatRoster:     make(map[string]map[string]string),
-		nickToID:       make(map[string]string),
 	}
 }
 
@@ -468,27 +465,6 @@ func (c *BotClient) runStreamSession(ctx context.Context) error {
 	}
 }
 
-func (c *BotClient) isDuplicate(msgID string) bool {
-	if msgID == "" {
-		return false
-	}
-	now := time.Now()
-	c.dedupMu.Lock()
-	defer c.dedupMu.Unlock()
-	if exp, ok := c.dedupSeen[msgID]; ok && now.Before(exp) {
-		return true
-	}
-	c.dedupSeen[msgID] = now.Add(5 * time.Minute)
-	if len(c.dedupSeen) > 1000 {
-		for k, exp := range c.dedupSeen {
-			if now.After(exp) {
-				delete(c.dedupSeen, k)
-			}
-		}
-	}
-	return false
-}
-
 type dingBotPayload struct {
 	IsInAtList                *bool  `json:"isInAtList"`
 	ThreadID                  string `json:"openConvThreadId"`
@@ -529,7 +505,7 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 	if err := json.Unmarshal([]byte(rawData), &p); err != nil {
 		return
 	}
-	if c.isDuplicate(p.MsgID) {
+	if p.MsgID == "" {
 		return
 	}
 	if p.RobotCode != "" && c.RobotCode == "" {
@@ -559,6 +535,8 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 			exp = time.UnixMilli(p.SessionWebhookExpiredTime)
 		}
 		hk := cachedWebhook{
+			StaffID:   strings.TrimSpace(p.SenderStaffID),
+			Threaded:  p.ThreadID != "" || p.Text.IsReplyMsg,
 			URL:       p.SessionWebhook,
 			ChatID:    p.ConversationID,
 			ChatType:  chatType,
@@ -586,7 +564,7 @@ func (c *BotClient) handleIncomingBotFrame(ctx context.Context, rawData string) 
 	}
 
 	// Stream 机器人群回调本身是定向投递；若平台明确提供了提及标记，以标记为准。
-	toBot := chatType == "group" && (p.IsInAtList == nil || *p.IsInAtList)
+	toBot := chatType == "group" && ((p.IsInAtList == nil && len(p.AtUsers) == 0) || (p.IsInAtList != nil && *p.IsInAtList))
 	var mentions []im.Mention
 	var parentID string
 	if p.Text.IsReplyMsg && p.Text.RepliedMsg != nil {
@@ -642,6 +620,10 @@ func extractDingText(p *dingBotPayload) string {
 	}
 	if p.Content == nil {
 		return ""
+	}
+	// 按 cc-connect 的钉钉音频消息协议取平台已有转写，避免将下载码误当成图片。
+	if p.MsgType == "audio" || p.MsgType == "voice" {
+		return strings.TrimSpace(strAny(p.Content["recognition"]))
 	}
 	if t := strAny(p.Content["text"]); t != "" {
 		return t
@@ -746,27 +728,19 @@ func buildMarkdownTitle(text string) string {
 }
 
 func (c *BotClient) recordChatMember(chatID, nick, staffID string) {
-	nick = strings.TrimSpace(nick)
-	staffID = strings.TrimSpace(staffID)
-	if nick == "" || staffID == "" {
+	chatID, nick, staffID = strings.TrimSpace(chatID), strings.TrimSpace(nick), strings.TrimSpace(staffID)
+	if chatID == "" || nick == "" || staffID == "" {
 		return
 	}
 	c.rosterMu.Lock()
 	defer c.rosterMu.Unlock()
-	if c.nickToID == nil {
-		c.nickToID = make(map[string]string)
+	if c.chatRoster == nil {
+		c.chatRoster = make(map[string]map[string]string)
 	}
-	c.nickToID[nick] = staffID
-	chatID = strings.TrimSpace(chatID)
-	if chatID != "" {
-		if c.chatRoster == nil {
-			c.chatRoster = make(map[string]map[string]string)
-		}
-		if c.chatRoster[chatID] == nil {
-			c.chatRoster[chatID] = make(map[string]string)
-		}
-		c.chatRoster[chatID][nick] = staffID
+	if c.chatRoster[chatID] == nil {
+		c.chatRoster[chatID] = make(map[string]string)
 	}
+	c.chatRoster[chatID][staffID] = nick
 }
 
 func (c *BotClient) resolveGroupMentions(chatID, text string) (string, []string) {
@@ -774,15 +748,7 @@ func (c *BotClient) resolveGroupMentions(chatID, text string) (string, []string)
 		return text, nil
 	}
 	c.rosterMu.RLock()
-	roster := make(map[string]string, len(c.nickToID))
-	for k, v := range c.nickToID {
-		roster[k] = v
-	}
-	if m := c.chatRoster[strings.TrimSpace(chatID)]; m != nil {
-		for k, v := range m {
-			roster[k] = v
-		}
-	}
+	roster := im.UniqueMentionTargets(c.chatRoster[strings.TrimSpace(chatID)], "")
 	c.rosterMu.RUnlock()
 	if len(roster) == 0 {
 		return text, nil
@@ -856,11 +822,15 @@ func (c *BotClient) ReplyText(ctx context.Context, messageID, text string, _ boo
 				sendText, explicitAtIDs = c.resolveGroupMentions(hk.ChatID, text)
 			}
 			body := buildSessionWebhookBody(sendText, hk.ChatType == "group", hk.SenderID, explicitAtIDs)
-			if err := c.postSessionWebhook(ctx, hk.URL, body); err == nil {
-				return "dt_reply_" + fmt.Sprintf("%d", time.Now().UnixNano()), nil
+			if err := c.postSessionWebhook(ctx, hk.URL, body); err != nil {
+				return "", err
 			}
+			return "dt_reply_" + fmt.Sprintf("%d", time.Now().UnixNano()), nil
 		}
 		// Fallback to OpenAPI when webhook expired
+		if hk.Threaded && hk.ChatType == "group" {
+			return "", fmt.Errorf("原话题回信地址已失效")
+		}
 		if hk.ChatType == "group" && hk.ChatID != "" {
 			return c.SendText(ctx, "chat_id", hk.ChatID, text)
 		}
@@ -882,9 +852,13 @@ func (c *BotClient) ReplyPlainText(ctx context.Context, messageID, text string, 
 				"msgtype": "text",
 				"text":    map[string]any{"content": text},
 			}
-			if err := c.postSessionWebhook(ctx, hk.URL, body); err == nil {
-				return "dt_reply_" + fmt.Sprintf("%d", time.Now().UnixNano()), nil
+			if err := c.postSessionWebhook(ctx, hk.URL, body); err != nil {
+				return "", err
 			}
+			return "dt_reply_" + fmt.Sprintf("%d", time.Now().UnixNano()), nil
+		}
+		if hk.Threaded && hk.ChatType == "group" {
+			return "", fmt.Errorf("原话题回信地址已失效")
 		}
 		if hk.ChatType == "group" && hk.ChatID != "" {
 			return c.SendPlainText(ctx, "chat_id", hk.ChatID, text)
@@ -1001,7 +975,7 @@ func (c *BotClient) SendCard(ctx context.Context, receiveIDType, receiveID strin
 	detail := strAny(meta["detail"])
 	status := strAny(meta["status"])
 
-	if c.CardTemplateID != "" && actionID != "" && receiveID != "" {
+	if c.CardTemplateID != "" && actionID != "" && receiveID != "" && actionType != "personal_reply_external" {
 		if trackID, err := c.sendInteractiveCard(ctx, receiveIDType, receiveID, meta); err == nil {
 			c.cardOwner.Store(trackID, receiveID)
 			return trackID, nil
@@ -1017,12 +991,20 @@ func (c *BotClient) SendCard(ctx context.Context, receiveIDType, receiveID strin
 	return mid, err
 }
 
+func approvalLabel(kind string) string {
+	switch kind {
+	case "personal_reply":
+		return "个人回复审批"
+	case "personal_reply_external":
+		return "个人回复草稿 · 仅支持复制"
+	default:
+		return "写入审批"
+	}
+}
+
 func buildDingCardParamMap(meta map[string]any, lastMsg string) map[string]string {
 	actionType := strAny(meta["action_type"])
-	typeLabel := "写入审批"
-	if actionType == "personal_reply" {
-		typeLabel = "个人回复审批"
-	}
+	typeLabel := approvalLabel(actionType)
 	status := strAny(meta["status"])
 	if status == "" {
 		status = "pending"
@@ -1154,10 +1136,7 @@ func (c *BotClient) UpdateCard(ctx context.Context, messageID string, card map[s
 }
 
 func formatApprovalMarkdown(actionID, actionType, requester, chatName, summary, detail, status string) string {
-	typeLabel := "写入审批"
-	if actionType == "personal_reply" {
-		typeLabel = "个人回复审批"
-	}
+	typeLabel := approvalLabel(actionType)
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("### [%s] 待确认\n\n", typeLabel))
 	sb.WriteString(fmt.Sprintf("- **审批单**：`%s`\n", actionID))
@@ -1167,10 +1146,13 @@ func formatApprovalMarkdown(actionID, actionType, requester, chatName, summary, 
 		sb.WriteString("\n---\n" + detail + "\n")
 	}
 	if status == "" || status == "pending" {
-		if actionType == "personal_reply" {
-			sb.WriteString("\n> 引用本条回复 **同意**、**静默** 或 **收入跟进**，复制草稿请在审批中心操作。")
-		} else {
-			sb.WriteString("\n> 引用本条回复 **同意** 或 **拒绝**。")
+		switch actionType {
+		case "personal_reply_external":
+			sb.WriteString("\n> 请到审批中心复制草稿，回原会话手动回复。")
+		case "personal_reply":
+			fmt.Fprintf(&sb, "\n> 回复 `同意 %s` 代发，也可将同意改为静默或收入跟进。", actionID)
+		default:
+			fmt.Fprintf(&sb, "\n> 回复 `同意 %s` 或 `拒绝 %s`。", actionID, actionID)
 		}
 	}
 	return sb.String()
@@ -1438,6 +1420,9 @@ func (c *BotClient) UploadAndSendImage(ctx context.Context, imagePath, replyMess
 		if raw, ok := c.msgHooks.Load(replyMessageID); ok {
 			hk = raw.(cachedWebhook)
 			hasHook = hk.URL != "" && time.Now().Before(hk.ExpiresAt)
+			if !hasHook && hk.Threaded {
+				return "", fmt.Errorf("原话题图片回信地址已失效")
+			}
 		}
 	}
 	if !hasHook && chatID != "" {
@@ -1454,9 +1439,10 @@ func (c *BotClient) UploadAndSendImage(ctx context.Context, imagePath, replyMess
 				"text":  fmt.Sprintf("![](%s)", mediaID),
 			},
 		}
-		if err := c.postSessionWebhook(ctx, hk.URL, body); err == nil {
-			return mediaID, nil
+		if err := c.postSessionWebhook(ctx, hk.URL, body); err != nil {
+			return "", err
 		}
+		return mediaID, nil
 	}
 
 	// Fallback: send sampleImageMsg via OpenAPI

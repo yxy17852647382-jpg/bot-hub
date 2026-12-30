@@ -182,7 +182,8 @@ func (s *Store) collectMessages(out *MonitorStats, since time.Time, platforms ma
 	rows, err := s.db.Query(reviewCTE(false)+`SELECT created_at,bot_id,chat_id,chat_type,
 		CASE WHEN chat_type='p2p' AND sender_name<>'' THEN sender_name ELSE chat_name END,
 		source,mode,route,status,outcome,replied_at,duration_ms,record_id,
-		CASE WHEN outcome='failed' THEN detail ELSE '' END
+		CASE WHEN outcome='failed' THEN detail ELSE '' END,
+		row_number() OVER(PARTITION BY `+reviewGroup+` ORDER BY `+reviewPriority+`), max(outcome='handled' AND replied_at>0) OVER (PARTITION BY `+reviewGroup+`)
 		FROM review WHERE created_at>=?`, since.Unix())
 	if err != nil {
 		return err
@@ -192,34 +193,38 @@ func (s *Store) collectMessages(out *MonitorStats, since time.Time, platforms ma
 	for rows.Next() {
 		var ts, repliedAt float64
 		var duration int64
+		var rank int
+		var anySent bool
 		var botID, chatID, kind, name, source, mode, route, status, outcome, id, detail string
-		if err := rows.Scan(&ts, &botID, &chatID, &kind, &name, &source, &mode, &route, &status, &outcome, &repliedAt, &duration, &id, &detail); err != nil {
+		if err := rows.Scan(&ts, &botID, &chatID, &kind, &name, &source, &mode, &route, &status, &outcome, &repliedAt, &duration, &id, &detail, &rank, &anySent); err != nil {
 			return err
 		}
 		// 本人已回复、转交和仅收入跟进均可算已处理，只有平台确认送达才计成功。
 		sent := outcome == "handled" && repliedAt > 0
-		out.record(outcome, sent, duration)
-		index := sort.Search(n, func(i int) bool { return starts[i] > int64(ts) }) - 1
-		out.Timeline[index].add(outcome)
+		if rank == 1 {
+			out.record(outcome, anySent, duration)
+			index := sort.Search(n, func(i int) bool { return starts[i] > int64(ts) }) - 1
+			out.Timeline[index].add(outcome)
 
-		b := out.ByBot[botID]
-		b.record(outcome, sent, duration)
-		b.LastMessageAt = max(b.LastMessageAt, ts)
-		out.ByBot[botID] = b
+			b := out.ByBot[botID]
+			b.record(outcome, anySent, duration)
+			b.LastMessageAt = max(b.LastMessageAt, ts)
+			out.ByBot[botID] = b
 
-		out.ByRoute[route]++
-		if chatID != "" {
-			// 钉钉托管草稿使用带前缀的会话编号，接收事件使用平台原始编号。
-			key := [2]string{botID, strings.TrimPrefix(chatID, "dt:")}
-			c := chats[key]
-			c.add(outcome)
-			if name != "" && (c.ChatName == "" || ts >= c.lastAt) {
-				c.ChatName = name
+			out.ByRoute[route]++
+			if chatID != "" {
+				// 钉钉托管草稿使用带前缀的会话编号，接收事件使用平台原始编号。
+				key := [2]string{botID, strings.TrimPrefix(chatID, "dt:")}
+				c := chats[key]
+				c.add(outcome)
+				if name != "" && (c.ChatName == "" || ts >= c.lastAt) {
+					c.ChatName = name
+				}
+				if ts >= c.lastAt {
+					c.BotID, c.ChatID, c.ChatType, c.lastAt = botID, chatID, kind, ts
+				}
+				chats[key] = c
 			}
-			if ts >= c.lastAt {
-				c.BotID, c.ChatID, c.ChatType, c.lastAt = botID, chatID, kind, ts
-			}
-			chats[key] = c
 		}
 		if source == "personal" {
 			plat := "feishu"

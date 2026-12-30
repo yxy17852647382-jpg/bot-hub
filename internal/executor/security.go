@@ -19,18 +19,11 @@ var secretPatterns = []*regexp.Regexp{
 // RedactSecrets masks high-risk secrets/keys and configured Feishu app secrets before replying to chat.
 func RedactSecrets(text string, cfg *config.Config) string {
 	out := text
+	if cfg != nil {
+		out = cfg.RedactPrivateValues(out)
+	}
 	for _, re := range secretPatterns {
 		out = re.ReplaceAllString(out, "[REDACTED_SECRET]")
-	}
-	if cfg != nil {
-		if sec := strings.TrimSpace(cfg.Feishu.AppSecret); len(sec) >= 8 {
-			out = strings.ReplaceAll(out, sec, "[REDACTED_APP_SECRET]")
-		}
-		for _, b := range cfg.Bots {
-			if sec := strings.TrimSpace(b.AppSecret); len(sec) >= 8 {
-				out = strings.ReplaceAll(out, sec, "[REDACTED_APP_SECRET]")
-			}
-		}
 	}
 	return out
 }
@@ -83,8 +76,8 @@ func BuildRunSandboxProfile(cfg *config.Config, req RunRequest, workDir string) 
 	var denyRW, denyWrite []string
 	blockClipboard := false
 
-	if !req.IsOwner && cfg != nil && len(cfg.Policy.PrivacyDenyPaths) > 0 {
-		for _, p := range cfg.Policy.PrivacyDenyPaths {
+	if !req.IsOwner && cfg != nil {
+		for _, p := range cfg.ExecutionPrivacyPaths() {
 			if isKeychainPath(p) {
 				continue
 			}
@@ -93,7 +86,7 @@ func BuildRunSandboxProfile(cfg *config.Config, req RunRequest, workDir string) 
 		blockClipboard = true
 	}
 	// 日常问答和意图判断即使由主人触发也不读取项目目录。
-	if (req.Restricted || (req.Access == "casual" && !req.IsOwner)) && req.WorkRoot != "" {
+	if (req.Restricted || (req.Access == "consult" && !req.IsOwner)) && req.WorkRoot != "" {
 		denyRW = append(denyRW, req.WorkRoot)
 	}
 	// Enforce kernel-level workspace read-only protection uniformly across all engines in read/casual mode.

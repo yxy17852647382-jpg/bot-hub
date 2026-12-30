@@ -2,6 +2,16 @@ MIT License
 
 Copyright (c) 2026 BotHub Contributors
 
+Portions adapted from cc-connect by chenhg5 and contributors (MIT License).
+https://github.com/chenhg5/cc-connect/tree/1d319c82e8cbeb405671de516dd16ae305017f20
+Source files and reference paths:
+core/engine.go, core/session.go, core/session_search.go, core/relay.go,
+core/background_commands.go, core/busy_steer.go, platform/feishu/thread_files.go,
+core/history_bootstrap.go, core/streaming.go, core/registry.go,
+platform/feishu/card_table_layout.go, platform/dingtalk/dingtalk.go,
+platform/weixin/{client,parse,types,weixin}.go,
+agent/codex/appserver_session.go and agent/antigravity/session.go.
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

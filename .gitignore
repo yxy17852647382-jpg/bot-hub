@@ -9,6 +9,10 @@
 # Local runtime state & secrets (NEVER commit)
 /.local/
 config.toml
+config.toml.*
+.bot-hub/
+**/bots/*/ROLE.md*
+*.private.toml
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
