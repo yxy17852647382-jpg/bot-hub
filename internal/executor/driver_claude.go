@@ -110,8 +110,6 @@ func (s *claudeSession) Alive() bool {
 
 func (s *claudeSession) readUntilResult() TurnOutput {
 	var lastAssistantText string
-	var sources []string
-	calls := map[string]string{}
 	for {
 		line, err := s.stdout.ReadString('\n')
 		trimmed := strings.TrimSpace(line)
@@ -122,22 +120,6 @@ func (s *claudeSession) readUntilResult() TurnOutput {
 					s.sessionID.Store(sid)
 				}
 				evType, _ := ev["type"].(string)
-				if evType == "assistant" || evType == "user" {
-					message, _ := ev["message"].(map[string]any)
-					content, _ := message["content"].([]any)
-					for _, entry := range content {
-						part, _ := entry.(map[string]any)
-						switch part["type"] {
-						case "tool_use":
-							input, _ := part["input"].(map[string]any)
-							calls[stringField(part, "id")] = stringField(part, "name") + " " + stringField(input, "file_path") + " " + stringField(input, "command")
-						case "tool_result":
-							if call := calls[stringField(part, "tool_use_id")]; call != "" && part["is_error"] != true && extractClaudeContentText(part["content"]) != "" {
-								sources = append(sources, call)
-							}
-						}
-					}
-				}
 				switch evType {
 				case "assistant":
 					if msg, ok := ev["message"].(map[string]any); ok {
@@ -166,7 +148,6 @@ func (s *claudeSession) readUntilResult() TurnOutput {
 					}
 					return TurnOutput{
 						Reply:           resStr,
-						Sources:         sources,
 						NativeSessionID: s.CurrentSessionID(),
 						RequestSent:     true,
 					}

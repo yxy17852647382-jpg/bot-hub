@@ -54,7 +54,6 @@ type TurnInput struct {
 
 // TurnOutput carries the structured result of a single turn on an AgentSession.
 type TurnOutput struct {
-	Sources         []string
 	Reply           string
 	NativeSessionID string
 	ErrText         string

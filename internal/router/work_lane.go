@@ -213,7 +213,7 @@ func (r *Router) executeWorkTurn(
 		consumeContext()
 	}
 
-	res, finding := r.runWork(turnCtx, runReq)
+	res, workNote := r.runWork(turnCtx, runReq)
 	staleRetried := false
 	// If an active in-memory session unexpectedly expired mid-flight, retry once on a fresh session with full delta.
 	if access == "read" && !res.OK && hasLiveSession && turnCtx.Err() == nil && executor.IsStaleSessionError(res.ErrorText) {
@@ -223,7 +223,7 @@ func (r *Router) executeWorkTurn(
 		runReq.NativeSession = ""
 		runReq.Prompt = buildWorkPrompt(bot.Name, access, approvalID, isOwner, cleanText, quotedText, chatContext, attachments, senderName, freshDelta)
 		runReq.Timeout = remainingTimeout()
-		res, finding = r.runWork(turnCtx, runReq)
+		res, workNote = r.runWork(turnCtx, runReq)
 	}
 
 	replyText := strings.TrimSpace(res.ReplyText)
@@ -308,8 +308,8 @@ func (r *Router) executeWorkTurn(
 			execExtra = "写入已完成，但回复发送失败，请勿重复执行"
 		}
 	}
-	if finding != "" {
-		routeNote += " · " + finding
+	if workNote != "" {
+		routeNote += " · " + workNote
 	}
 	execNote := formatExecutionNote(access, workModelLabel, routeNote, execExtra)
 

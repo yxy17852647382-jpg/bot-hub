@@ -77,7 +77,6 @@ type codexRPCResp struct {
 }
 
 type codexTurnState struct {
-	sources   []string
 	mu        sync.Mutex
 	threadID  string
 	turnID    string
@@ -394,11 +393,6 @@ func (s *codexSession) dispatchMessage(msg map[string]any) {
 	case "item/completed":
 		if item, ok := params["item"].(map[string]any); ok {
 			kind, _ := item["type"].(string)
-			if source := codexSource(item, kind); source != "" {
-				turn.mu.Lock()
-				turn.sources = append(turn.sources, source)
-				turn.mu.Unlock()
-			}
 			if kind == "agentMessage" {
 				if txt, _ := item["text"].(string); strings.TrimSpace(txt) != "" {
 					turn.mu.Lock()
@@ -616,7 +610,6 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 		turn.mu.Lock()
 		errTxt := turn.errText
 		status := turn.status
-		sources := turn.sources
 		hitEOF := turn.eof
 		turn.mu.Unlock()
 		reply := turn.replySnapshot()
@@ -650,7 +643,7 @@ func (s *codexSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, 
 				errTxt = fmt.Sprintf("codex turn ended with status=%q", status)
 			}
 		}
-		return TurnOutput{Sources: sources, Reply: reply, NativeSessionID: tid, ErrText: errTxt, RequestSent: true}, nil
+		return TurnOutput{Reply: reply, NativeSessionID: tid, ErrText: errTxt, RequestSent: true}, nil
 
 	case <-s.eofCh:
 		s.turnMu.Lock()
@@ -737,21 +730,4 @@ func (s *codexSession) Close() error {
 		s.eofOnce.Do(func() { close(s.eofCh) })
 	})
 	return nil
-}
-
-func codexSource(item map[string]any, kind string) string {
-	if item["status"] != "completed" {
-		return ""
-	}
-	switch kind {
-	case "commandExecution":
-		if code, ok := item["exitCode"].(float64); ok && code == 0 && strings.TrimSpace(stringField(item, "aggregatedOutput")) != "" {
-			return stringField(item, "command")
-		}
-	case "mcpToolCall":
-		if result, ok := item["result"].(map[string]any); ok && result["isError"] != true && result["content"] != nil {
-			return stringField(item, "tool")
-		}
-	}
-	return ""
 }

@@ -181,7 +181,6 @@ func (s *agySession) Alive() bool {
 }
 
 func (s *agySession) readUntilResult() TurnOutput {
-	var sources []string
 	for {
 		line, err := s.stdout.ReadString('\n')
 		trimmed := strings.TrimSpace(line)
@@ -193,13 +192,6 @@ func (s *agySession) readUntilResult() TurnOutput {
 					s.conversationID.Store(cid)
 				}
 				switch evType {
-				case "step_update":
-					step, _ := ev["step_update"].(map[string]any)
-					info, _ := step["tool_info"].(map[string]any)
-					if step["state"] == "DONE" && step["step_type"] == "tool" && info["error"] == nil && strings.TrimSpace(stringField(info, "output")) != "" {
-						params, _ := json.Marshal(info["parameters"])
-						sources = append(sources, stringField(step, "tool_name")+" "+string(params))
-					}
 				case "init":
 					// Session initialized; continue reading for turn result.
 				case "result":
@@ -224,7 +216,6 @@ func (s *agySession) readUntilResult() TurnOutput {
 					}
 					return TurnOutput{
 						Reply:           strings.TrimSpace(resp),
-						Sources:         sources,
 						NativeSessionID: s.CurrentSessionID(),
 						ErrText:         strings.TrimSpace(errMsg),
 						RequestSent:     true,

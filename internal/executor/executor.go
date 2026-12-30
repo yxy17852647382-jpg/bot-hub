@@ -39,15 +39,14 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	Sources       []string `json:"-"`
-	OK            bool     `json:"ok"`
-	Engine        string   `json:"engine"`
-	Model         string   `json:"model"`
-	SessionID     string   `json:"session_id"`
-	NativeSession string   `json:"native_session"`
-	ReplyText     string   `json:"reply_text"`
-	ErrorText     string   `json:"error_text"`
-	DurationMs    int64    `json:"duration_ms"`
+	OK            bool   `json:"ok"`
+	Engine        string `json:"engine"`
+	Model         string `json:"model"`
+	SessionID     string `json:"session_id"`
+	NativeSession string `json:"native_session"`
+	ReplyText     string `json:"reply_text"`
+	ErrorText     string `json:"error_text"`
+	DurationMs    int64  `json:"duration_ms"`
 }
 
 // DirectExecutor is the unified facade over the persistent SessionManager substrate.
