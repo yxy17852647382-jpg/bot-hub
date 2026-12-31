@@ -28,7 +28,7 @@ func visibleContext(base, hist string) string {
 
 type PreparedReply struct {
 	Reply      string
-	MemeSearch string
+	MemeSearch []string
 }
 
 // 日常只使用本轮材料和同一会话的可见对话，从不沿用工作原生绑定或内部工作结果。
@@ -70,14 +70,14 @@ func (m *Main) DailyReply(ctx context.Context, bot config.BotConfig, in Input, d
 	allowMeme := in.Relaxed() && !in.Personal && !in.SenderIsBot && dec.Missing == ""
 	prompt += m.expression(in, "daily", allowMeme)
 	res := parseResult(m.restricted(ctx, bot, prompt, im.ImagePaths(in.Attachments)), allowMeme)
-	if !res.OK || strings.TrimSpace(res.ReplyText) == "" && res.MemeSearch == "" {
+	if !res.OK || strings.TrimSpace(res.ReplyText) == "" && len(res.MemeSearch) == 0 {
 		if res.TimedOut {
 			return PreparedReply{}, fmt.Errorf("日常答复超时，本轮未完成。")
 		}
 		return PreparedReply{}, fmt.Errorf("没有取得可交付的答复")
 	}
 	if !allowMeme {
-		res.MemeSearch = ""
+		res.MemeSearch = nil
 	}
 	return PreparedReply{Reply: executor.RedactSecrets(res.ReplyText, m.cfg), MemeSearch: res.MemeSearch}, nil
 }

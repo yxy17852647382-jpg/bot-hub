@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
-	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/agent-bridge/bot-hub/internal/store"
@@ -108,15 +107,19 @@ func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMess
 		}
 		execExtra = fmt.Sprintf("异常：%v", err)
 	}
-	source := executor.RunRequest{Engine: bot.ReadAgent, Model: bot.ReadModel, Effort: bot.ReadEffort, Fast: bot.ReadFast}
 	endSend := session.Track(ctx, "send")
 	var sentID string
 	var sendErr error
-	imageOnly := reply == "" && answer.MemeSearch != ""
+	imageOnly := reply == "" && len(answer.MemeSearch) > 0
+	var images memeDelivery
 	if imageOnly {
-		sentID, execExtra = r.deliverMeme(ctx, bot, client, msg, source, "", answer.MemeSearch)
+		images = r.deliverMemes(ctx, bot, client, msg, answer.MemeSearch)
+		sentID, execExtra = images.lastID, images.note
 		if sentID != "" {
-			reply = "[表情包]"
+			reply = fmt.Sprintf("[表情包 × %d]", images.confirmed)
+			if images.confirmed < images.available {
+				status = "failed"
+			}
 		} else {
 			if _, ok := r.canDeliver(bot, client, msg); ctx.Err() != nil || !ok {
 				endSend()
@@ -134,11 +137,11 @@ func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMess
 		status = "failed"
 		execExtra = strings.TrimSpace(execExtra + fmt.Sprintf(" 消息回发失败：%v", sendErr))
 	}
-	if status == "done" {
+	if status == "done" || images.confirmed > 0 {
 		r.rememberTurn(bot, msg, "", cleanText, reply, true)
 		t.active.releaseRoute()
-		if !imageOnly && answer.MemeSearch != "" {
-			_, execExtra = r.deliverMeme(ctx, bot, client, msg, source, reply, answer.MemeSearch)
+		if !imageOnly && len(answer.MemeSearch) > 0 {
+			execExtra = r.deliverMemes(ctx, bot, client, msg, answer.MemeSearch).note
 		}
 	}
 	answerLabel := formatModelLabel(bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast)

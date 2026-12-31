@@ -202,7 +202,7 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 			}
 			result := agent.WorkResult(r.runWork(ctx, req))
 			if !media {
-				result.MemeSearch = ""
+				result.MemeSearch = nil
 			}
 			// JSON 解码可能还原被转义的敏感字面量，拆分后再检查两个交付面。
 			result.ReplyText = r.RedactReviewText(result.ReplyText)

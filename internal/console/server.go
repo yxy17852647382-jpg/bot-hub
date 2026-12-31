@@ -143,7 +143,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.39"
+	return "v0.2.40"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -556,8 +556,6 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "platform": plat, "count": len(items), "items": items})
 	case path == "/api/message-image" && r.Method == http.MethodGet:
 		s.handleTurnImage(w, r)
-	case path == "/api/meme-image" && r.Method == http.MethodGet:
-		s.serveSafeLocalImage(w, r, filepath.Join(s.cfg.Service.BotHubRoot, "memes"), r.URL.Query().Get("path"))
 	case path == "/api/personal/config" && r.Method == http.MethodPost:
 		s.handlePersonalConfigSave(w, r)
 	case path == "/api/personal/rules/save" && r.Method == http.MethodPost:
@@ -2254,21 +2252,4 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func (s *Server) serveSafeLocalImage(w http.ResponseWriter, r *http.Request, allowedRoot, relOrAbs string) {
-	if strings.TrimSpace(relOrAbs) == "" {
-		http.NotFound(w, r)
-		return
-	}
-	rootClean := filepath.Clean(allowedRoot)
-	target := filepath.Clean(relOrAbs)
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(rootClean, target)
-	}
-	if !strings.HasPrefix(target, rootClean+string(os.PathSeparator)) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "path_outside_root"})
-		return
-	}
-	http.ServeFile(w, r, target)
 }

@@ -71,19 +71,19 @@ func (r RunRequest) BindingScope() string {
 }
 
 type RunResult struct {
-	MemeSearch     string `json:"-"`
-	TimedOut       bool   `json:"-"`
-	Outcome        string `json:"-"`
-	Usage          Usage  `json:"-"`
-	ResumeRejected bool   `json:"-"`
-	OK             bool   `json:"ok"`
-	Engine         string `json:"engine"`
-	Model          string `json:"model"`
-	SessionID      string `json:"session_id"`
-	NativeSession  string `json:"native_session"`
-	ReplyText      string `json:"reply_text"`
-	ErrorText      string `json:"error_text"`
-	DurationMs     int64  `json:"duration_ms"`
+	MemeSearch     []string `json:"-"`
+	TimedOut       bool     `json:"-"`
+	Outcome        string   `json:"-"`
+	Usage          Usage    `json:"-"`
+	ResumeRejected bool     `json:"-"`
+	OK             bool     `json:"ok"`
+	Engine         string   `json:"engine"`
+	Model          string   `json:"model"`
+	SessionID      string   `json:"session_id"`
+	NativeSession  string   `json:"native_session"`
+	ReplyText      string   `json:"reply_text"`
+	ErrorText      string   `json:"error_text"`
+	DurationMs     int64    `json:"duration_ms"`
 }
 
 // 三个引擎共用工作权限、并发调度和原生会话绑定。

@@ -2,17 +2,15 @@ package router
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/agent"
 	"github.com/agent-bridge/bot-hub/internal/config"
-	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 	"github.com/agent-bridge/bot-hub/internal/im"
-	"github.com/agent-bridge/bot-hub/internal/session"
-	"github.com/google/uuid"
 )
 
 func (r *Router) canDeliver(b config.BotConfig, client im.Client, msg im.IncomingMessage) (config.BotConfig, bool) {
@@ -33,51 +31,50 @@ func (r *Router) canDeliver(b config.BotConfig, client im.Client, msg im.Incomin
 	return live, true
 }
 
-// 只接受本轮候选，以平台回执确认送达。失败说明可用于审查和纯图片请求的反馈。
-func (r *Router) deliverMeme(ctx context.Context, b config.BotConfig, client im.Client, msg im.IncomingMessage, source executor.RunRequest, reply, term string) (string, string) {
-	if term == "" || msg.Recovered || msg.DeliverFiles || len(msg.Assignments) > 0 || im.IsBotSender(msg.SenderType, msg.SenderOpenID) {
-		return "", "本轮不支持发送表情包。"
+type memeDelivery struct {
+	lastID               string
+	available, confirmed int
+	note                 string
+}
+
+// 按本轮关键词顺序逐张发送，收到平台回执才计入送达。
+func (r *Router) deliverMemes(ctx context.Context, b config.BotConfig, client im.Client, msg im.IncomingMessage, terms []string) memeDelivery {
+	if len(terms) == 0 || msg.Recovered || msg.DeliverFiles || len(msg.Assignments) > 0 || im.IsBotSender(msg.SenderType, msg.SenderOpenID) {
+		return memeDelivery{note: "本轮不支持发送表情包。"}
 	}
-	// 选图保留取消信号，不额外发送排队回执。
-	ctx, cancel := context.WithTimeout(session.WithWait(ctx, nil), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	allowed := func() bool {
 		live, ok := r.canDeliver(b, client, msg)
 		return ok && ctx.Err() == nil && (agent.Input{IsP2P: msg.ChatType == "p2p", GroupRole: live.GroupFor(msg.ChatID).Role}).Relaxed()
 	}
 	if !allowed() {
-		return "", "本轮已停止配图。"
+		return memeDelivery{note: "本轮已停止配图。"}
 	}
 	dir, err := os.MkdirTemp(r.cfg.RuntimeDir(), "meme-")
 	if err != nil {
-		return "", "暂时无法准备表情包。"
+		return memeDelivery{note: "暂时无法准备表情包。"}
 	}
 	defer os.RemoveAll(dir)
-	items := feishu.SearchMemes(ctx, r.cfg, filepath.Join(r.cfg.Service.BotHubRoot, "memes"), dir, term)
-	if len(items) == 0 {
-		return "", "这次没能获取到可用的表情包。"
+	paths := feishu.SearchMemes(ctx, r.cfg, filepath.Join(r.cfg.Service.BotHubRoot, "memes"), dir, terms)
+	if len(paths) == 0 {
+		return memeDelivery{note: "这次没能获取到可用的表情包。"}
 	}
-	if !allowed() {
-		return "", "本轮已停止配图。"
+	result := memeDelivery{available: len(paths)}
+	inThread := msg.ChatType == "group"
+	for i, path := range paths {
+		if !allowed() {
+			result.note = fmt.Sprintf("本轮已停止配图，已确认发送 %d/%d 张。", i, len(paths))
+			return result
+		}
+		sent, err := client.UploadAndSendImage(ctx, path, msg.MessageID, msg.ChatID, inThread)
+		if err != nil || sent == "" {
+			result.note = fmt.Sprintf("表情包已确认发送 %d/%d 张，第 %d 张未确认，暂不重复发送。", i, len(paths), i+1)
+			return result
+		}
+		result.lastID = sent
+		result.confirmed++
 	}
-	choices := map[string]string{}
-	paths := map[string]string{}
-	for _, v := range items {
-		id := uuid.NewString()[:8]
-		choices[id] = v.Name
-		paths[id] = v.Path
-	}
-	id := r.main.SelectMeme(ctx, b, source, term, reply, choices)
-	path, ok := paths[id]
-	if !ok {
-		return "", "这次没选到合适的表情包。"
-	}
-	if !allowed() {
-		return "", "本轮已停止配图。"
-	}
-	sent, err := client.UploadAndSendImage(ctx, path, msg.MessageID, msg.ChatID, msg.ChatType == "group")
-	if err != nil || sent == "" {
-		return "", "表情包发送未确认，暂不重复发送。"
-	}
-	return sent, "已发送表情包"
+	result.note = fmt.Sprintf("已发送 %d 张表情包", result.confirmed)
+	return result
 }

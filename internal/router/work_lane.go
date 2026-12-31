@@ -433,7 +433,7 @@ func (r *Router) executeWorkTurn(
 		}
 	}
 	if record.Status == "done" && approvalID == "" {
-		r.deliverMeme(ctx, bot, client, msg, work.base, replyText, res.MemeSearch)
+		r.deliverMemes(ctx, bot, client, msg, res.MemeSearch)
 	}
 }
 

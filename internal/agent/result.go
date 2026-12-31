@@ -46,24 +46,23 @@ func parseResult(res executor.RunResult, allowImageOnly bool) executor.RunResult
 		return res
 	}
 	var out struct {
-		Version int     `json:"bot_hub_result"`
-		Reply   *string `json:"reply"`
-		Result  *string `json:"work_result"`
-		Search  string  `json:"search_memes"`
+		Version int      `json:"bot_hub_result"`
+		Reply   *string  `json:"reply"`
+		Result  *string  `json:"work_result"`
+		Search  []string `json:"search_memes"`
 	}
 	err := json.Unmarshal([]byte(text), &out)
-	term := validMemeTerm(out.Search)
 	// 只有允许配图的日常请求可以用图片代替正文，仍须提供两个字段。
-	imageOnly := allowImageOnly && term != "" && out.Result != nil && *out.Result == ""
+	imageOnly := allowImageOnly && len(out.Search) > 0 && out.Result != nil && *out.Result == ""
 	if err != nil || out.Version != 1 || out.Result == nil || out.Reply == nil || resultKey.MatchString(*out.Reply) ||
 		(strings.TrimSpace(*out.Reply) == "" && !imageOnly) {
 		res.OK = false
 		res.ErrorText = "工作结果格式不完整，未转发，请先核实实际状态。"
-		res.ReplyText, res.Outcome, res.MemeSearch = "", "", ""
+		res.ReplyText, res.Outcome, res.MemeSearch = "", "", nil
 		return res
 	}
 	res.ReplyText = strings.TrimSpace(*out.Reply)
 	res.Outcome = strings.TrimSpace(*out.Result)
-	res.MemeSearch = term
+	res.MemeSearch = out.Search
 	return res
 }

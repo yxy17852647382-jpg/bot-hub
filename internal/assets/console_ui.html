@@ -2529,7 +2529,7 @@
               <div class="card">
                 <div class="card-title">表达方式</div>
                 <p class="card-desc">私聊允许轻松表达。群聊按每个群的「轻松表达」设置执行，接收范围由群策略决定。</p>
-                <p class="card-desc">日常、读取和写入都遵守当前语气。适合配图时由执行模型检索并选图。可在环境设置中管理图源。</p>
+                <p class="card-desc">日常、读取和写入都遵守当前语气。模型根据对话决定表情包的主题和张数。可在环境设置中管理图源。</p>
               </div>
             </div>
           </div>
@@ -2707,7 +2707,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.39</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.40</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -2781,7 +2781,7 @@
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">表情包图源</div>
                 <span id="meme-provider-badge" class="badge"></span>
-                <span class="info-tip tip-left" data-tip="优先匹配本地图库 ~/.bot-hub/memes/，选择仅本地时不联网。选择在线图源后，本地没有匹配时仅用通用词检索。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情、接口盒子填入你自己的 API Key 后即可生效">i</span>
+                <span class="info-tip tip-left" data-tip="优先匹配本地图库 ~/.bot-hub/memes/，选择仅本地时不联网。选择在线图源后，本地没有匹配时会将模型生成的搜索词发送给所选图源。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情、接口盒子填入你自己的 API Key 后即可生效">i</span>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button type="button" id="btn-clear-meme-key" class="btn" onclick="clearMemeKey()">清除当前密钥</button>
@@ -9906,8 +9906,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.39")
-    : `已暂停 · ${svc.version || "v0.2.39"}`;
+    ? (svc.version || "v0.2.40")
+    : `已暂停 · ${svc.version || "v0.2.40"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");
