@@ -105,23 +105,18 @@ func (d *agyDriver) Engine() string { return config.EngineAntigravity }
 
 func buildAgyStreamArgs(spec SessionSpec) []string {
 	args := []string{
-		"--dangerously-skip-permissions",
 		"--no-server",
 		"--input-format=stream-json",
 		"--output-format=stream-json",
+	}
+	if !spec.Restricted {
+		args = append(args, "--dangerously-skip-permissions")
 	}
 	switch {
 	case spec.Restricted:
 		args = append(args, "--disable-slash-commands", "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","edit_file(*)","replace_file_content(*)","multi_replace_file_content(*)","view_file(*)","read_file(*)","list_dir(*)","grep_search(*)","find_by_name(*)","read_url_content(*)","browser_subagent(*)","search_web(*)"]}}`)
 	case spec.Access == "write":
 		// Full tool execution in workspace root
-	case spec.Access == "consult":
-		args = append(args, "--disable-slash-commands")
-		if spec.IsOwner {
-			args = append(args, "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}`)
-		} else {
-			args = append(args, "--settings", `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","edit_file(*)","replace_file_content(*)","multi_replace_file_content(*)","view_file(*)","read_file(*)","list_dir(*)","grep_search(*)","find_by_name(*)","read_url_content(*)","browser_subagent(*)"]}}`)
-		}
 	default: // "read"
 		args = append(args,
 			"--settings", `{"permissions":{"deny":["write_file(*)","edit_file(*)","replace_file_content(*)","multi_replace_file_content(*)"]}}`,
@@ -351,18 +346,6 @@ func (s *agySession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput, er
 			RequestSent:     true,
 		}, ctx.Err()
 	}
-}
-
-func (s *agySession) CancelTurn(ctx context.Context) error {
-	return ErrCancelUnsupported
-}
-
-func (s *agySession) SupportsStatelessReuse() bool {
-	return false
-}
-
-func (s *agySession) ResetStateless(ctx context.Context) bool {
-	return false
 }
 
 func (s *agySession) Close() error {

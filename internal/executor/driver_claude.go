@@ -40,17 +40,11 @@ func buildClaudeStreamArgs(spec SessionSpec) []string {
 		"--verbose",
 	}
 	if spec.Restricted {
-		args = append(args, "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands", "--tools", "")
+		args = append(args, "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands", "--tools", "", "--setting-sources", "user")
 	} else {
 		switch spec.Access {
 		case "write":
 			args = append(args, "--permission-mode", headlessPerm)
-		case "consult":
-			if spec.IsOwner {
-				args = append(args, "--permission-mode", "dontAsk", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch")
-			} else {
-				args = append(args, "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands", "--tools", "WebSearch", "--allowedTools", "WebSearch")
-			}
 		default: // "read"
 			args = append(args, "--permission-mode", headlessPerm, "--disallowedTools", "Edit,Write,NotebookEdit")
 		}
@@ -278,18 +272,6 @@ func (s *claudeSession) SendTurn(ctx context.Context, in TurnInput) (TurnOutput,
 			RequestSent:     true,
 		}, ctx.Err()
 	}
-}
-
-func (s *claudeSession) CancelTurn(ctx context.Context) error {
-	return ErrCancelUnsupported
-}
-
-func (s *claudeSession) SupportsStatelessReuse() bool {
-	return false
-}
-
-func (s *claudeSession) ResetStateless(ctx context.Context) bool {
-	return false
 }
 
 func (s *claudeSession) Close() error {

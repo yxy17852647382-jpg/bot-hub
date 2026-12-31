@@ -77,9 +77,9 @@ func resolveSessionModel(bot config.BotConfig, access string, rc map[string]any)
 // 执行环境按身份、权限、目录、角色和原生引擎能力隔离。禁止从 CLI 的“最近会话”推断。
 func (r *Router) nativeKey(bot config.BotConfig, msg im.IncomingMessage, req executor.RunRequest) string {
 	key := []string{
-		"private-runtime", bot.Platform, bot.AppID, bot.BotID, bot.OwnerOpenID, bot.ConsultProject,
+		"work", bot.Platform, bot.AppID, bot.BotID, bot.OwnerOpenID, bot.ConsultProject,
 		msg.ChatID, msg.ChatType, msg.SenderType, msg.SenderOpenID, msg.ConversationID,
-		req.SessionKey, req.WorkDir, req.WorkRoot, req.Access, req.Engine, req.BindingModel(), req.RoleKey,
+		req.SessionKey, req.WorkDir, req.WorkRoot, req.Access, req.Engine, req.BindingScope(), req.RoleKey,
 		fmt.Sprint(req.IsOwner, req.Restricted, bot.EnableRead, bot.EnableWrite),
 		strings.Join(r.cfg.ExecutionPrivacyPaths(), "\n"), fmt.Sprint(r.cfg.BinariesSnapshot()),
 	}

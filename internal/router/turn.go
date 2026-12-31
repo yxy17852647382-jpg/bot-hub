@@ -120,7 +120,7 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 			dec = agent.Decision{Blocked: "无法唯一确认本群的协作机器人或分工，请核对群内名称后重试。"}
 		} else {
 			// 独立建立协作事项，不能覆盖其他人的工作或继承旧授权。
-			dec.Consult, dec.Steer, dec.Related = false, false, false
+			dec.Steer, dec.Related = false, false
 			dec.SelectedWork = ""
 		}
 	}
@@ -141,7 +141,7 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 		}
 	}
 	if t.supplement && dec.Outcome == "" {
-		if t.work == nil || t.switched || !dec.Related || dec.Route != t.work.Access || dec.Consult || dec.Control != "" || dec.TodoTitle != "" || dec.Blocked != "" || dec.Clarify || dec.DeliverFiles || dec.Route == "write" && !input.IsOwner {
+		if t.work == nil || t.switched || !dec.Related || dec.Route != t.work.Access || dec.Daily() || dec.Control != "" || dec.TodoTitle != "" || dec.Blocked != "" || dec.Clarify || dec.DeliverFiles || dec.Route == "write" && !input.IsOwner {
 			r.controlReply(ctx, t.client, t.msg, t.review, "无法确认是同一项已授权工作的补充，未追加。请单独发起请求。", !input.IsP2P)
 			return false
 		}
@@ -152,34 +152,17 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 }
 
 // 普通插话不阻塞在运行中的工作。只有等待过前序或工作有更新才重新判断。
-func (r *Router) waitForWork(ctx context.Context, t *botTurn, single bool) bool {
+func (r *Router) waitForWork(ctx context.Context, t *botTurn) bool {
 	bot, msg, turn, existing, dec, review := t.bot, t.msg, t.active, t.work, t.decision, t.review
 	if dec.Control != "" {
 		return true
 	}
-	if dec.Route == "" || dec.Social() || dec.Blocked != "" {
+	if dec.Route == "" || dec.Daily() || dec.Blocked != "" {
 		r.detachTurn(turn)
 		return true
 	}
 	if dec.Related && existing != nil {
 		r.bindWork(turn, existing.WorkID)
-		if !existing.TakenOver && !t.input.SenderIsBot && single && (t.input.IsP2P || t.input.IsMentioned || t.input.FollowsTopic()) {
-			switch r.trySteer(ctx, turn, bot, msg, dec, t.text, t.input.Attachments) {
-			case executor.SteerAccepted:
-				if !t.input.SenderIsBot && (t.input.IsP2P || t.input.IsMentioned) {
-					r.controlReply(ctx, t.client, msg, review, "已加入当前工作，结果会随原任务一起回复。", !t.input.IsP2P)
-				}
-				review.Status, review.Route, review.WorkID, review.Note = "done", dec.Route, existing.WorkID, "已追加到执行中的任务，结果随原任务回复"
-				msg.MemoryDecision = r.RedactReviewText(dec.MemoryDecision)
-				r.rememberTurn(bot, msg, existing.WorkID, t.text, "", false)
-				return false
-			case executor.SteerUnknown:
-				review.Route, review.WorkID = dec.Route, existing.WorkID
-				r.controlReply(ctx, t.client, msg, review, "未能确认补充是否已送达，已暂停重试。请以原任务的结果为准。", !t.input.IsP2P)
-				review.Status, review.Note = "failed", "追加未确认，未重复执行"
-				return false
-			}
-		}
 	}
 	if !r.stage(msg, msg.ParentWork, "waiting") {
 		return false
@@ -216,7 +199,7 @@ func (r *Router) waitForWork(ctx context.Context, t *botTurn, single bool) bool 
 		return false
 	}
 	// 已选定的普通只读工作由执行器加载最新增量，避免同一问题重复路由。
-	needsPlan := existing == nil || dec.Route == "write" || dec.Consult || dec.Steer || t.supplement
+	needsPlan := existing == nil || dec.Route == "write" || dec.Steer || t.supplement
 	if (waited || existing != nil && t.work.UpdatedAt != existing.UpdatedAt) && needsPlan {
 		t.input.Choices = ""
 		if !r.loadProgress(t) {
@@ -232,7 +215,7 @@ func (r *Router) waitForWork(ctx context.Context, t *botTurn, single bool) bool 
 		if next.Route == "write" && dec.Route != "write" {
 			next = agent.Decision{Blocked: "当前请求只获准读取，未自动升级写入。"}
 		}
-		if t.supplement && next.Outcome == "" && (!next.Related || next.Route != dec.Route || next.Control != "" || next.TodoTitle != "" || next.SelectedWork != "" || next.Clarify || next.Consult) {
+		if t.supplement && next.Outcome == "" && (!next.Related || next.Route != dec.Route || next.Control != "" || next.TodoTitle != "" || next.SelectedWork != "" || next.Clarify || next.Daily()) {
 			next = agent.Decision{Blocked: "排队期间原工作发生变化，补充没有执行，请确认后再发。"}
 		}
 		if dec.Route == "write" && next.Outcome == "failed" && next.Blocked == "" {
@@ -303,8 +286,12 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 		return
 	}
 
+	if dec.Daily() {
+		r.replyDaily(ctx, t, msg)
+		return
+	}
 	// 话题命中只提供候选，相关对话才续接原事项；当轮权限始终重新判断。
-	if existing != nil && existing.Status == "running" && !dec.Social() {
+	if existing != nil && existing.Status == "running" {
 		// 等待其他成员时，新的实际工作独立执行，不能改写正在等候的事项。
 		if groups, e := r.store.GroupWorks("", "", existing.WorkID); e != nil || len(groups) > 0 {
 			dec.Related = false
@@ -323,20 +310,16 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 	}
 
 	msg.ParentWork = workID
-	if !msg.Recovered && !dec.Social() && dec.Title != "" {
+	if !msg.Recovered && dec.Title != "" {
 		r.store.Sessions.NameFirstTurn(msg.ConversationID, truncateRunes(r.RedactReviewText(botMessageText(msg, bot)), 60), truncateRunes(r.RedactReviewText(strings.Join(strings.Fields(dec.Title), " ")), 60))
 	}
 	msg.MemoryDecision = r.RedactReviewText(dec.MemoryDecision)
 	msg.WorkTarget = r.RedactReviewText(dec.Target)
 	msg.DeliverFiles = dec.DeliverFiles
 
-	if dec.Social() {
-		r.replyConsult(ctx, t, msg)
-		return
-	}
 	access, reason, title := dec.Route, dec.Reason, dec.Title
 	reason = fmt.Sprintf("主模型 %s（%s） · %s", formatModelLabel(bot.RouterAgent, bot.RouterModel, bot.RouterEffort, bot.RouterFast), input.Main.State, reason)
-	if (access != "read" && access != "write") || (access == "write" && !bot.EnableWrite) || (access == "read" && !dec.Consult && !bot.EnableRead) {
+	if (access != "read" && access != "write") || (access == "write" && !bot.EnableWrite) || (access == "read" && !bot.EnableRead) {
 		return
 	}
 	if existing != nil {
@@ -358,5 +341,5 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 		}
 		return
 	}
-	r.executeWorkTurn(ctx, turn, bot, client, msg, t.text, input.QuotedText, input.RecentContext, input.Attachments, input.SenderName, input.ChatName, input.IsOwner, access, title, existing, reason, "", &dec)
+	r.executeWorkTurn(ctx, turn, bot, client, msg, t.text, input.QuotedText, input.RecentContext, input.Attachments, input.SenderName, input.ChatName, input.IsOwner, access, title, existing, reason, "")
 }

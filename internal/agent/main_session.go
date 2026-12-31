@@ -64,7 +64,7 @@ func mainPrompt(bot config.BotConfig, in Input, phase, prompt string, fresh bool
 }
 
 func (m *Main) runMain(ctx context.Context, bot config.BotConfig, in Input, phase, prompt string, images []string) executor.RunResult {
-	req := executor.RunRequest{BotID: bot.BotID, Engine: bot.RouterAgent, Model: bot.RouterModel, Effort: bot.RouterEffort, Fast: bot.RouterFast, Access: "consult", Restricted: true, WorkRoot: bot.WorkspaceRoot, WorkDir: bot.ConsultProject, Images: images, Timeout: 90 * time.Second}
+	req := executor.RunRequest{BotID: bot.BotID, Engine: bot.RouterAgent, Model: bot.RouterModel, Effort: bot.RouterEffort, Fast: bot.RouterFast, Access: "main", Restricted: true, WorkRoot: bot.WorkspaceRoot, WorkDir: bot.ConsultProject, Images: images, Timeout: 90 * time.Second}
 	main := in.Main
 	if main == nil {
 		req.Prompt = mainPrompt(bot, in, phase, prompt, true)
@@ -78,7 +78,7 @@ func (m *Main) runMain(ctx context.Context, bot config.BotConfig, in Input, phas
 	if !in.Personal {
 		role = bot.RoleKey()
 	}
-	info, _ := json.Marshal([]any{"main-private-runtime", main.Scope, main.ID, bot.AppID, bot.OwnerOpenID, bot.ConsultProject, bot.WorkspaceRoot, bot.EnableRead, bot.EnableWrite, in.GroupRole, in.AllowCasual, in.External, in.IsOwner && !main.Scope.SharedTopic(), in.SenderIsBot && !main.Scope.SharedTopic(), role, req.Engine, req.BindingModel(), m.cfg.ExecutionPrivacyPaths(), m.cfg.BinariesSnapshot()})
+	info, _ := json.Marshal([]any{"main", main.Scope, main.ID, bot.AppID, bot.OwnerOpenID, bot.ConsultProject, bot.WorkspaceRoot, bot.EnableRead, bot.EnableWrite, in.GroupRole, in.AllowCasual, in.External, in.IsOwner && !main.Scope.SharedTopic(), in.SenderIsBot && !main.Scope.SharedTopic(), role, req.Engine, req.BindingScope(), m.cfg.ExecutionPrivacyPaths(), m.cfg.BinariesSnapshot()})
 	key := fmt.Sprintf("%x", sha256.Sum256(info))
 	var b session.Binding
 	var err error
@@ -91,7 +91,6 @@ func (m *Main) runMain(ctx context.Context, bot config.BotConfig, in Input, phas
 		}
 	}
 	req.PersistSession = true
-	req.MainSession = true
 	if executor.ValidSessionID(b.NativeID) {
 		req.NativeSession = b.NativeID
 	}

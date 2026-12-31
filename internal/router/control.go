@@ -6,11 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/agent-bridge/bot-hub/internal/agent"
 	"github.com/agent-bridge/bot-hub/internal/config"
-	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/agent-bridge/bot-hub/internal/store"
@@ -18,11 +15,8 @@ import (
 
 // 按收信顺序登记。分类并行；进度、停止和无关闲聊免等待，工作按事项/同发起人及有效引用绑定前序。
 type activeTurn struct {
-	supplements []string
-	conv        string
-	queued      bool
-	steer       executor.Steer
-	steerAccess string
+	conv   string
+	queued bool
 
 	bot, chat, thread, sender, message, parent, work string
 	batch                                            []string
@@ -547,49 +541,4 @@ func (r *Router) stopBotTurns(botID string) int {
 		}
 	}
 	return n
-}
-
-// 只有明确关联、同一个发送人和同一权限的补充才能并入原轮。审批不随补充扩权。
-func (r *Router) trySteer(ctx context.Context, t *activeTurn, bot config.BotConfig, msg im.IncomingMessage, d agent.Decision, text string, atts []im.Attachment) executor.SteerStatus {
-	if !d.Steer || !d.Related || d.Blocked != "" || d.Clarify || d.Control != "" || d.TodoTitle != "" ||
-		(d.Route != "read" && d.Route != "write") || d.DeliverFiles ||
-		msg.Recovered || msg.ParentWork == "" || msg.SenderOpenID == "" || strings.TrimSpace(text) == "" ||
-		(d.Route == "write" && msg.SenderOpenID != bot.OwnerOpenID) {
-		return executor.SteerRejected
-	}
-	matches := r.candidates(t, msg, msg.ParentWork)
-	if len(matches) != 1 {
-		return executor.SteerRejected
-	}
-	running := matches[0]
-	if running.steer == nil || running.conv != msg.ConversationID || running.work != msg.ParentWork || running.steerAccess != d.Route {
-		return executor.SteerRejected
-	}
-	if !r.stage(msg, msg.ParentWork, "running") {
-		return executor.SteerUnknown
-	}
-	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if more := im.FormatAttachmentsPrompt(atts); more != "" {
-		text += "\n" + more
-	}
-	status := running.steer(bounded, "本轮发起人补充，仍按原任务及权限边界执行，不增加外发或其他授权。\n"+text, im.ImagePaths(atts))
-	if status != executor.SteerRejected {
-		r.runMu.Lock()
-		for _, active := range r.turns {
-			if active.done == running.done {
-				if status == executor.SteerAccepted {
-					active.supplements = append(active.supplements, text)
-				}
-				active.batch = append(active.batch, t.batch...)
-				active.batch = append(active.batch, msg.MessageID)
-				if ctx.Err() != nil {
-					active.cancel()
-				}
-				break
-			}
-		}
-		r.runMu.Unlock()
-	}
-	return status
 }

@@ -79,12 +79,7 @@ func ProbeEngineAuth(parent context.Context, cfg *config.Config, engine, binPath
 		InvalidateAgyAuthCache()
 	}
 
-	var env []string
-	if cfg != nil {
-		env = buildProxyEnv(cfg)
-	} else {
-		env = os.Environ()
-	}
+	env := buildCLIEnv(cfg)
 
 	var st EngineAuthStatus
 	switch eng {
@@ -214,11 +209,8 @@ func probeCodexAuth(parent context.Context, bin string, env []string) EngineAuth
 }
 
 func checkCodexLocalFiles(env []string, allowOAuthTokens bool) (string, bool) {
-	codexHome := envValue(env, "CODEX_HOME")
-	if codexHome == "" {
-		codexHome = filepath.Join(config.HomeDir(), ".codex")
-	}
-	if raw, err := os.ReadFile(filepath.Join(codexHome, "auth.json")); err == nil {
+	home := codexHome()
+	if raw, err := os.ReadFile(filepath.Join(home, "auth.json")); err == nil {
 		var obj map[string]any
 		if json.Unmarshal(raw, &obj) == nil && obj != nil {
 			if k, _ := obj["OPENAI_API_KEY"].(string); strings.TrimSpace(k) != "" {
@@ -235,7 +227,7 @@ func checkCodexLocalFiles(env []string, allowOAuthTokens bool) (string, bool) {
 			}
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(home, "config.toml")); err == nil {
 		var cfgMap map[string]any
 		if toml.Unmarshal(raw, &cfgMap) == nil && cfgMap != nil {
 			providerName, _ := cfgMap["model_provider"].(string)
@@ -356,7 +348,7 @@ func probeClaudeAuth(parent context.Context, bin string, env []string) EngineAut
 }
 
 func checkClaudeSettingsFile() (string, bool) {
-	p := filepath.Join(config.HomeDir(), ".claude", "settings.json")
+	p := filepath.Join(claudeHome(), "settings.json")
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		return "", false
@@ -380,6 +372,9 @@ func checkClaudeSettingsFile() (string, bool) {
 
 func checkLegacyClaudeJSON() (string, bool) {
 	p := filepath.Join(config.HomeDir(), ".claude.json")
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		p = filepath.Join(dir, ".claude.json")
+	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		return "", false
@@ -389,7 +384,7 @@ func checkLegacyClaudeJSON() (string, bool) {
 		return "", false
 	}
 	if k, _ := obj["primaryApiKey"].(string); strings.TrimSpace(k) != "" {
-		return "已配置 API Key (~/.claude.json)", true
+		return "已配置 API Key (.claude.json)", true
 	}
 	if acc, ok := obj["oauthAccount"].(map[string]any); ok && len(acc) > 0 {
 		if email, _ := acc["emailAddress"].(string); strings.TrimSpace(email) != "" {

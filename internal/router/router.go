@@ -542,7 +542,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 		input.Text = msg.Text
 	}
 	t := botTurn{bot: bot, msg: msg, client: client, active: turn, input: input, work: existing, text: cleanText, review: &review, supplement: supplement}
-	if !r.decideBotTurn(ctx, &t) || !r.waitForWork(ctx, &t, len(batch) == 1) {
+	if !r.decideBotTurn(ctx, &t) || !r.waitForWork(ctx, &t) {
 		return
 	}
 	r.finishBotTurn(ctx, &t, batch)

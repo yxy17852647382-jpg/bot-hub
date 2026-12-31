@@ -58,7 +58,6 @@ func (r *Router) executeWorkTurn(
 	existing *store.WorkItem,
 	routeNote string,
 	approvalID string,
-	decision *agent.Decision,
 ) {
 	t0 := time.Now()
 	if access != "write" && access != "read" {
@@ -158,8 +157,6 @@ func (r *Router) executeWorkTurn(
 		r.store.CancelPendingWrite(approvalID)
 	}
 
-	answerOnly := decision != nil && decision.Consult && access == "read"
-
 	item, err := r.store.GetWorkItem(targetWorkID)
 	if err != nil || item == nil || item.TakenOver || item.Status == "closed" || item.BotID != bot.BotID || item.SourceChatID != msg.ChatID ||
 		(!createdNew && !r.scopedWork(msg, item)) || msg.SenderOpenID == "" || r.isRecalled(msg.MessageID) || ctx.Err() != nil {
@@ -168,7 +165,7 @@ func (r *Router) executeWorkTurn(
 	}
 	current, ok := r.cfg.BotByID(bot.BotID)
 	if !ok || !current.IsEnabled() || current.Platform != bot.Platform || current.AppID != bot.AppID || current.OwnerOpenID != bot.OwnerOpenID ||
-		current.WorkspaceRoot != bot.WorkspaceRoot || (access == "read" && !answerOnly && !current.EnableRead) ||
+		current.WorkspaceRoot != bot.WorkspaceRoot || (access == "read" && !current.EnableRead) ||
 		(isOwner && current.OwnerOpenID != msg.SenderOpenID) {
 		abortLocked()
 		return
@@ -259,11 +256,6 @@ func (r *Router) executeWorkTurn(
 		}
 	}
 	work := r.newWork(bot, msg, in, access, approvalID, item)
-	work.turn = turn
-	if answerOnly {
-		work.answer = decision
-		work.base.Engine, work.base.Model, work.base.Effort, work.base.Fast = bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast
-	}
 	// 只读分工在原话题发出后，受托人由自己的服务处理。等待期间不持有本机会话或并发名额。
 	var group *store.GroupWork
 	if len(msg.Assignments) > 0 {

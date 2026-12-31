@@ -13,7 +13,7 @@ core/history_bootstrap.go, core/registry.go, core/interfaces.go, core/message.go
 cmd/cc-connect/send.go, platform/feishu/feishu.go,
 platform/feishu/card_table_layout.go, platform/dingtalk/dingtalk.go,
 platform/weixin/{client,parse,types,weixin}.go,
-agent/codex/list.go, agent/codex/skills.go, agent/codex/appserver_session.go and agent/antigravity/session.go.
+agent/codex/list.go, agent/codex/skills.go, agent/codex/session.go, agent/codex/context_usage.go and agent/antigravity/session.go.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

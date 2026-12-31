@@ -354,7 +354,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 			go func() {
 				notice := fmt.Sprintf("%s审批单 `%s` 已通过，已排队执行，完成后会回复结果。", mention, appr.ActionID)
 				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
-				r.executeWorkTurn(r.baseCtx, nil, bot, client, msg, cleanText, quotedText, chatContext, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID, nil)
+				r.executeWorkTurn(r.baseCtx, nil, bot, client, msg, cleanText, quotedText, chatContext, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID)
 			}()
 		}
 	}

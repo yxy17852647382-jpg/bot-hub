@@ -391,7 +391,7 @@ func (m *Manager) currentBot(d *store.PersonalDraft, p personalPlan) (config.Bot
 		return bot, err
 	}
 	policy := m.policyFor(pc, rules, platform, d.ChatID, d.ChatType, d.SenderOpenID)
-	if policy.bot.BotID != d.BotID || (policy.mode != d.Mode && !(policy.mode == "auto_reply" && d.Mode == "approval")) || policy.mode == "ignore" || (d.RouteKind == "casual" && !policy.allowCasual) || (p.Workspace != "" && p.Workspace != bot.WorkspaceRoot) {
+	if policy.bot.BotID != d.BotID || (policy.mode != d.Mode && !(policy.mode == "auto_reply" && d.Mode == "approval")) || policy.mode == "ignore" || (p.Decision.Social && !policy.allowCasual) || (p.Workspace != "" && p.Workspace != bot.WorkspaceRoot) {
 		return bot, fmt.Errorf("托管规则或工作区已变化")
 	}
 	return bot, nil
@@ -585,7 +585,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		return fmt.Errorf("托管计划不匹配")
 	}
 	// 直接执行的工作在取得执行名额后核对原消息，避免排队前后重复回查。
-	if dec.Consult || dec.Blocked != "" || d.Mode == "todo" || d.Mode == "draft_todo" || (dec.Route == "write" && d.WriteID == "") {
+	if dec.Daily() || dec.Blocked != "" || d.Mode == "todo" || d.Mode == "draft_todo" || (dec.Route == "write" && d.WriteID == "") {
 		if err = m.fresh(ctx, d, p.Owner, p.ThreadID); err != nil {
 			return err
 		}
@@ -616,7 +616,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		return err
 	}
 	p.Native = nil
-	if !dec.Consult && dec.Route == "read" && !d.IsExternal && dec.Blocked == "" {
+	if !dec.Daily() && dec.Route == "read" && !d.IsExternal && dec.Blocked == "" {
 		p.Native = &session.Binding{ConversationID: convID}
 		if dec.Related {
 			p.Native.WorkID = prior
@@ -634,7 +634,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 			if !m.personalWriteAllowed(d, freshBot, dec) {
 				return fmt.Errorf("写入权限或审批已失效")
 			}
-		} else if !dec.Consult && !freshBot.EnableRead {
+		} else if !freshBot.EnableRead {
 			return fmt.Errorf("读取权限已停用")
 		}
 		return m.store.StartPersonalWork(d, engine, modelLabel)
@@ -678,7 +678,7 @@ func (m *Manager) deliverDraft(ctx context.Context, d *store.PersonalDraft, p pe
 		note := d.TriggerText + "\n\n" + d.DraftText
 		_ = m.store.UpdateTodo(d.TodoID, nil, &note, nil, nil, nil)
 	}
-	auto := d.Mode == "auto_reply" && !d.IsExternal && dec.Social() && dec.Consult && !dec.Clarify && dec.Blocked == ""
+	auto := d.Mode == "auto_reply" && !d.IsExternal && dec.Daily() && dec.Social && !dec.Clarify && dec.Blocked == ""
 	if d.Mode == "auto_reply" && !auto {
 		d.Mode = "approval"
 	}

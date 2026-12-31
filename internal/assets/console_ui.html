@@ -1790,9 +1790,9 @@
             </div></div>
             <div><span>类型</span><div class="seg-group" data-param="route" role="group" aria-label="类型">
               <button type="button" class="seg-btn active" value="" aria-pressed="true">全部</button>
-              <button type="button" class="seg-btn" value="casual" aria-pressed="false">日常闲聊</button>
-              <button type="button" class="seg-btn" value="read" aria-pressed="false">读取排查</button>
-              <button type="button" class="seg-btn" value="write" aria-pressed="false">写入修改</button>
+              <button type="button" class="seg-btn" value="casual" aria-pressed="false">日常交流</button>
+              <button type="button" class="seg-btn" value="read" aria-pressed="false">读取工作</button>
+              <button type="button" class="seg-btn" value="write" aria-pressed="false">写入工作</button>
             </div></div>
             <div><span>状态</span><select id="msg-status-select" class="select-compact" aria-label="状态" onchange="loadMessages()">
               <option value="">全部状态</option>
@@ -1898,7 +1898,7 @@
       <div class="stage-header">
         <div class="stage-title-row">
           <h1 class="stage-title">工作事项</h1>
-          <span class="info-tip tip-left" data-tip="统一管理主模型会话、工作事项与闲聊记录。支持切换或另开会话、整理记忆与归档；写入操作经审批中心确认后执行。">i</span>
+          <span class="info-tip tip-left" data-tip="统一管理主模型会话、工作事项与日常记录。支持切换或另开会话、整理记忆与归档；写入操作经审批中心确认后执行。">i</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
           <button type="button" class="btn" onclick="openSessionsDialog()">会话</button>
@@ -1910,7 +1910,7 @@
         <div class="list-pane">
           <div class="list-toolbar" id="work-filters">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-              <span style="width:auto;font-size:12px;color:var(--ink-2);font-weight:500">主模型 · 工作与闲聊</span>
+              <span style="width:auto;font-size:12px;color:var(--ink-2);font-weight:500">主模型 · 日常与工作</span>
               <button type="button" class="btn" style="padding:3px 10px;height:26px;font-size:12px" onclick="openSessionsDialog()">会话列表 ↗</button>
             </div>
             <input id="work-search" type="search" placeholder="搜索工作事项、发起人、会话或审批单…" oncompositionstart="this.dataset.ime='1'" oncompositionend="this.dataset.ime='';searchWorks()" oninput="if(!this.dataset.ime)searchWorks()">
@@ -2039,7 +2039,7 @@
               </div>
             </div>
 
-            <p style="margin:8px 0 12px;font-size:12px;color:var(--ink-2);line-height:1.6">托管范围内的内部私聊和群内 @ 我的消息可触发工作区只读排查。草稿模式仅限制发送，写入另需审批。仅记跟进的会话不执行工作。</p>
+            <p style="margin:8px 0 12px;font-size:12px;color:var(--ink-2);line-height:1.6">托管范围内的内部私聊和群内 @ 我的消息可触发工作区只读排查。草稿模式仅限制发送，写入另需审批。自动回复只代发获准的社交闲聊，问答和工作结果仍需确认。仅记跟进的会话不执行工作。</p>
             <div class="pc-channel-list">
               <div class="pc-channel-row">
                 <div class="pc-channel-left">
@@ -2326,9 +2326,9 @@
                 <button type="button" id="btn-save-role" class="btn btn-primary" disabled onclick="saveBotRole()">保存角色</button>
               </div>
             </div>
-            <div id="cfg-role-help" class="card-desc" style="margin:0;line-height:1.6">未自定义时自动使用通用角色。自定义内容仅保存在本机当前机器人的 ROLE.md，主模型读取完整角色。系统内置工作与闲聊模式，无需填写风格模板。保存后下一轮生效，请勿填写密钥。</div>
+            <div id="cfg-role-help" class="card-desc" style="margin:0;line-height:1.6">未自定义时自动使用通用角色。自定义内容仅保存在本机当前机器人的 ROLE.md，主模型读取完整角色。系统内置日常与工作模式，无需填写风格模板。保存后下一轮生效，请勿填写密钥。</div>
             <div id="cfg-role-error" role="alert" style="color:var(--rose-ink);font-size:12px"></div>
-            <textarea id="cfg-bot-role" autocomplete="off" spellcheck="false" aria-describedby="cfg-role-help cfg-role-state" placeholder="可选填身份、职责与专业领域，工作和闲聊表达由系统自动处理。" oninput="editBotRole(this)"></textarea>
+            <textarea id="cfg-bot-role" autocomplete="off" spellcheck="false" aria-describedby="cfg-role-help cfg-role-state" placeholder="可选填身份、职责与专业领域，日常和工作表达由系统自动处理。" oninput="editBotRole(this)"></textarea>
           </div>
 
           <!-- BOT SUB-VIEW A: ROUTER & EXECUTION CHANNELS -->
@@ -2374,7 +2374,7 @@
             <div class="models-band-head" style="align-items:center">
               <div class="models-band-title" style="display:inline-flex;align-items:center;gap:7px">
                 <span>执行通道</span>
-                <span class="info-tip tip-left" data-tip="主模型负责调度。对话与排查使用只读模型，实际变更使用写入模型。工作和闲聊是本轮的表达方式。">i</span>
+                <span class="info-tip tip-left" data-tip="主模型负责调度。对话与排查使用只读模型，实际变更使用写入模型。日常交流不创建工作事项。">i</span>
               </div>
             </div>
             <div class="grid-3">
@@ -2382,7 +2382,7 @@
                 <div class="lane-top">
                   <div class="lane-title-row">
                     <div class="lane-title"><span>只读模型</span><span class="badge badge-blue">对话与排查</span></div>
-                    <span class="info-tip tip-right" data-tip="负责非写入类对话。仅在实际需要且获准时进入工作区，关闭读取不会关闭正常接待。">i</span>
+                    <span class="info-tip tip-right" data-tip="日常交流不读取项目资料。读取工作按权限访问工作区，关闭读取不影响日常交流。">i</span>
                   </div>
                 </div>
                 <div class="lane-controls">
@@ -2413,7 +2413,7 @@
               <div class="model-lane-card lane-rw" id="card-lane-write">
                 <div class="lane-top">
                   <div class="lane-title-row">
-                    <div class="lane-title"><span>写入修改</span><span class="badge badge-amber">工作区</span></div>
+                    <div class="lane-title"><span>写入模型</span><span class="badge badge-amber">工作区</span></div>
                     <span class="info-tip tip-right" data-tip="本人改代码或同事审批通过后，统一在机器人配置的工作区目录执行">i</span>
                   </div>
                 </div>
@@ -2464,7 +2464,7 @@
                     <option value="all_human_and_bots">监听所有（免 @）</option>
                     <option value="ignore">屏蔽</option>
                   </select>
-                  <div class="def-casual-wrap" title="新拉入群默认是否开启闲聊（默认关闭，仅响应工作类消息）">
+                  <div class="def-casual-wrap" title="新拉入群默认是否开启闲聊（默认关闭，不影响正常问候和知识问答）">
                     <span>默认闲聊</span>
                     <label class="switch">
                       <input id="cfg-def-casual" type="checkbox" onchange="onDefaultGroupChange('casual')">
@@ -2483,7 +2483,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
                 <div style="display:flex;align-items:center;gap:8px">
                   <div class="card-title" style="margin:0">回复附带事项编号 <code>📌 W-xxxx</code></div>
-                  <span class="info-tip tip-left" data-tip="针对当前选中的机器人，勾选需要在飞书回复末尾显示事项编号的场景（闲聊始终不显示）">i</span>
+                  <span class="info-tip tip-left" data-tip="针对当前选中的机器人，勾选需要在飞书回复末尾显示事项编号的场景（日常交流不显示）">i</span>
                 </div>
                 <span id="status-work-footer" class="save-status">✓ 已生效</span>
               </div>
@@ -3584,9 +3584,9 @@ function messageTags(m, meta = STATUS_META) {
 }
 
 const ROUTE_META = {
-  read:     { label: "读取排查", cls: "badge-blue" },
-  write:    { label: "写入修改", cls: "badge-amber" },
-  casual:   { label: "日常闲聊", cls: "badge-green" },
+  read:     { label: "读取工作", cls: "badge-blue" },
+  write:    { label: "写入工作", cls: "badge-amber" },
+  casual:   { label: "日常交流", cls: "badge-green" },
 };
 
 const REVIEW_STATUSES = ["running", "pending", "handled", "silent", "terminated", "failed"];
@@ -4000,7 +4000,7 @@ function renderReceipts(m) {
     const name=source==="bot"?"机器人":"个人托管";
     const r=m.receipts.find(x=>x.source===source);
     if (!r) return `<div class="receipt-row"><b>${name}</b><span class="muted">未观察到收件记录</span></div>`;
-    const mode=r.route==="casual"?"闲聊 · 只读":r.route==="read"?"工作 · 只读":r.route==="write"?"工作 · 写入":"";
+    const mode=r.route==="casual"?"日常 · 只读":r.route==="read"?"工作 · 只读":r.route==="write"?"工作 · 写入":"";
     const detail=[mode,r.work_id,r.approval_id,r.model].filter(Boolean).map(esc).join(" · ");
     const sent=r.delivered>0 && r.reply ? `<div class="text-box">${esc(r.reply)}</div>`:"";
     return `<div class="receipt-row"><b>${name}</b> ${reviewBadge(STATUS_META[r.status]||STATUS_META.silent,"入口状态")}
@@ -5034,7 +5034,7 @@ function sessionStageLabel(stage) {
     thinking: "主模型思考中",
     running: "工作执行中",
     working: "工作执行中",
-    chatting: "闲聊回复中",
+    chatting: "日常回复中",
     compacting: "整理记忆中",
     waiting_approval: "等待审批",
     pending_approval: "等待审批",
@@ -5047,7 +5047,7 @@ function sessionDecisionLabel(decision) {
   if (!decision) return "对话";
   const d = String(decision).toLowerCase();
   if (d === "work" || d === "read" || d === "write" || d === "task") return "主模型 · 工作";
-  if (d === "chat" || d === "casual" || d === "chitchat" || d === "reply") return "只读模型 · 闲聊";
+  if (d === "chat" || d === "casual" || d === "chitchat" || d === "reply") return "只读模型 · 日常";
   if (d === "main" || d === "primary") return "主模型";
   return ({ read: "主模型 · 工作", write: "主模型 · 工作" }[d]) || String(decision);
 }
@@ -9105,7 +9105,7 @@ function renderPersonalRulesTable(chatType, rules, bots, botPresence) {
           </select>
         </td>
         <td style="text-align:center">
-          <label class="switch" title="开启后普通闲聊也纳入处理，关闭则仅响应工作与待办类消息">
+          <label class="switch" title="控制接梗、玩笑等社交互动，关闭不影响问候、知识问答和工作请求">
             <input type="checkbox" class="pc-rule-casual" ${r.allow_casual?'checked':''} ${isMuted?'disabled':''} onchange="savePersonalRuleRow('${esc(r.chat_id)}', '${esc(chatType)}')">
             <span class="slider"></span>
           </label>

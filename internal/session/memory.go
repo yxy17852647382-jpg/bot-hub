@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
 	"unicode"
 )
 
@@ -146,7 +145,20 @@ func (m *Manager) History(scope Scope, id string, limit int) ([]Entry, error) {
 	return rows, err
 }
 
-// LatestWork 只选择本会话已送达且未撤回的最近一项工作。闲聊不改变工作焦点。
+// DailyContext 只取当前会话已送达的日常对话，不带事项概要、内部成果、授权或未发送草稿。
+func (m *Manager) DailyContext(scope Scope, id string) (string, error) {
+	if _, err := m.checkConv(scope, id); err != nil {
+		return "", err
+	}
+	entries, err := m.queryEntries("SELECT "+memoryCols+" FROM session_history WHERE conversation_id=? AND work_id='' AND delivered=1 AND recalled=0 ORDER BY seq DESC LIMIT ?", id, recentWindowLimit)
+	if err != nil {
+		return "", err
+	}
+	reverseEntries(entries)
+	return bootstrapHistoryJSON(entries, "", 1100), nil
+}
+
+// LatestWork 只选择本会话已送达且未撤回的最近一项工作。日常交流不改变工作焦点。
 func (m *Manager) LatestWork(scope Scope, id string) (Entry, error) {
 	if _, err := m.checkConv(scope, id); err != nil {
 		return Entry{}, err

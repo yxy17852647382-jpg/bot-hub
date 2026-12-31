@@ -188,7 +188,7 @@ func (s *Store) linkPreviousPersonalWork() error {
 	_, err := s.db.Exec(`UPDATE personal_drafts AS d SET work_id='P-' || substr(draft_id,3)
 		WHERE source_ms>0 AND work_id='' AND draft_id GLOB 'D-*' AND is_external=0
 		AND mode!='todo' AND json_valid(plan_json)
-		AND json_extract(plan_json,'$.Decision.Personal')=1 AND coalesce(json_extract(plan_json,'$.Decision.Consult'),0)=0
+		AND json_extract(plan_json,'$.Decision.Personal')=1 AND json_extract(plan_json,'$.Decision.Mode')='work' AND json_extract(plan_json,'$.Decision.Target')<>''
 		AND json_extract(plan_json,'$.Decision.Route')=route_kind
 		AND json_extract(plan_json,'$.Decision.Blocked')=''
 		AND ((route_kind='read' AND draft_text<>'') OR (route_kind='write' AND EXISTS (

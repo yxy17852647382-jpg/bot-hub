@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -15,11 +14,8 @@ import (
 const (
 	defaultPoolMaxSessions = 16
 	prewarmHeadroom        = 4 // reserve at least 4 slots for real user traffic
-	defaultWorkIdleTTL     = 30 * time.Minute
-	defaultConsultIdleTTL  = 30 * time.Minute
+	sessionIdleTTL         = 30 * time.Minute
 	defaultReapInterval    = 60 * time.Second
-	defaultCancelGrace     = 3 * time.Second
-	defaultResetGrace      = 2 * time.Second
 	defaultPrewarmTimeout  = 20 * time.Second
 )
 
@@ -43,7 +39,6 @@ type managedSession struct {
 	metaMu   sync.Mutex
 	turns    int
 	maxTurns int
-	idleTTL  time.Duration
 	lastUsed time.Time
 
 	closed    atomic.Bool
@@ -51,7 +46,7 @@ type managedSession struct {
 	closedCh  chan struct{}
 }
 
-func newManagedSession(key, standbyKey, botID, scopeKey, engine string, sess AgentSession, maxTurns int, idleTTL time.Duration) *managedSession {
+func newManagedSession(key, standbyKey, botID, scopeKey, engine string, sess AgentSession, maxTurns int) *managedSession {
 	return &managedSession{
 		key:        key,
 		standbyKey: standbyKey,
@@ -61,7 +56,6 @@ func newManagedSession(key, standbyKey, botID, scopeKey, engine string, sess Age
 		sess:       sess,
 		sem:        make(chan struct{}, 1),
 		maxTurns:   maxTurns,
-		idleTTL:    idleTTL,
 		lastUsed:   time.Now(),
 		closedCh:   make(chan struct{}),
 	}
@@ -116,7 +110,7 @@ func (ms *managedSession) forceClose(onDone func()) {
 //   - strict per-boundary isolation keys (engine, bot, scope, access, owner, workspace, model/effort/fast)
 //   - atomic singleflight startup + deadlock-free teardown barriers per session key
 //   - cancellable per-session turn serialization
-//   - soft Turn cancellation (CancelTurn) before falling back to process teardown
+//   - 会话取消时回收当前进程
 //   - long idle TTL + LRU eviction + bot/global epoch invalidation + zero-token prewarming
 type SessionManager struct {
 	cfg        *config.Config
@@ -259,7 +253,7 @@ func (m *SessionManager) reapIdle() {
 	for _, ms := range m.sessions {
 		if ms.tryAcquireTurn() {
 			ms.metaMu.Lock()
-			expired := ms.closed.Load() || !ms.sess.Alive() || (ms.idleTTL > 0 && now.Sub(ms.lastUsed) > ms.idleTTL)
+			expired := ms.closed.Load() || !ms.sess.Alive() || now.Sub(ms.lastUsed) > sessionIdleTTL
 			ms.metaMu.Unlock()
 			if expired {
 				cb := m.detachAndRegisterCloseLocked(ms)
@@ -271,7 +265,7 @@ func (m *SessionManager) reapIdle() {
 	for k, ms := range m.standby {
 		if ms.tryAcquireTurn() {
 			ms.metaMu.Lock()
-			expired := ms.closed.Load() || !ms.sess.Alive() || (ms.idleTTL > 0 && now.Sub(ms.lastUsed) > ms.idleTTL)
+			expired := ms.closed.Load() || !ms.sess.Alive() || now.Sub(ms.lastUsed) > sessionIdleTTL
 			ms.metaMu.Unlock()
 			if expired {
 				delete(m.standby, k)
@@ -344,11 +338,7 @@ func (m *SessionManager) prewarmInternal(ctx context.Context, spec SessionSpec, 
 		if err != nil {
 			return
 		}
-		ttl := spec.IdleTTL
-		if ttl == 0 {
-			ttl = defaultConsultIdleTTL
-		}
-		ms := newManagedSession("", sbKey, botID, "", spec.Engine, sess, spec.MaxTurns, ttl)
+		ms := newManagedSession("", sbKey, botID, "", spec.Engine, sess, spec.MaxTurns)
 
 		m.mu.Lock()
 		if m.stopped || m.globalEpoch != gEpoch || m.botEpoch[botID] != bEpoch || warmCtx.Err() != nil {
@@ -684,7 +674,7 @@ func (m *SessionManager) acquire(ctx context.Context, key, sbKey string, spec Se
 		}
 
 		// 首次调用可领取权限和持久化模式完全相同的空会话。按原生 ID 恢复必须独立启动。
-		canClaimStandby := spec.NativeSession == "" && (spec.Ephemeral || spec.Restricted && spec.Access == "consult")
+		canClaimStandby := spec.NativeSession == "" && (spec.Ephemeral || spec.Restricted && spec.Access == "main")
 		if canClaimStandby {
 			if sb, ok := m.standby[sbKey]; ok {
 				delete(m.standby, sbKey)
@@ -693,7 +683,6 @@ func (m *SessionManager) acquire(ctx context.Context, key, sbKey string, spec Se
 					sb.scopeKey = spec.ScopeKey
 					sb.metaMu.Lock()
 					sb.maxTurns = spec.MaxTurns
-					sb.idleTTL = spec.IdleTTL
 					sb.lastUsed = time.Now()
 					sb.metaMu.Unlock()
 					// Claim turn slot synchronously while still holding m.mu so no concurrent caller steals first turn.
@@ -734,11 +723,7 @@ func (m *SessionManager) acquire(ctx context.Context, key, sbKey string, spec Se
 			return nil, false, err
 		}
 
-		ttl := spec.IdleTTL
-		if ttl == 0 {
-			ttl = defaultWorkIdleTTL
-		}
-		ms := newManagedSession(key, sbKey, botID, spec.ScopeKey, spec.Engine, sess, spec.MaxTurns, ttl)
+		ms := newManagedSession(key, sbKey, botID, spec.ScopeKey, spec.Engine, sess, spec.MaxTurns)
 		_ = ms.tryAcquireTurn()
 
 		m.mu.Lock()
@@ -761,20 +746,12 @@ func (m *SessionManager) acquire(ctx context.Context, key, sbKey string, spec Se
 	}
 }
 
-// Run executes a single turn through the persistent session substrate, handling deadlock-free teardown,
-// soft cancellation on timeout/stop, strict terminal semantics, and safe retry (never replaying sent writes).
+// 单轮执行统一处理取消、回收与启动重试，不重放可能已执行的写入。
 func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, spec SessionSpec, in TurnInput) RunResult {
 	t0 := time.Now()
 	res := RunResult{
 		Engine: spec.Engine,
 		Model:  spec.Model,
-	}
-	if spec.IdleTTL == 0 {
-		if spec.Access == "consult" {
-			spec.IdleTTL = defaultConsultIdleTTL
-		} else {
-			spec.IdleTTL = defaultWorkIdleTTL
-		}
 	}
 	if spec.Stateless || (strings.TrimSpace(spec.ScopeKey) == "" && strings.TrimSpace(spec.NativeSession) == "") {
 		spec.Stateless = true
@@ -802,26 +779,13 @@ func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, 
 		}
 
 		out, turnErr := ms.sess.SendTurn(runCtx, in)
-		res.ResumeRejected = spec.Engine == config.EngineCodex && spec.NativeSession != "" && turnErr != nil && !out.RequestSent && strings.Contains(out.ErrText, "resume")
+		res.ResumeRejected = out.ResumeRejected
 		if runCtx.Err() != nil {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), defaultCancelGrace)
-			cErr := ms.sess.CancelTurn(cancelCtx)
-			cancel()
-
-			keepAlive := cErr == nil && !errors.Is(cErr, ErrCancelUnsupported) && !ms.closed.Load() && ms.sess.Alive()
-			if keepAlive {
-				ms.metaMu.Lock()
-				ms.lastUsed = time.Now()
-				ms.metaMu.Unlock()
-				ms.releaseTurn()
-			} else {
-				m.mu.Lock()
-				cb := m.detachAndRegisterCloseLocked(ms)
-				m.mu.Unlock()
-				ms.releaseTurn()
-				m.closeDetached(ms, cb)
-			}
-
+			m.mu.Lock()
+			cb := m.detachAndRegisterCloseLocked(ms)
+			m.mu.Unlock()
+			ms.releaseTurn()
+			m.closeDetached(ms, cb)
 			res.DurationMs = time.Since(t0).Milliseconds()
 			if sid := strings.TrimSpace(out.NativeSessionID); sid != "" {
 				res.NativeSession = sid
@@ -890,7 +854,7 @@ func (m *SessionManager) Run(parentCtx context.Context, runCtx context.Context, 
 			sid = spec.NativeSession
 		}
 
-		if reachedCap || out.Interrupted {
+		if reachedCap || out.Interrupted || !ms.sess.Alive() {
 			m.mu.Lock()
 			cb := m.detachAndRegisterCloseLocked(ms)
 			m.mu.Unlock()
@@ -959,7 +923,6 @@ func (m *SessionManager) acquireStateless(ctx context.Context, sbKey string, spe
 			delete(m.standby, sbKey)
 			if !sb.closed.Load() && sb.sess != nil && sb.sess.Alive() {
 				sb.metaMu.Lock()
-				sb.idleTTL = spec.IdleTTL
 				sb.lastUsed = time.Now()
 				sb.metaMu.Unlock()
 				m.inFlightStateless[sb] = struct{}{}
@@ -995,7 +958,7 @@ func (m *SessionManager) acquireStateless(ctx context.Context, sbKey string, spe
 			m.mu.Unlock()
 			return nil, false, err
 		}
-		ms := newManagedSession("", sbKey, botID, "", spec.Engine, sess, 0, spec.IdleTTL)
+		ms := newManagedSession("", sbKey, botID, "", spec.Engine, sess, 0)
 
 		m.mu.Lock()
 		delete(m.statelessStarts, startID)
@@ -1013,62 +976,14 @@ func (m *SessionManager) acquireStateless(ctx context.Context, sbKey string, spe
 	}
 }
 
-// finishStateless removes ms from inFlightStateless and either returns a clean reusable process
-// (e.g. Codex app-server after thread/unsubscribe outside m.mu) to m.standby[sbKey] or terminates it.
-func (m *SessionManager) finishStateless(ms *managedSession, sbKey, botID string, gEpoch, bEpoch uint64, allowReturn bool) {
-	if ms == nil {
-		return
-	}
-
-	m.mu.Lock()
-	canTryRecycle := allowReturn &&
-		!m.stopped &&
-		m.globalEpoch == gEpoch &&
-		m.botEpoch[botID] == bEpoch &&
-		!ms.closed.Load() &&
-		ms.sess != nil &&
-		ms.sess.SupportsStatelessReuse() &&
-		m.standby[sbKey] == nil
-	if !canTryRecycle {
-		delete(m.inFlightStateless, ms)
-		m.mu.Unlock()
-		ms.forceClose(nil)
-		return
-	}
-	// Keep ms in inFlightStateless while ResetStateless RPC runs outside m.mu so any concurrent
-	// CloseBot / ResetAll / CloseAll immediately terminates ms and unblocks the RPC.
-	m.mu.Unlock()
-
-	resetCtx, cancel := context.WithTimeout(context.Background(), defaultResetGrace)
-	resetOK := ms.sess.ResetStateless(resetCtx)
-	cancel()
-
+// 单轮进程不跨请求复用。Claude 和 agy 可以预热下一轮空进程。
+func (m *SessionManager) finishStateless(ms *managedSession) {
 	m.mu.Lock()
 	delete(m.inFlightStateless, ms)
-	if resetOK &&
-		!m.stopped &&
-		m.globalEpoch == gEpoch &&
-		m.botEpoch[botID] == bEpoch &&
-		!ms.closed.Load() &&
-		ms.sess != nil &&
-		ms.sess.Alive() &&
-		m.standby[sbKey] == nil {
-		ms.metaMu.Lock()
-		ms.lastUsed = time.Now()
-		ms.metaMu.Unlock()
-		m.standby[sbKey] = ms
-		m.mu.Unlock()
-		return
-	}
 	m.mu.Unlock()
 	ms.forceClose(nil)
 }
 
-// runStateless executes a single zero-history turn uniformly across all three engines:
-//   - Codex: claims warm standby, runs in a fresh ephemeral thread, unsubscribes/resets thread state
-//     and returns the live process to standby.
-//   - AGY / Claude: claims zero-history standby, immediately rolls a background replenishment if AutoReplenish is set,
-//     and closes the consumed process after the turn so zero history ever leaks to subsequent calls.
 func (m *SessionManager) runStateless(parentCtx, runCtx context.Context, t0 time.Time, spec SessionSpec, in TurnInput) RunResult {
 	res := RunResult{
 		Engine: spec.Engine,
@@ -1104,22 +1019,12 @@ func (m *SessionManager) runStateless(parentCtx, runCtx context.Context, t0 time
 			return res
 		}
 
-		// For single-session CLIs (SupportsStatelessReuse() == false), kick off rolling standby
-		// replenishment in parallel with this turn when AutoReplenish is enabled.
-		inProcessReusable := ms.sess.SupportsStatelessReuse()
-		if !inProcessReusable && spec.AutoReplenish {
+		if spec.AutoReplenish {
 			m.prewarmInternal(m.baseCtx, spec, gEpoch, bEpoch, true)
 		}
-
 		out, turnErr := ms.sess.SendTurn(runCtx, in)
+		m.finishStateless(ms)
 		if runCtx.Err() != nil {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), defaultCancelGrace)
-			cErr := ms.sess.CancelTurn(cancelCtx)
-			cancel()
-
-			keepAlive := inProcessReusable && cErr == nil && !errors.Is(cErr, ErrCancelUnsupported) && !ms.closed.Load() && ms.sess.Alive()
-			m.finishStateless(ms, sbKey, botID, gEpoch, bEpoch, keepAlive)
-
 			res.DurationMs = time.Since(t0).Milliseconds()
 			if sid := strings.TrimSpace(out.NativeSessionID); sid != "" {
 				res.NativeSession = sid
@@ -1141,7 +1046,6 @@ func (m *SessionManager) runStateless(parentCtx, runCtx context.Context, t0 time
 		}
 
 		if out.ProcessDead || turnErr != nil {
-			m.finishStateless(ms, sbKey, botID, gEpoch, bEpoch, false)
 			if reused && attempt == 0 && !out.RequestSent && runCtx.Err() == nil {
 				continue
 			}
@@ -1166,9 +1070,6 @@ func (m *SessionManager) runStateless(parentCtx, runCtx context.Context, t0 time
 			res.ErrorText = fmt.Sprintf("%s 执行失败: %s", spec.Engine, errMsg)
 			return res
 		}
-
-		cleanDone := !out.Interrupted && strings.TrimSpace(out.ErrText) == ""
-		m.finishStateless(ms, sbKey, botID, gEpoch, bEpoch, inProcessReusable && cleanDone)
 
 		res.DurationMs = time.Since(t0).Milliseconds()
 		if sid := strings.TrimSpace(out.NativeSessionID); sid != "" {

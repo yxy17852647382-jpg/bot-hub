@@ -78,8 +78,7 @@ func (r *Router) replyTodo(ctx context.Context, turn *botTurn) {
 	}
 }
 
-func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMessage) {
-	workID := msg.ParentWork
+func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMessage) {
 	bot, client, review, input, dec := t.bot, t.client, t.review, t.input, t.decision
 	cleanText, isP2P := t.text, input.IsP2P
 	inThread := !isP2P && messageThread(msg) != ""
@@ -92,18 +91,9 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 	if bot.MemesEnabled != nil {
 		botMemesOn = *bot.MemesEnabled
 	}
-	allowMeme := dec.Social() && botMemesOn && client != nil && !input.SenderIsBot
-	answerInput := input
-	answerInput.Text = cleanText
-	// 有工作时只允许使用已交付记录，避免把内部进度放进普通答复。
-	if input.HasActiveWork || t.switched {
-		answerInput.WorkContext = ""
-		if visible, e := r.store.Sessions.Context(input.Main.Scope, input.Main.ID, "", cleanText, 2200); e == nil {
-			answerInput.WorkContext = visible
-		}
-	}
-	answerInput.ActiveWorkStatus = ""
-	answer, err := r.main.Respond(ctx, bot, answerInput, dec)
+	allowMeme := dec.Social && botMemesOn && client != nil && !input.SenderIsBot
+	input.Text = cleanText
+	answer, err := r.main.DailyReply(ctx, bot, input, dec)
 	fresh, active := r.cfg.BotByID(bot.BotID)
 	changed := !active || !fresh.IsEnabled() || fresh.AppID != bot.AppID || fresh.RoleKey() != bot.RoleKey() ||
 		!r.cfg.PolicySnapshot().Enabled || (!isP2P && fresh.GroupFor(msg.ChatID).Role != input.GroupRole)
@@ -160,9 +150,6 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 		}
 	}
 	if status == "done" {
-		if t.switched && workID != "" && dec.SelectedWork == workID {
-			_ = r.store.Sessions.Bind(input.Main.Scope, input.Main.ID, workID, true)
-		}
 		r.rememberTurn(bot, msg, "", cleanText, reply, sendErr == nil)
 	}
 	answerLabel := formatModelLabel(bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast)
@@ -177,7 +164,6 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 		TriggerMessageID: msg.MessageID,
 		TriggerText:      r.RedactReviewText(cleanText),
 		Route:            dec.Intent(),
-		WorkID:           workID,
 		ThreadKey:        conversationThread(msg),
 		CreatedAt:        messageTime(msg),
 		RepliedAt:        deliveryTime(sendErr),
@@ -226,9 +212,9 @@ func deliveryTime(err error) float64 {
 
 func formatExecutionNote(route, modelLabel, reason, extra string) string {
 	laneName := map[string]string{
-		"read":   "读取排查",
-		"write":  "写入修改",
-		"casual": "日常闲聊",
+		"read":   "读取工作",
+		"write":  "写入工作",
+		"casual": "日常交流",
 	}[route]
 	if laneName == "" {
 		laneName = "对话"

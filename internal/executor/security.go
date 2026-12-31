@@ -86,7 +86,7 @@ func BuildRunSandboxProfile(cfg *config.Config, req RunRequest, workDir string) 
 		blockClipboard = true
 	}
 	// 日常问答和意图判断即使由主人触发也不读取项目目录。
-	if (req.Restricted || (req.Access == "consult" && !req.IsOwner)) && req.WorkRoot != "" {
+	if req.Restricted && req.WorkRoot != "" {
 		denyRW = append(denyRW, req.WorkRoot)
 	}
 	// Enforce kernel-level workspace read-only protection uniformly across all engines in read/casual mode.
@@ -101,7 +101,14 @@ func BuildRunSandboxProfile(cfg *config.Config, req RunRequest, workDir string) 
 	if len(denyRW) == 0 && len(denyWrite) == 0 && !blockClipboard {
 		return ""
 	}
-	return BuildSandboxProfile(denyRW, denyWrite, blockClipboard)
+	profile := BuildSandboxProfile(denyRW, denyWrite, blockClipboard)
+	// 允许 getcwd 和 stat 根目录本身。目录枚举、项目规则和所有子项的读取仍被拒绝。
+	if req.Restricted && req.Access == "read" && workDir == req.WorkRoot {
+		if root, e := filepath.EvalSymlinks(workDir); e == nil && root != "/" {
+			profile += fmt.Sprintf("(allow file-read-metadata (literal %q))\n", root)
+		}
+	}
+	return profile
 }
 
 // BuildSandboxProfile constructs an in-memory macOS Seatbelt profile that can:

@@ -16,13 +16,11 @@ import (
 
 // 两种入口共用同一个执行计划。机器人关联工作记录，个人托管在代发原文后才提交会话绑定。
 type workRun struct {
-	answer     *agent.Decision
 	in         agent.Input
 	msg        im.IncomingMessage
 	base       executor.RunRequest
 	approval   string
 	item       *store.WorkItem
-	turn       *activeTurn
 	draft      *session.Binding
 	beforeWork func(engine, modelLabel string) error
 }
@@ -59,7 +57,7 @@ func (r *Router) currentWorkBot(bot config.BotConfig, personal bool) (config.Bot
 func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRun) (executor.RunResult, string) {
 	sessions := r.store.Sessions
 	in, msg, base := work.in, work.msg, work.base
-	turn, w, approval := work.turn, work.item, work.approval
+	w, approval := work.item, work.approval
 	sid := msg.ConversationID
 
 	fail := func(reason string) executor.RunResult {
@@ -68,8 +66,8 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 	if msg.DeliverFiles && in.OutputDir == "" {
 		return fail("无法创建临时交付目录，本轮未执行。"), "文件交付准备失败"
 	}
-	if in.External && work.answer == nil || !in.MatchesMain(bot) || msg.SenderOpenID == "" || strings.TrimSpace(base.WorkRoot) == "" || (base.Access != "read" && base.Access != "write") ||
-		(base.Access == "read" && !bot.EnableRead && work.answer == nil) || (base.Access == "write" && (!bot.EnableWrite || !base.IsOwner && approval == "")) ||
+	if in.External || !in.MatchesMain(bot) || msg.SenderOpenID == "" || strings.TrimSpace(base.WorkRoot) == "" || (base.Access != "read" && base.Access != "write") ||
+		(base.Access == "read" && !bot.EnableRead) || (base.Access == "write" && (!bot.EnableWrite || !base.IsOwner && approval == "")) ||
 		(in.Personal && (work.beforeWork == nil || w != nil || base.IsOwner)) || (!in.Personal && w == nil) {
 		return fail("当前没有相应的工作权限。"), "工作范围无效"
 	}
@@ -105,29 +103,6 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 		return nil
 	}
 	defer session.Track(ctx, "run")()
-	if work.answer != nil {
-		if base.Access != "read" {
-			return fail("普通答复不能写入。"), "执行权限不匹配"
-		}
-		if err := authorize(); err != nil {
-			return fail(err.Error()), err.Error()
-		}
-		if !in.Personal || !in.External {
-			visible, e := sessions.Context(scope, sid, "", in.Text, 3000)
-			if e != nil {
-				return fail("无法核对可见历史。"), "读取会话历史失败"
-			}
-			in.WorkContext = visible
-		}
-		reply, err := r.main.Answer(ctx, bot, in, *work.answer)
-		if err != nil {
-			return fail(err.Error()), "只读答复未完成"
-		}
-		if !allowed() {
-			return fail("会话或身份已变化。"), "已停止"
-		}
-		return executor.RunResult{OK: true, ReplyText: reply.Reply, Outcome: reply.Reply, Engine: bot.ReadAgent, Model: bot.ReadModel}, "只读答复"
-	}
 	ctx, cancel := context.WithTimeout(ctx, r.workTimeout())
 	defer cancel()
 	if err := authorize(); err != nil {
@@ -183,22 +158,6 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 					return fail("原执行环境无法安全失效，写入未启动。")
 				}
 				r.exec.CloseScopePrefix(bot.BotID, workScopePrefix(msg.ChatID, w.WorkID))
-			}
-		}
-		if turn != nil && approval == "" && !msg.DeliverFiles && (access == "read" || access == "write" && base.IsOwner) {
-			req.OnSteer = func(send executor.Steer) {
-				r.runMu.Lock()
-				defer r.runMu.Unlock()
-				turn.steerAccess = access
-				turn.steer = nil
-				if send != nil {
-					turn.steer = func(c context.Context, text string, images []string) executor.SteerStatus {
-						if !allowed() || ctx.Err() != nil {
-							return executor.SteerRejected
-						}
-						return send(c, text, images)
-					}
-				}
 			}
 		}
 		execute := func() executor.RunResult {

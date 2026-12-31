@@ -22,12 +22,11 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in a
 	if dec.Blocked != "" {
 		return dec.Blocked, dec.Blocked, nil
 	}
-	if dec.Social() {
-
-		reply, err := r.main.Respond(ctx, bot, in, dec)
+	if dec.Daily() {
+		reply, err := r.main.DailyReply(ctx, bot, in, dec)
 		return reply.Reply, dec.Reason, err
 	}
-	if (in.External && !dec.Consult) || beforeWork == nil || (dec.Route != "read" && dec.Route != "write") {
+	if in.External || dec.Mode != "work" || strings.TrimSpace(dec.Target) == "" || beforeWork == nil || (dec.Route != "read" && dec.Route != "write") {
 		return "", "", fmt.Errorf("无法核对托管执行条件")
 	}
 	msg := im.IncomingMessage{
@@ -57,13 +56,12 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in a
 	defer release()
 	work := r.newWork(bot, msg, in, dec.Route, approvalID, nil)
 	work.draft = native
-	if dec.Consult {
-		work.answer = &dec
-	}
 	work.beforeWork = beforeWork
 	res, note := r.dispatch(ctx, bot, work)
 	if !res.OK || res.ErrorText != "" || res.ReplyText == "" {
-		return "", strings.TrimSpace(note + "\n" + res.Outcome), fmt.Errorf("工作未完成，请核对执行记录。%s", note)
+		// 执行原因仅进入管理端的处理记录，不写入对外草稿或审批回执。
+		detail := strings.TrimSpace(note + "\n" + res.ErrorText + "\n" + res.Outcome)
+		return "", r.RedactReviewText(detail), fmt.Errorf("工作未完成，请核对执行记录。%s", note)
 	}
 	return res.ReplyText, strings.TrimSpace(note + "\n" + res.Outcome), nil
 }
