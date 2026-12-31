@@ -825,6 +825,10 @@
   .mon-kpi-val { font-size: 22px; font-weight: 700; letter-spacing: -0.025em; color: var(--ink); line-height: 1.2; white-space: nowrap; }
   .mon-kpi-sub { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 18px; line-height: 18px; }
   #view-monitor .container-narrow { container: monitor / inline-size; }
+  .mon-kpi-head .info-tip::after { top: auto; bottom: calc(100% + 8px); }
+  @media (max-width: 680px) {
+    .mon-kpi-head .info-tip::after { left: -50px; max-width: min(250px, 70vw); transform: none; }
+  }
   .mon-split-main { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
   @container monitor (max-width: 840px) { .mon-split-main { grid-template-columns: minmax(0, 1fr); } }
   .mon-trend { display: flex; flex-direction: column; gap: 14px; container: trend / inline-size; }
@@ -1648,7 +1652,7 @@
 
       <div class="scroll-pane">
         <div class="container-narrow">
-          <!-- TIER 1: 1x3 READ-ONLY SYSTEM RESOURCE KPI STRIP -->
+          <!-- 系统资源与模型并发 -->
           <div class="mon-kpi-grid" id="mon-kpi-grid">
             <div class="mon-kpi-card">
               <div class="mon-kpi-head"><span>守护服务</span><span id="mon-kpi-svc-dot" class="dot dot-ok"></span></div>
@@ -1664,6 +1668,21 @@
               <div class="mon-kpi-head"><span>本地存储</span><span id="mon-kpi-storage-dot" class="dot dot-ok"></span></div>
               <div class="mon-kpi-val" id="mon-kpi-storage">—</div>
               <div class="mon-kpi-sub" id="mon-kpi-storage-detail">—</div>
+            </div>
+            <div class="mon-kpi-card" data-lane="main">
+              <div class="mon-kpi-head"><span>主模型</span><span class="dot"></span></div>
+              <div class="mon-kpi-val">—</div>
+              <div class="mon-kpi-sub">检测中…</div>
+            </div>
+            <div class="mon-kpi-card" data-lane="read">
+              <div class="mon-kpi-head"><span>只读模型 <span class="info-tip" tabindex="0" role="note" aria-label="日常对话和只读工作共用并发名额。日常每轮使用临时会话，根据已送达的对话记录续聊。" data-tip="日常对话和只读工作共用并发名额。日常每轮使用临时会话，根据已送达的对话记录续聊。">i</span></span><span class="dot"></span></div>
+              <div class="mon-kpi-val">—</div>
+              <div class="mon-kpi-sub">检测中…</div>
+            </div>
+            <div class="mon-kpi-card" data-lane="write">
+              <div class="mon-kpi-head"><span>写入模型</span><span class="dot"></span></div>
+              <div class="mon-kpi-val">—</div>
+              <div class="mon-kpi-sub">检测中…</div>
             </div>
           </div>
 
@@ -1682,7 +1701,6 @@
           <div class="card" id="mon-latency-card">
             <div class="card-title">消息处理耗时</div>
             <div class="field-hint" style="margin-bottom:10px">按处理轮次统计阶段均值。P95 为 95% 的轮次在此时间内结束。收件准备含合并等待及上下文准备，个人侧从托管任务入队计时。</div>
-            <div id="mon-lanes" style="display:flex;flex-wrap:wrap;gap:10px;margin:4px 0 14px"></div>
             <div id="mon-latencies" style="overflow:auto"></div>
           </div>
           <!-- TIER 3: TRAFFIC TREND + MODEL LATENCY RANKING -->
@@ -2689,7 +2707,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.36</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.37</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -9850,15 +9868,21 @@ function renderTurnLatency(rows) {
     cols.map(x=>"<th>"+x+"</th>").join("")+"<th>有用量上报</th></tr></thead><tbody>"+tr+"</tbody></table>";
 }
 
+function renderConcurrency(concurrency) {
+  document.querySelectorAll("#mon-kpi-grid [data-lane]").forEach(card => {
+    const lane = concurrency?.[card.dataset.lane];
+    const ready = lane && lane.capacity > 0 && [lane.used, lane.capacity, lane.waiting].every(n => Number.isSafeInteger(n) && n >= 0);
+    const busy = ready && (lane.used >= lane.capacity || lane.waiting > 0);
+    card.querySelector(".dot").className = !ready ? "dot" : busy ? "dot dot-warn" : "dot dot-ok";
+    card.querySelector(".mon-kpi-val").textContent = ready ? lane.used + " / " + lane.capacity : "—";
+    card.querySelector(".mon-kpi-sub").textContent = ready ? "运行中 / 上限　·　等待 " + lane.waiting : "暂无并发数据";
+  });
+}
+
 function renderMonitorOverview(ov) {
   if (!ov) return;
+  renderConcurrency(ov.concurrency);
   renderTurnLatency(ov.latency);
-  const lanes = document.getElementById("mon-lanes");
-  if (lanes) lanes.innerHTML = Object.entries({main:"主模型",read:"只读",write:"写入"}).map(([key,name])=>{
-    const lane=ov.concurrency?.[key];
-    if(!lane)return "";
-    return `<span class="badge badge-gray">`+name+`　运行 `+Number(lane.used)+"/"+Number(lane.capacity)+`　等待 `+Number(lane.waiting)+`</span>`;
-  }).join("");
   const svc = ov.service || {};
   const bots = ov.bots || {};
   const crons = ov.crons || {};
@@ -9882,8 +9906,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.36")
-    : `已暂停 · ${svc.version || "v0.2.36"}`;
+    ? (svc.version || "v0.2.37")
+    : `已暂停 · ${svc.version || "v0.2.37"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

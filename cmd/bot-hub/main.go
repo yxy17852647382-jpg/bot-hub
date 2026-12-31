@@ -20,7 +20,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/tunnel"
 )
 
-var Version = "v0.2.36"
+var Version = "v0.2.37"
 
 func main() {
 	if len(os.Args) < 2 {
