@@ -106,7 +106,7 @@ func (r *Router) isControlMessage(msg im.IncomingMessage) bool {
 	if ok {
 		clean = botMessageText(msg, bot)
 	}
-	if _, ok := agent.ParseSlashTodoCommand(clean); ok || isSupplement(clean) {
+	if strings.HasPrefix(clean, "/") {
 		return true
 	}
 	if msg.ChatType == "p2p" && webCmdRe.MatchString(clean) {
@@ -329,20 +329,10 @@ func (r *Router) peerLimitNote(botID, chatID, senderID, thread string, personal 
 	return ""
 }
 
-func conversationThread(msg im.IncomingMessage) string {
-	if msg.ChatType == "p2p" {
-		return ""
-	}
-	return messageThread(msg)
-}
-
-// 分批、查找和创建事项共用话题标识。私聊的引用仍单独分批。
+// 引用目标仅用于分批，不作为新话题的根。
 func messageThread(msg im.IncomingMessage) string {
-	if msg.RootID != "" {
-		return msg.RootID
-	}
-	if msg.ChatType != "p2p" && msg.ThreadID != "" {
-		return msg.ThreadID
+	if thread := sessionThread(msg); thread != "" {
+		return thread
 	}
 	return msg.ParentID
 }
@@ -395,9 +385,11 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 	isMentioned := isBotMentioned(msg, bot)
 	bot = r.registerDingTalkGroup(ctx, bot, client, msg)
 	groupRule := bot.GroupFor(msg.ChatID)
-	if note := r.textApproval(ctx, bot, msg); note != "" {
-		r.controlReply(ctx, client, msg, &review, note, false)
-		return
+	if len(batch) == 1 {
+		if note := r.textApproval(ctx, bot, msg); note != "" {
+			r.controlReply(ctx, client, msg, &review, note)
+			return
+		}
 	}
 	cleanText := botMessageText(msg, bot)
 	batchIDs := make([]string, 0, len(batch))
@@ -432,13 +424,13 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 	}
 	input := agent.Input{IsP2P: isP2P, IsMentioned: isMentioned, GroupRole: groupRule.Role,
 		SenderID: msg.SenderOpenID, SenderIsBot: senderIsBot, ChatID: msg.ChatID, ChatName: chatName, SenderName: senderName, IsOwner: isOwner}
-	if action, id := explicitControl(cleanText); action != "" && (isP2P || isMentioned) {
+	if action, id := explicitControl(cleanText); len(batch) == 1 && action != "" && (isP2P || isMentioned) {
 		r.detachTurn(turn)
 		if senderIsBot {
 			silent("控制权限", "其他机器人不能控制任务")
 			return
 		}
-		r.controlReply(ctx, client, msg, &review, r.handleControl(bot, msg, turn, action, id), !isP2P)
+		r.controlReply(ctx, client, msg, &review, r.handleControl(ctx, bot, msg, turn, action, id))
 		return
 	}
 	supplement := isSupplement(cleanText)
@@ -449,10 +441,17 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 		}
 		cleanText = strings.TrimSpace(cleanText[len(strings.Fields(cleanText)[0]):])
 		if cleanText == "" || strings.HasPrefix(cleanText, "/") {
-			r.controlReply(ctx, client, msg, &review, "请在 /ps 后填写当前任务的补充条件。", !isP2P)
+			r.controlReply(ctx, client, msg, &review, "请在 /ps 后填写当前任务的补充条件。")
 			return
 		}
 	}
+	// 仅对私聊或直接点名的消息发送输入提示。
+	var ack *im.TypingReactionAck
+	if r.cfg.PolicySnapshot().TypingAckEnabled && (isP2P || isMentioned) {
+		ack = im.StartTypingAck(client, msg.MessageID, r.cfg.Policy.TypingAckEmoji)
+		defer ack.Release()
+	}
+
 	if err := r.waitPreviousRoute(ctx, turn); err != nil {
 		review.Status, review.Note = "cancelled", err.Error()
 		return
@@ -494,7 +493,7 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 	turn.conv = conv.ID
 	r.runMu.Unlock()
 	if supplement && (r.queueDepth(turn) == 0 || existing == nil) {
-		r.controlReply(ctx, client, msg, &review, "当前没有可追加的工作，请直接发送新请求。", !isP2P)
+		r.controlReply(ctx, client, msg, &review, "当前没有可追加的工作，请直接发送新请求。")
 		return
 	}
 	if existing != nil {
@@ -504,21 +503,16 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 		return
 	}
 	if len(batch) > 1 {
-		if err := r.store.MergeBotReceipts(bot.BotID, msg.MessageID, r.RedactReviewText(msg.Text), batchIDs); err != nil {
+		text := r.RedactReviewText(msg.Text)
+		pending := r.receipt(msg, bot, text)
+		if err := r.store.MergeBotReceipts(bot.BotID, msg.MessageID, text, pending.Payload, batchIDs); err != nil {
 			log.Printf("合并接收记录失败：%v", err)
 			return
 		}
 	}
 	merged = true
 
-	memoryThread := conversationThread(msg)
-	// 仅对私聊或直接点名的消息发送输入提示。
-	var ack *im.TypingReactionAck
-	if r.cfg.PolicySnapshot().TypingAckEnabled && (isP2P || isMentioned) {
-		ack = im.StartTypingAck(client, msg.MessageID, r.cfg.Policy.TypingAckEmoji)
-		defer ack.Release()
-	}
-
+	memoryThread := sessionThread(msg)
 	// 人工接管期间，除显式待办外不发起新执行。
 	_, isSlashTodo := agent.ParseSlashTodoCommand(cleanText)
 	if existing != nil && existing.TakenOver && !isSlashTodo {

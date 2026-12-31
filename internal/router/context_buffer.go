@@ -262,7 +262,7 @@ func (r *Router) rememberGroupBatch(ctx context.Context, bot config.BotConfig, c
 				senderName = bm.SenderOpenID
 			}
 		}
-		bucketKey := contextBucketKey(bot.BotID, bm.ChatID, conversationThread(bm))
+		bucketKey := contextBucketKey(bot.BotID, bm.ChatID, sessionThread(bm))
 		r.ctxBuf.Remember(bucketKey, im.HistoryMessage{
 			MessageID:    bm.MessageID,
 			ParentID:     bm.ParentID,

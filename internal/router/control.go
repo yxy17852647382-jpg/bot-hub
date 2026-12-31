@@ -2,10 +2,10 @@ package router
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/im"
@@ -31,7 +31,7 @@ func (r *Router) beginTurn(ctx context.Context, msg im.IncomingMessage, batchIDs
 	t := &activeTurn{
 		bot:     msg.BotID,
 		chat:    msg.ChatID,
-		thread:  conversationThread(msg),
+		thread:  sessionThread(msg),
 		sender:  msg.SenderOpenID,
 		message: msg.MessageID,
 		conv:    msg.ConversationID,
@@ -258,10 +258,13 @@ func (r *Router) candidates(t *activeTurn, msg im.IncomingMessage, workID string
 	return found
 }
 
-func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, turn *activeTurn, action, explicitID string) string {
-	const unclear = "请引用需要操作的消息，或在原话题附上事项编号（如 W-...）。"
+func (r *Router) handleControl(ctx context.Context, bot config.BotConfig, msg im.IncomingMessage, turn *activeTurn, action, explicitID string) string {
+	const unclear = "请回到原话题，或引用需要操作的消息。"
 	if msg.SenderOpenID == "" || im.IsBotSender(msg.SenderType, msg.SenderOpenID) {
 		return "仅限本人或任务发起人控制当前任务。"
+	}
+	if action == "status" {
+		return r.progressReply(ctx, bot, msg, turn, explicitID)
 	}
 	// CC core/session_access.go：共享讨论不授予操作他人会话的权利。
 	shared := botScope(bot, msg).SharedTopic() && msg.SenderOpenID != bot.OwnerOpenID
@@ -341,7 +344,7 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 				if opts[0] == "show" {
 					return r.background(bot, msg, opts[1])
 				}
-				return r.handleControl(bot, msg, turn, "stop", opts[1])
+				return r.handleControl(ctx, bot, msg, turn, "stop", opts[1])
 			case "approve", "reject":
 				if msg.ChatType != "p2p" || msg.SenderOpenID != bot.OwnerOpenID || len(opts) != 2 || !strings.HasPrefix(opts[1], "A-") {
 					return "仅主人私聊可按完整审批单号处理后台审批。"
@@ -393,7 +396,7 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 			}
 		}
 		item, _ = r.store.GetWorkItem(explicitID)
-		if item == nil || item.BotID != bot.BotID || !r.scopedWork(msg, item) || (action != "status" && item.Status == "closed") {
+		if !r.scopedWork(msg, item) {
 			return unclear
 		}
 	} else if !(wholeDM && action == "new_topic") {
@@ -407,7 +410,7 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 	if item != nil && action == "stop" && item.RequesterOpenID != msg.SenderOpenID && len(r.candidates(turn, msg, item.WorkID)) == 0 {
 		return "仅能停止自己发起的任务。"
 	}
-	if item != nil && action != "status" && item.TakenOver {
+	if item != nil && item.TakenOver {
 		return "该事项已转 Orca 人工接管，无法在会话中直接停止或重置。"
 	}
 
@@ -416,7 +419,7 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 		for _, tg := range targets {
 			if tg.work != "" {
 				if wi, _ := r.store.GetWorkItem(tg.work); wi != nil && r.scopedWork(msg, wi) {
-					if action != "status" && wi.TakenOver {
+					if wi.TakenOver {
 						return "该事项已转 Orca 人工接管，无法在会话中直接停止或重置。"
 					}
 					item = wi
@@ -425,18 +428,6 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 				break
 			}
 		}
-	}
-
-	if action == "status" {
-		if item != nil && item.Status == "running" {
-			if list, _ := r.store.GroupWorks("", "", item.WorkID); len(list) == 1 {
-				return list[0].Progress()
-			}
-		}
-		if item == nil && len(targets) == 0 {
-			return "当前没有进行中或关联的事项；如需查询特定事项，请引用对应消息或附上事项编号。"
-		}
-		return buildBriefWorkStatus(item, len(targets))
 	}
 
 	ctrlThread := turn.thread
@@ -519,39 +510,68 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 	return "已开启新话题，后续对话将使用全新上下文。"
 }
 
-// 进度只返回真实简短状态，不输出 workContext 整段工作内部内容、原始对话或未公开资料。
-func buildBriefWorkStatus(item *store.WorkItem, runningCount int) string {
-	if item == nil {
-		return fmt.Sprintf("当前有 %d 个任务正在执行或排队中。", runningCount)
+// 查询进度只读公开状态，不改变工作焦点或原交付位置。
+func (r *Router) progressReply(ctx context.Context, bot config.BotConfig, msg im.IncomingMessage, turn *activeTurn, id string) string {
+	const unclear = "请引用要查询的消息，或到原话题里问我。"
+	var item *store.WorkItem
+	if id != "" {
+		item, _ = r.store.GetWorkItem(id)
+		if !r.scopedWork(msg, item) {
+			return unclear
+		}
+	} else if msg.ChatType == "group" && sessionThread(msg) == "" && msg.ParentID == "" && isBotMentioned(msg, bot) {
+		active, err := r.store.RunningGroupWorks(bot.BotID, msg.ChatID, msg.SenderOpenID)
+		if err != nil || len(active) > 1 {
+			return unclear
+		}
+		if len(active) == 1 {
+			item = active[0]
+		}
 	}
-	state := "进行中"
+	if item == nil {
+		item = r.sessionWork(bot, msg)
+		if item == nil && sessionThread(msg) != "" {
+			item = r.threadWork(msg)
+		}
+	}
+	if item == nil {
+		if len(r.candidates(turn, msg, "")) > 0 {
+			return "还在处理，完成后会在原消息下回复。"
+		}
+		return "没找到正在处理的任务。" + unclear
+	}
+	var text string
 	switch {
 	case item.TakenOver:
-		state = "人工接管中（Orca）"
-	case runningCount > 0:
-		if runningCount > 1 {
-			state = fmt.Sprintf("执行中（含排队共 %d 项）", runningCount)
-		} else {
-			state = "执行中"
-		}
-	case item.Status == "closed":
-		state = "已结束"
-	case item.Status == "failed":
-		state = "最近一轮执行异常"
+		text = "已经转交人工处理。"
 	case item.Status == "pending_approval":
-		state = "等待写入审批"
+		text = "还在等待审批，暂时没有执行。"
+	case item.Status == "failed":
+		text = "上次处理没有完成。"
+	case item.Status == "cancelled" || item.Status == "closed":
+		text = "这项任务已经停止了。"
+	case item.Status == "running" || len(r.candidates(turn, msg, item.WorkID)) > 0:
+		text = "还在处理，完成后会在原消息下回复。"
+		if list, _ := r.store.GroupWorks("", "", item.WorkID); len(list) == 1 {
+			text = list[0].Progress() + "。"
+		}
+	case item.SentMessageID != "":
+		text = "已经处理完了，结果在原消息下。"
 	default:
-		state = "空闲（最近进度已提交）"
+		text = "这项任务已经结束，暂时无法确认结果是否送达。"
 	}
-	mode := "只读"
-	if item.Access == "write" {
-		mode = "写入"
+	if msg.ChatType == "group" && item.RequesterOpenID == msg.SenderOpenID && item.SourceThreadKey != "" && sessionThread(msg) != item.SourceThreadKey && !r.isRecalled(item.SourceThreadKey) {
+		if c, ok := r.BotClient(bot.BotID).(interface {
+			MessageLink(context.Context, string, string) string
+		}); ok {
+			bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			if link := c.MessageLink(bounded, msg.ChatID, item.SourceThreadKey); link != "" {
+				text += "\n[查看原消息](" + link + ")"
+			}
+		}
 	}
-	title := strings.TrimSpace(item.Title)
-	if title == "" {
-		title = "未命名事项"
-	}
-	return fmt.Sprintf("事项 `%s`（%s）· %s · %s", item.WorkID, title, mode, state)
+	return text
 }
 
 func (r *Router) cancelPendingForControl(msg im.IncomingMessage, item *store.WorkItem) bool {

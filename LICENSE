@@ -10,7 +10,7 @@ core/background_commands.go, core/background_limits.go, core/lanes.go,
 core/busy_steer.go, core/session_autoname.go, platform/feishu/thread_files.go,
 agent/claudecode/session.go,
 core/history_bootstrap.go, core/registry.go, core/interfaces.go, core/message.go,
-cmd/cc-connect/send.go, platform/feishu/feishu.go,
+cmd/cc-connect/send.go, platform/feishu/feishu.go, platform/feishu/inbound_coalesce.go,
 platform/feishu/card_table_layout.go, platform/dingtalk/dingtalk.go,
 platform/weixin/{client,parse,types,weixin}.go,
 agent/codex/list.go, agent/codex/skills.go, agent/codex/session.go, agent/codex/context_usage.go and agent/antigravity/session.go.

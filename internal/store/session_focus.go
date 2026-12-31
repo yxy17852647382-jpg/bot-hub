@@ -139,3 +139,29 @@ func (s *Store) PublicThread(bot, chat, root, actor string, after, before int64)
 	}
 	return result
 }
+
+// 仅查询同一机器人、群和发起人的在途工作。两条即无法唯一定位。
+func (s *Store) RunningGroupWorks(bot, chat, actor string) ([]*WorkItem, error) {
+	rows, err := s.db.Query(`SELECT `+workItemCols+` FROM work_sessions WHERE bot_id=? AND source_chat_id=? AND requester_open_id=? AND visibility_scope='work_internal' AND status='running' LIMIT 2`, bot, chat, actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*WorkItem
+	for rows.Next() {
+		w, e := scanWorkItem(rows)
+		if e != nil {
+			return nil, e
+		}
+		items = append(items, &w)
+	}
+	return items, rows.Err()
+}
+
+// 群内首条日常回复也能开启话题，不能靠别的会话中同名或未送达的消息接续。
+func (s *Store) HasDailyRoot(bot, chat, root string) bool {
+	var ok bool
+	return s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversation_turns
+ WHERE bot_id=? AND chat_id=? AND chat_type='group' AND trigger_message_id=? AND work_id=''
+ AND route='casual' AND status='done' AND in_context=1 AND replied_at>0)`, bot, chat, root).Scan(&ok) == nil && ok
+}

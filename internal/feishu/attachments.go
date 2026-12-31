@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -149,10 +150,9 @@ func (c *BotClient) DownloadAttachments(ctx context.Context, messageID, msgType,
 	})
 }
 
-// GetMessageDetail fetches a single Feishu message by message_id (used to retrieve quoted parent message text).
-func (c *BotClient) GetMessageDetail(ctx context.Context, messageID string) (text string, msgType string, contentRaw string, err error) {
+func (c *BotClient) getMessage(ctx context.Context, messageID string) (*larkim.Message, error) {
 	if c == nil || c.api == nil || messageID == "" {
-		return "", "", "", fmt.Errorf("client or message_id empty")
+		return nil, fmt.Errorf("client or message_id empty")
 	}
 	req := larkim.NewGetMessageReqBuilder().
 		MessageId(messageID).
@@ -161,14 +161,48 @@ func (c *BotClient) GetMessageDetail(ctx context.Context, messageID string) (tex
 		Build()
 	resp, err := c.api.Im.Message.Get(ctx, req)
 	if err != nil {
-		return "", "", "", err
+		return nil, err
 	}
 	if !resp.Success() || resp.Data == nil || len(resp.Data.Items) == 0 || resp.Data.Items[0] == nil {
-		return "", "", "", fmt.Errorf("feishu get message failed (%d): %s", resp.Code, resp.Msg)
+		return nil, fmt.Errorf("feishu get message failed (%d): %s", resp.Code, resp.Msg)
 	}
 	it := resp.Data.Items[0]
 	if it.Deleted != nil && *it.Deleted {
-		return "", "", "", nil
+		return nil, nil
+	}
+	return it, nil
+}
+
+// 按飞书返回的实际位置生成跳转链接。首条回复发出前可能只有群内位置。
+func (c *BotClient) MessageLink(ctx context.Context, chatID, messageID string) string {
+	it, err := c.getMessage(ctx, messageID)
+	if err != nil || it == nil || strPtr(it.ChatId) != chatID || strPtr(it.MessageId) != messageID {
+		return ""
+	}
+	if link := strPtr(it.MessageAppLink); strings.HasPrefix(link, "https://applink.feishu.cn/") || strings.HasPrefix(link, "https://applink.larksuite.com/") {
+		return link
+	}
+	chat := ChatAppLink(c.Brand, chatID)
+	if chat == "" {
+		return ""
+	}
+	if thread := strPtr(it.ThreadId); thread != "" {
+		if pos, e := strconv.Atoi(strPtr(it.ThreadMessagePosition)); e == nil && pos >= -1 {
+			base, _, _ := strings.Cut(chat, "/client/")
+			values := url.Values{"open_chat_id": {chatID}, "open_thread_id": {thread}, "openchatid": {chatID}, "openthreadid": {thread}, "thread_position": {strconv.Itoa(pos)}}
+			return base + "/client/thread/open?" + values.Encode()
+		}
+	}
+	if pos, e := strconv.Atoi(strPtr(it.MessagePosition)); e == nil && pos >= 0 {
+		return chat + "&position=" + strconv.Itoa(pos)
+	}
+	return ""
+}
+
+func (c *BotClient) GetMessageDetail(ctx context.Context, messageID string) (text string, msgType string, contentRaw string, err error) {
+	it, err := c.getMessage(ctx, messageID)
+	if err != nil || it == nil {
+		return "", "", "", err
 	}
 	msgType = strPtr(it.MsgType)
 	if it.Body != nil {

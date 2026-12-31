@@ -14,15 +14,15 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
-func (r *Router) controlReply(ctx context.Context, client im.Client, msg im.IncomingMessage, review *store.MessageRecord, text string, thread bool) {
-	_, err := r.replyHelper(ctx, client, msg, text, thread)
+func (r *Router) controlReply(ctx context.Context, client im.Client, msg im.IncomingMessage, review *store.MessageRecord, text string) {
+	_, err := r.replyHelper(ctx, client, msg, text)
 	review.Status, review.Note, review.ReplyText, review.RepliedAt = "done", "已处理控制指令", text, deliveryTime(err)
 	if err != nil {
 		review.Status, review.Note = "failed", "控制指令回执未送达"
 	}
 }
 
-func (r *Router) replyHelper(ctx context.Context, client im.Client, msg im.IncomingMessage, text string, inThread bool) (string, error) {
+func (r *Router) replyHelper(ctx context.Context, client im.Client, msg im.IncomingMessage, text string) (string, error) {
 	if client == nil || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("没有可用的消息客户端或回复内容")
 	}
@@ -33,7 +33,7 @@ func (r *Router) replyHelper(ctx context.Context, client im.Client, msg im.Incom
 	}
 	if msg.MessageID != "" {
 		// 发送失败时平台可能已收到，不能盲目补发或扩大接收范围。
-		return client.ReplyText(ctx, msg.MessageID, text, inThread)
+		return client.ReplyText(ctx, msg.MessageID, text, msg.ChatType == "group")
 	}
 	if msg.ChatType == "p2p" && client.Platform() == im.PlatformDingTalk {
 		target := strings.TrimSpace(msg.SenderOpenID)
@@ -47,7 +47,7 @@ func (r *Router) replyHelper(ctx context.Context, client im.Client, msg im.Incom
 
 func (r *Router) replyTodo(ctx context.Context, turn *botTurn) {
 	bot, msg, client, review, dec := turn.bot, turn.msg, turn.client, turn.review, turn.decision
-	cleanText, quotedText, chatName, isP2P := turn.text, turn.input.QuotedText, turn.input.ChatName, turn.input.IsP2P
+	cleanText, quotedText, chatName := turn.text, turn.input.QuotedText, turn.input.ChatName
 	noteBody := cleanText
 	if quotedText != "" {
 		noteBody = "【引用消息】" + quotedText + "\n\n" + cleanText
@@ -69,7 +69,7 @@ func (r *Router) replyTodo(ctx context.Context, turn *botTurn) {
 		reply = "记录待办失败：" + err.Error()
 		review.Status, review.Note = "failed", "记录待办失败"
 	}
-	_, sendErr := r.replyHelper(ctx, client, msg, reply, !isP2P)
+	_, sendErr := r.replyHelper(ctx, client, msg, reply)
 	if sendErr == nil {
 		review.ReplyText, review.RepliedAt = reply, deliveryTime(nil)
 	} else {
@@ -80,8 +80,7 @@ func (r *Router) replyTodo(ctx context.Context, turn *botTurn) {
 
 func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMessage) {
 	bot, client, review, input, dec := t.bot, t.client, t.review, t.input, t.decision
-	cleanText, isP2P := t.text, input.IsP2P
-	inThread := !isP2P && messageThread(msg) != ""
+	cleanText := t.text
 	if !r.stage(msg, "", "running") {
 		return
 	}
@@ -128,7 +127,7 @@ func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMess
 		}
 	}
 	if sentID == "" {
-		sentID, sendErr = r.replyHelper(ctx, client, msg, reply, inThread)
+		sentID, sendErr = r.replyHelper(ctx, client, msg, reply)
 	}
 	endSend()
 	if sendErr != nil {
@@ -154,7 +153,7 @@ func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMess
 		TriggerMessageID: msg.MessageID,
 		TriggerText:      r.RedactReviewText(cleanText),
 		Route:            dec.Intent(),
-		ThreadKey:        conversationThread(msg),
+		ThreadKey:        sessionThread(msg),
 		CreatedAt:        messageTime(msg),
 		RepliedAt:        deliveryTime(sendErr),
 		SentMessageID:    sentID,

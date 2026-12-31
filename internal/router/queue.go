@@ -98,7 +98,7 @@ func (r *Router) waitHook(ctx context.Context, t *activeTurn, m im.IncomingMessa
 		notified = true
 		bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		_, _ = r.replyHelper(bounded, r.BotClient(b.BotID), m, text, m.ChatType != "p2p")
+		_, _ = r.replyHelper(bounded, r.BotClient(b.BotID), m, text)
 		return done, nil
 	}
 }

@@ -65,7 +65,7 @@ func (r *Router) canFollow(bot config.BotConfig, msg im.IncomingMessage, t *acti
 		if history, e := r.store.Sessions.History(scope, c.ID, 1); e == nil && len(history) > 0 {
 			return true
 		}
-	} else if err == nil && r.threadWork(msg) != nil {
+	} else if err == nil && (r.threadWork(msg) != nil || r.store.HasDailyRoot(bot.BotID, msg.ChatID, sessionThread(msg))) {
 		return true
 	}
 	return len(r.candidates(t, msg, "")) > 0

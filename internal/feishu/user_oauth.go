@@ -887,8 +887,8 @@ func (s *UserOAuthStore) ReplyMessageAsUser(ctx context.Context, token, brand, m
 	if ShouldRenderMarkdown(text) {
 		if postJSON, ok := BuildMarkdownPostJSON(text); ok {
 			if res, err := s.doUserJSON(ctx, http.MethodPost, u, token, map[string]any{
-				"msg_type": "post",
-				"content":  postJSON,
+				"reply_in_thread": true, "msg_type": "post",
+				"content": postJSON,
 			}); err != nil {
 				return "", err
 			} else {
@@ -903,8 +903,8 @@ func (s *UserOAuthStore) ReplyMessageAsUser(ctx context.Context, token, brand, m
 	}
 	contentJSON, _ := json.Marshal(map[string]string{"text": text})
 	res, err := s.doUserJSON(ctx, http.MethodPost, u, token, map[string]any{
-		"msg_type": "text",
-		"content":  string(contentJSON),
+		"reply_in_thread": true, "msg_type": "text",
+		"content": string(contentJSON),
 	})
 	if err != nil {
 		return "", err

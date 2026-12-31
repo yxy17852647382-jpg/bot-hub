@@ -278,7 +278,7 @@ func (r *Router) recordTakenOver(bot config.BotConfig, msg im.IncomingMessage, i
 		TriggerText:      r.RedactReviewText(cleanText),
 		Route:            existingRoute,
 		CreatedAt:        messageTime(msg),
-		ThreadKey:        conversationThread(msg),
+		ThreadKey:        sessionThread(msg),
 		Status:           "taken_over",
 		Backend:          "orca",
 		WorkID:           existing.WorkID,

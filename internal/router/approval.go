@@ -122,7 +122,7 @@ func (r *Router) requestWriteApproval(
 		Route:            "write",
 		RecordID:         appr.ActionID,
 		CreatedAt:        messageTime(msg),
-		ThreadKey:        conversationThread(msg),
+		ThreadKey:        sessionThread(msg),
 		Status:           "pending_approval",
 		Backend:          "local",
 		ReplyText:        notice,
@@ -130,7 +130,7 @@ func (r *Router) requestWriteApproval(
 		ApprovalID:       appr.ActionID,
 		WorkID:           existingWorkID,
 	}, attachments)
-	_, _ = r.replyHelper(ctx, client, msg, notice, msg.ChatType != "p2p")
+	_, _ = r.replyHelper(ctx, client, msg, notice)
 	// Send interactive approval card directly to owner's Bot DM window
 	notifyCard := r.cfg.PolicySnapshot().ApprovalNotifyMode != "off"
 	if bot.NotifyOwnerDM != nil {
@@ -344,7 +344,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		if newStatus == "rejected" {
 			go func() {
 				notice := fmt.Sprintf("%s审批单 `%s` 未获批准，本次写入请求已取消。", mention, appr.ActionID)
-				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
+				_, _ = r.replyHelper(r.baseCtx, client, msg, notice)
 			}()
 		} else if newStatus == "approved" {
 			if r.isRecalled(appr.TriggerMessageID) {
@@ -353,7 +353,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 			}
 			go func() {
 				notice := fmt.Sprintf("%s审批单 `%s` 已通过，已排队执行，完成后会回复结果。", mention, appr.ActionID)
-				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
+				_, _ = r.replyHelper(r.baseCtx, client, msg, notice)
 				r.executeWorkTurn(r.baseCtx, nil, bot, client, msg, cleanText, quotedText, chatContext, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID)
 			}()
 		}

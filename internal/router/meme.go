@@ -75,7 +75,7 @@ func (r *Router) deliverMeme(ctx context.Context, b config.BotConfig, client im.
 	if !allowed() {
 		return "", "本轮已停止配图。"
 	}
-	sent, err := client.UploadAndSendImage(ctx, path, msg.MessageID, msg.ChatID, msg.ChatType == "group" && messageThread(msg) != "")
+	sent, err := client.UploadAndSendImage(ctx, path, msg.MessageID, msg.ChatID, msg.ChatType == "group")
 	if err != nil || sent == "" {
 		return "", "表情包发送未确认，暂不重复发送。"
 	}

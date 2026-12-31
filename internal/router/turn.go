@@ -141,7 +141,7 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 	}
 	if t.supplement && dec.Outcome == "" {
 		if t.work == nil || t.switched || !dec.Related() || dec.Action != t.work.Access || dec.Daily() || dec.Control() || dec.Action == "todo" || dec.Blocked != "" || dec.Missing != "" || dec.DeliverFiles || dec.Action == "write" && !input.IsOwner {
-			r.controlReply(ctx, t.client, t.msg, t.review, "无法确认是同一项已授权工作的补充，未追加。请单独发起请求。", !input.IsP2P)
+			r.controlReply(ctx, t.client, t.msg, t.review, "无法确认是同一项已授权工作的补充，未追加。请单独发起请求。")
 			return false
 		}
 	}
@@ -170,7 +170,7 @@ func (r *Router) waitForWork(ctx context.Context, t *botTurn) bool {
 	if depth > maxQueuedMessages {
 		review.Status, review.Note = "cancelled", "本会话排队已满，未执行"
 		if !t.input.SenderIsBot && (t.input.IsP2P || t.input.IsMentioned) {
-			_, _ = r.replyHelper(ctx, t.client, msg, session.ErrQueueFull.Error(), !t.input.IsP2P)
+			_, _ = r.replyHelper(ctx, t.client, msg, session.ErrQueueFull.Error())
 		}
 		return false
 	}
@@ -241,7 +241,7 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 		if dec.Action != "new_topic" {
 			r.detachTurn(turn)
 		}
-		r.controlReply(ctx, client, msg, review, r.handleControl(bot, msg, turn, dec.Action, dec.WorkID()), !input.IsP2P)
+		r.controlReply(ctx, client, msg, review, r.handleControl(ctx, bot, msg, turn, dec.Action, dec.WorkID()))
 		return
 	}
 	if dec.Outcome != "" {
@@ -264,7 +264,7 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 			review.Status = dec.Outcome
 		}
 		if input.IsP2P || input.IsMentioned {
-			if _, err := r.replyHelper(ctx, client, msg, dec.Blocked, !input.IsP2P); err == nil {
+			if _, err := r.replyHelper(ctx, client, msg, dec.Blocked); err == nil {
 				review.ReplyText, review.RepliedAt = dec.Blocked, deliveryTime(nil)
 			} else {
 				review.Status = "failed"

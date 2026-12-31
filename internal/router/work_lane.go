@@ -92,7 +92,7 @@ func (r *Router) executeWorkTurn(
 		release, err = r.exec.Slots.Acquire(ctx, access, "")
 		if err != nil {
 			if err == session.ErrQueueFull && !im.IsBotSender(msg.SenderType, msg.SenderOpenID) && (msg.ChatType == "p2p" || isBotMentioned(msg, bot)) {
-				_, _ = r.replyHelper(ctx, client, msg, err.Error(), msg.ChatType != "p2p")
+				_, _ = r.replyHelper(ctx, client, msg, err.Error())
 			}
 			r.store.CancelPendingWrite(approvalID)
 			return
@@ -109,7 +109,7 @@ func (r *Router) executeWorkTurn(
 	if existing != nil {
 		targetWorkID = existing.WorkID
 	} else {
-		threadKey := conversationThread(msg)
+		threadKey := sessionThread(msg)
 		if threadKey == "" {
 			threadKey = msg.MessageID
 		}
@@ -205,7 +205,7 @@ func (r *Router) executeWorkTurn(
 	if recordID == "" {
 		recordID = store.NewRecordID()
 	}
-	thread := conversationThread(msg)
+	thread := sessionThread(msg)
 	if msg.ChatType != "p2p" && thread == "" {
 		thread = item.SourceThreadKey
 	}
@@ -413,7 +413,7 @@ func (r *Router) executeWorkTurn(
 	if _, permitted := r.canDeliver(bot, client, msg); !permitted {
 		return
 	}
-	sentMID, sendErr := r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
+	sentMID, sendErr := r.replyHelper(ctx, client, msg, replyText)
 	record.SentMessageID, record.RepliedAt = sentMID, deliveryTime(sendErr)
 	if sendErr != nil && execStatus == "done" {
 		record.Status = "failed"

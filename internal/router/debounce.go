@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +11,7 @@ import (
 )
 
 type pendingBatch struct {
+	im.Burst
 	messages []im.IncomingMessage
 	timer    *time.Timer
 	gen      uint64
@@ -98,31 +98,6 @@ func (d *messageDebouncer) RemoveByMessageID(botID, chatID, messageID string) {
 	}
 }
 
-// 显式切换 @ 对象即开启下一轮。无 @ 的补充文字或附件不改变当前轮的收件人。
-func mentionTargets(msg im.IncomingMessage) map[string]struct{} {
-	targets := make(map[string]struct{}, len(msg.Mentions))
-	for _, m := range msg.Mentions {
-		if id := strings.TrimSpace(m.OpenID); id != "" {
-			targets["id:"+id] = struct{}{}
-		} else if name := strings.TrimSpace(m.Name); name != "" {
-			targets["name:"+strings.ToLower(name)] = struct{}{}
-		}
-	}
-	return targets
-}
-
-func changesRecipient(pending []im.IncomingMessage, next im.IncomingMessage) bool {
-	if next.ChatType == "p2p" || len(next.Mentions) == 0 {
-		return false
-	}
-	for i := len(pending) - 1; i >= 0; i-- {
-		if len(pending[i].Mentions) > 0 {
-			return !maps.Equal(mentionTargets(pending[i]), mentionTargets(next))
-		}
-	}
-	return false
-}
-
 func batchKey(msg im.IncomingMessage) string {
 	return msg.BotID + "|" + msg.ChatID + "|" + msg.SenderOpenID + "|" + messageThread(msg)
 }
@@ -164,41 +139,38 @@ func (d *messageDebouncer) armLocked(key string, b *pendingBatch, wait time.Dura
 	})
 }
 
-func (d *messageDebouncer) Enqueue(msg im.IncomingMessage) {
+// 收件策略不允许独立接单的消息，只能补入尚未提交的同人点名批次。
+func (d *messageDebouncer) enqueue(msg im.IncomingMessage, bot config.BotConfig, supplementOnly bool) bool {
 	key := batchKey(msg)
-	ctrl := d.isControlMsg != nil && d.isControlMsg(msg)
+	ctrl := (d.isControlMsg != nil && d.isControlMsg(msg)) || msg.SenderOpenID == "" || im.IsBotSender(msg.SenderType, msg.SenderOpenID) || (msg.ParentID != "" && sessionThread(msg) == "")
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return
+		return false
 	}
 	ctx := d.baseCtx
 	b := d.batches[key]
-	if b != nil && (ctrl || changesRecipient(b.messages, msg)) {
+	now := time.Now()
+	if b != nil && (ctrl || !b.Accepts(msg, now) || b.messages[0].SenderType != msg.SenderType || (supplementOnly && len(msg.Mentions) > 0)) {
 		b.timer.Stop()
 		delete(d.batches, key)
 		go d.onFlush(ctx, b.messages)
 		b = nil
 	}
+	if supplementOnly && (b == nil || len(msg.Mentions) > 0 || !isBotMentioned(b.messages[0], bot)) {
+		return false
+	}
+	if ctrl || d.window <= 0 {
+		go d.onFlush(ctx, []im.IncomingMessage{msg})
+		return true
+	}
 	if b == nil {
 		b = &pendingBatch{}
 	}
 	b.messages = append(b.messages, msg)
-	wait := d.window
-	if ctrl {
-		wait = 0
-	} else if len(b.messages) == 1 && msg.MessageType == "text" && !strings.Contains(msg.ContentRaw, "downloadCode") {
-		wait = min(wait, 500*time.Millisecond)
-	}
-	if wait <= 0 {
-		if b.timer != nil {
-			b.timer.Stop()
-		}
-		delete(d.batches, key)
-		go d.onFlush(ctx, b.messages)
-		return
-	}
-	d.armLocked(key, b, wait)
+	b.Add(msg, now, msg.MediaOnly(), d.window)
+	d.armLocked(key, b, time.Until(b.Until))
+	return true
 }
 
 // 历史截止在本轮最早消息之前，避免防抖、排队或乱序到达把后续消息带入上下文。
@@ -216,15 +188,10 @@ func mergeBatchMessages(msgs []im.IncomingMessage, bot config.BotConfig) im.Inco
 	}
 	base := msgs[len(msgs)-1]
 	var texts []string
-	mentioned := false
 	for _, m := range msgs {
-		// 回复、回执和工作事项共用最后一条真正 @ 本机器人的消息。
-		if m.ChatType != "p2p" && (m.ToBot || len(m.Mentions) > 0) {
-			if isBotMentioned(m, bot) {
-				base, mentioned = m, true
-			} else if !mentioned {
-				base = m
-			}
+		if m.ChatType == "group" && isBotMentioned(m, bot) {
+			base.ToBot = true
+			base.Mentions = m.Mentions
 		}
 		if t := strings.TrimSpace(m.Text); t != "" {
 			texts = append(texts, t)

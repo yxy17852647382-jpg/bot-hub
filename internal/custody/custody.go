@@ -39,9 +39,10 @@ type Manager struct {
 	groupWake chan struct{}
 	oauth     *feishu.UserOAuthStore
 
-	mu        sync.Mutex
-	polling   bool
-	dtPolling bool
+	mu           sync.Mutex
+	polling      bool
+	dtPolling    bool
+	fsDue, dtDue time.Time
 
 	candMu  sync.RWMutex
 	fsCands []CandidateItem
@@ -262,6 +263,10 @@ func (m *Manager) Start(ctx context.Context) {
 			if pc.Enabled && pc.GroupAtEnabled {
 				wake = m.groupWake
 			}
+			m.mu.Lock()
+			interval = pollDelay(interval, m.fsDue)
+			m.fsDue = time.Time{}
+			m.mu.Unlock()
 			timer := time.NewTimer(interval)
 			select {
 			case <-ctx.Done():
@@ -272,7 +277,7 @@ func (m *Manager) Start(ctx context.Context) {
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(max(personalBatchDebounce+time.Second, 5*time.Second-time.Since(last))):
+				case <-time.After(min(interval, max(m.burstWindow()+time.Second, 5*time.Second-time.Since(last)))):
 				}
 			case <-timer.C:
 			}
@@ -290,6 +295,10 @@ func (m *Manager) Start(ctx context.Context) {
 			if interval < 5*time.Second {
 				interval = 30 * time.Second
 			}
+			m.mu.Lock()
+			interval = pollDelay(interval, m.dtDue)
+			m.dtDue = time.Time{}
+			m.mu.Unlock()
 			select {
 			case <-ctx.Done():
 				return
@@ -492,7 +501,43 @@ func (m *Manager) SyncChats(ctx context.Context) ([]CandidateItem, error) {
 	return all, nil
 }
 
-const personalBatchDebounce = 2 * time.Second
+// 平台搜索截止时间按秒取整，未收齐时下一轮只等到窗口结束。
+func pollDelay(interval time.Duration, due time.Time) time.Duration {
+	if due.IsZero() {
+		return interval
+	}
+	return min(interval, max(time.Second, time.Until(due.Truncate(time.Second).Add(time.Second))))
+}
+
+func (m *Manager) burstWindow() time.Duration {
+	return time.Duration(m.cfg.PolicySnapshot().DebounceSeconds * float64(time.Second))
+}
+
+// 轮询结果先按平台时间排序，再按与机器人相同的窗口分段。每一条都要通过本人收件策略。
+type personalBatch[T any] struct {
+	im.Burst
+	policy           personalPolicy
+	chatID, chatType string
+	items            []T
+}
+
+func appendPersonal[T any](batches *[]*personalBatch[T], pending map[string]*personalBatch[T], key string, policy personalPolicy, msg im.IncomingMessage, item T, window time.Duration) {
+	at := time.UnixMilli(msg.CreateTimeMs)
+	b := pending[key]
+	if strings.HasPrefix(strings.TrimSpace(msg.Text), "/") || im.IsBotSender(msg.SenderType, msg.SenderOpenID) || msg.SenderOpenID == "" || msg.CreateTimeMs <= 0 || msg.ParentID != "" && msg.ThreadID == "" {
+		window = 0
+	}
+	if b == nil || window <= 0 || !b.Accepts(msg, at) || b.policy.bot.BotID != policy.bot.BotID || b.policy.mode != policy.mode {
+		if b != nil {
+			b.Until = at
+		}
+		b = &personalBatch[T]{policy: policy, chatID: msg.ChatID, chatType: msg.ChatType}
+		pending[key] = b
+		*batches = append(*batches, b)
+	}
+	b.Add(msg, at, msg.MediaOnly(), window)
+	b.items = append(b.items, item)
+}
 
 func truncateRunesCustody(s string, max int) string {
 	r := []rune(strings.TrimSpace(s))
@@ -570,16 +615,9 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		ownerDisplayName = "我"
 	}
 
-	// Filter & group unseen incoming messages by chat_id so multi-message bursts are
-	// combined into a single context-aware draft instead of fragmented per-line drafts.
-	type feishuBatch struct {
-		policy   personalPolicy
-		chatID   string
-		chatType string
-		items    []feishu.UserSearchMessage
-	}
-	batchOrder := make([]string, 0)
-	batches := make(map[string]*feishuBatch)
+	sort.SliceStable(allItems, func(i, j int) bool { return allItems[i].CreateTimeMs < allItems[j].CreateTimeMs })
+	var batches []*personalBatch[feishu.UserSearchMessage]
+	pending := make(map[string]*personalBatch[feishu.UserSearchMessage])
 	seenInPoll := make(map[string]bool)
 
 	for _, item := range allItems {
@@ -609,17 +647,17 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
+		key := cid + "|" + item.SenderOpenID + "|" + item.ThreadID
+		if item.ThreadID != "" {
+			key += "|" + item.RootID
+		}
 		if !handle {
+			if len(msg.Mentions) > 0 {
+				delete(pending, key)
+			}
 			continue
 		}
-		key := cid + "|" + topic(item.ChatType, item.SenderOpenID, item.RootID, item.ParentID)
-		b, ok := batches[key]
-		if !ok {
-			b = &feishuBatch{chatID: cid, chatType: item.ChatType, policy: policy}
-			batches[key] = b
-			batchOrder = append(batchOrder, key)
-		}
-		b.items = append(b.items, item)
+		appendPersonal(&batches, pending, key, policy, msg, item, m.burstWindow())
 	}
 
 	var deferDMCursor, deferGroupCursor float64
@@ -639,30 +677,18 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 		}
 	}
 
-	now := time.Now()
 	created := 0
-	for _, key := range batchOrder {
-		b := batches[key]
+	var pendingUntil time.Time
+	for _, b := range batches {
 		cid := b.chatID
-		if len(b.items) == 0 {
+		earliest, latest := b.items[0], b.items[len(b.items)-1]
+		if b.Until.After(time.UnixMilli(int64(pollCutoff*1000))) && latest.CreateTimeMs <= time.Now().UnixMilli() {
+			markDefer(b.chatType, earliest.CreateTimeMs)
+			if pendingUntil.IsZero() || b.Until.Before(pendingUntil) {
+				pendingUntil = b.Until
+			}
 			continue
 		}
-		sort.SliceStable(b.items, func(i, j int) bool {
-			return b.items[i].CreateTimeMs < b.items[j].CreateTimeMs
-		})
-		earliest := b.items[0]
-		latest := b.items[len(b.items)-1]
-
-		// 个人消息沿用常规合并窗口，不为附件额外等待。
-		if latest.CreateTimeMs > 0 {
-			age := now.Sub(time.UnixMilli(latest.CreateTimeMs))
-			if age >= 0 && age < personalBatchDebounce {
-				markDefer(b.chatType, earliest.CreateTimeMs)
-				continue
-			}
-		}
-
-		// Resolve friendly names
 		senderOpenID := latest.SenderOpenID
 		senderName := latest.SenderName
 		chatName := latest.ChatName
@@ -695,7 +721,13 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 			markDefer(b.chatType, earliest.CreateTimeMs)
 			continue
 		}
-		topicKey := topic(b.chatType, senderOpenID, latest.RootID, latest.ParentID)
+		root := latest.RootID
+		if thread == "" {
+			root = ""
+		} else if root == "" {
+			root = thread
+		}
+		topicKey := topic(b.chatType, senderOpenID, root, "")
 		ownerRepliedAfter := false
 		if ownerOpenID != "" && latest.CreateTimeMs > 0 {
 			for _, h := range history {
@@ -802,6 +834,9 @@ func (m *Manager) PollOnce(ctx context.Context) (map[string]any, error) {
 	if err := m.store.UpdatePersonalRuntimeState("feishu", pollCutoff, nextDMCursor, nextGroupCursor, errStr); err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	m.fsDue = pendingUntil
+	m.mu.Unlock()
 	return map[string]any{"ok": lastErr == nil, "error": errStr, "checked": len(allItems), "created": created}, lastErr
 }
 
@@ -930,14 +965,9 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		ownerName = "我"
 	}
 
-	type dtBatch struct {
-		policy   personalPolicy
-		rawCID   string
-		chatType string
-		items    []dingtalk.DWSMessage
-	}
-	batchOrder := make([]string, 0)
-	batches := make(map[string]*dtBatch)
+	sort.SliceStable(incoming, func(i, j int) bool { return incoming[i].CreateMs < incoming[j].CreateMs })
+	var batches []*personalBatch[dingtalk.DWSMessage]
+	pending := make(map[string]*personalBatch[dingtalk.DWSMessage])
 	for _, it := range incoming {
 		if it.ChatType == "group" && groupErr != nil {
 			continue
@@ -956,52 +986,39 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 		}
 		msg := im.IncomingMessage{Platform: im.PlatformDingTalk, ChatID: it.ChatID, ChatType: it.ChatType, ChatName: it.ChatName,
 			MessageID: it.MessageID, MessageType: it.MessageType, SenderType: it.SenderType, SenderName: it.SenderName,
-			SenderOpenID: it.SenderID, Text: it.Text, CreateTimeMs: it.CreateMs, RootID: it.RootID, ParentID: it.ParentID, Mentions: it.Mentions}
+			SenderOpenID: it.SenderID, Text: it.Text, CreateTimeMs: it.CreateMs, ThreadID: it.ThreadID, RootID: it.RootID, ParentID: it.ParentID, Mentions: it.Mentions}
 		silence := groupSilence(msg, direct[it.MessageID], it.AtAll, pc.IgnoreAtAll, st.UserID, openID)
 		policy, handle, err := m.receivePersonal(pc, rules, msg, silence)
 		if err != nil {
 			return nil, err
 		}
+		key := it.ChatID + "|" + it.SenderID + "|" + it.ThreadID + "|" + it.RootID
 		if !handle {
+			if len(msg.Mentions) > 0 || it.AtAll {
+				delete(pending, key)
+			}
 			continue
 		}
-		key := it.ChatID + "|" + topic(it.ChatType, it.SenderID, it.RootID, it.ParentID)
-		b, ok := batches[key]
-		if !ok {
-			b = &dtBatch{rawCID: it.ChatID, chatType: it.ChatType, policy: policy}
-			batches[key] = b
-			batchOrder = append(batchOrder, key)
-		}
-		b.items = append(b.items, it)
+		appendPersonal(&batches, pending, key, policy, msg, it, m.burstWindow())
 	}
 
-	now := time.Now()
 	created := 0
-
-	for _, key := range batchOrder {
-		b := batches[key]
-		rawCID := b.rawCID
-		if len(b.items) == 0 {
-			continue
-		}
-		sort.SliceStable(b.items, func(i, j int) bool {
-			return b.items[i].CreateMs < b.items[j].CreateMs
-		})
-		earliest := b.items[0]
-		latest := b.items[len(b.items)-1]
+	var pendingUntil time.Time
+	for _, b := range batches {
+		rawCID := b.chatID
+		earliest, latest := b.items[0], b.items[len(b.items)-1]
 		scopedChatID := "dt:" + rawCID
-
-		if latest.CreateMs > 0 {
-			age := now.Sub(time.UnixMilli(latest.CreateMs))
-			if age >= 0 && age < personalBatchDebounce {
-				ts := float64(earliest.CreateMs)/1000.0 - 3.0
-				if b.chatType == "p2p" {
-					dmEnd = min(dmEnd, ts)
-				} else {
-					groupEnd = min(groupEnd, ts)
-				}
-				continue
+		if b.Until.After(cutoff) && latest.CreateMs <= time.Now().UnixMilli() {
+			ts := float64(earliest.CreateMs)/1000.0 - 3.0
+			if b.chatType == "p2p" {
+				dmEnd = min(dmEnd, ts)
+			} else {
+				groupEnd = min(groupEnd, ts)
 			}
+			if pendingUntil.IsZero() || b.Until.Before(pendingUntil) {
+				pendingUntil = b.Until
+			}
+			continue
 		}
 
 		execBot, mode, allowCasual := b.policy.bot, b.policy.mode, b.policy.allowCasual
@@ -1125,6 +1142,9 @@ func (m *Manager) PollDingTalkOnce(ctx context.Context) (map[string]any, error) 
 	if err := m.store.UpdatePersonalRuntimeState("dingtalk", pollCutoff, nextDM, nextGroup, errStr); err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	m.dtDue = pendingUntil
+	m.mu.Unlock()
 	return map[string]any{"ok": groupErr == nil, "error": errStr, "platform": "dingtalk", "checked": len(items), "created": created}, groupErr
 }
 

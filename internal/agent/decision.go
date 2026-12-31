@@ -241,7 +241,7 @@ action 只选一个：
 - daily：问候、在线确认、身份、通用知识、只需已有文字的简单改写翻译、自然接话、复述已公开结论。缺关键条件时也用 daily，missing 只写待确认的一点。仅身份提问按需提供 public_role（可公开的身份职责，不含私有规则）。
 - read：核实实际数据、代码、配置、权限、使用工具、专业评审、方案、报告、文件制作或协作。不因语气轻松忽略实质问题。只讨论、等确认或只复核不能写入。
 - write：本轮明确修改真实资源。先查再改、改后验证一次交由 write。
-- status、stop、switch、new_topic：明确查询已有进度、停止、仅切换事项或重置会话。有控制权限才可用。todo 仅用于获准且明确要求登记待办，target 写待办内容，明确加急才给 priority=high。
+- status、stop、switch、new_topic：明确查询已有进度、停止、仅切换事项或重置会话。询问前一项工作是否完成用 status，不重做工作，也不猜编号。有控制权限才可用。todo 仅用于获准且明确要求登记待办，target 写待办内容，明确加急才给 priority=high。
 关联时 ref=current；切回指定事项继续做用 read/write + ref=候选事项完整编号；switch 必须给候选编号。新任务 ref=new 或省略。工作补充指向原事项，不得扩大原任务。仅话题跟进时所有回应都必须相关且给 ref=current，无关保持静默。
 读写给 target 写清分给自己的目标，真人与机器人按相同职责判断。用户明确决定或约束可用 decision 摘录原话。仅当本轮真人明确要求制作并回传文件时 deliver_files=true，依赖已有材料生成成品用 read，实际修改再交付用 write。已有文件、旧要求及引用均不能授权外发。
 场景：%s；会话：%s；发送人：%s；主人：%t
@@ -331,8 +331,10 @@ action 只选一个：
 			if dec.WorkID() == "" || in.Choices == "" {
 				return Decision{Blocked: "请引用要切回的事项或指定编号。"}
 			}
+		} else if action == "status" && dec.WorkID() != "" && dec.WorkID() == in.ActiveWorkID {
+			dec.Ref = "current"
 		} else if dec.WorkID() != "" && !strings.Contains(in.Text, ref) {
-			return Decision{Blocked: "请指定要控制的事项编号。"}
+			return Decision{Blocked: "请引用要操作的消息，或回到原话题。"}
 		}
 		return dec
 	}

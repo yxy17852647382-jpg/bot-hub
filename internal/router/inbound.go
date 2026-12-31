@@ -124,6 +124,9 @@ func (r *Router) enqueueBot(ctx context.Context, msg im.IncomingMessage, bot con
 			}
 			rule := bot.GroupFor(msg.ChatID)
 			if note := r.groupGate(bot, msg, rule.Role); note != "" {
+				if rule.Role != "ignore" && r.debouncer.enqueue(msg, bot, true) {
+					return
+				}
 				client := r.BotClient(bot.BotID)
 				review.SenderName, review.ChatName = r.resolveDisplayNames(ctx, bot, client, msg, rule, false, review.IsOwner)
 				review.Note = note
@@ -139,7 +142,7 @@ func (r *Router) enqueueBot(ctx context.Context, msg im.IncomingMessage, bot con
 			go r.processMessageBatch(r.baseCtx, []im.IncomingMessage{msg})
 			return
 		}
-		r.debouncer.Enqueue(msg)
+		r.debouncer.enqueue(msg, bot, false)
 		return
 	}
 	r.finishReview(review)

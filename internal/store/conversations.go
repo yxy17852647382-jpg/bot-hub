@@ -85,7 +85,7 @@ func (s *Store) SaveIntentEvent(m MessageRecord) error {
 }
 
 // 合并只改变审查展示和处理批次，各原始消息的去重键仍然有效。
-func (s *Store) MergeBotReceipts(botID, anchor, text string, ids []string) error {
+func (s *Store) MergeBotReceipts(botID, anchor, text, payload string, ids []string) error {
 	if len(ids) < 2 {
 		return nil
 	}
@@ -101,12 +101,20 @@ func (s *Store) MergeBotReceipts(botID, anchor, text string, ids []string) error
 		if id == anchor {
 			continue
 		}
-		if _, err = tx.Exec(`DELETE FROM session_inbound_queue WHERE bot_id=? AND message_id=?`, botID, id); err != nil {
+		var replayable bool
+		if err = tx.QueryRow(`DELETE FROM session_inbound_queue WHERE bot_id=? AND message_id=? RETURNING payload<>''`, botID, id).Scan(&replayable); err != nil {
 			return err
+		}
+		if !replayable {
+			payload = ""
 		}
 		if _, err = tx.Exec(`DELETE FROM intent_events WHERE bot_id=? AND trigger_message_id=? AND source='bot' AND status='running'`, botID, id); err != nil {
 			return err
 		}
+	}
+	// 只能整批恢复。任一成员不允许重放时，不单独重放最后一句。
+	if _, err = tx.Exec(`UPDATE session_inbound_queue SET payload=? WHERE bot_id=? AND message_id=? AND payload<>''`, payload, botID, anchor); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
