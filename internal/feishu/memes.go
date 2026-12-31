@@ -126,7 +126,7 @@ func SearchMemes(ctx context.Context, cfg *config.Config, memeDir, dir, query st
 	case "memecub":
 		hits = searchMemeCub(ctx, client, query, m.MemeCubToken)
 	}
-	// 下载地址只能来自图源响应，使用已核实的公网地址直连，禁用重定向。
+	// 图源返回的任意地址仍需校验并直连公网。代理只接收固定的图源域名，两个客户端均禁用重定向。
 	download := &http.Client{Transport: &http.Transport{DialContext: dialMeme}, CheckRedirect: client.CheckRedirect}
 	defer download.CloseIdleConnections()
 	for _, hit := range hits {
@@ -141,7 +141,13 @@ func SearchMemes(ctx context.Context, cfg *config.Config, memeDir, dir, query st
 		if err != nil {
 			continue
 		}
-		resp, err := download.Do(req)
+		fetch := download
+		if hit.Source == "memecub" && strings.EqualFold(u.Host, "gpic.code-nav.cn") {
+			if proxy, err := client.Transport.(*http.Transport).Proxy(req); err == nil && proxy != nil {
+				fetch = client
+			}
+		}
+		resp, err := fetch.Do(req)
 		if err != nil {
 			continue
 		}

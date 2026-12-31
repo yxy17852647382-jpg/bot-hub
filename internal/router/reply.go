@@ -109,19 +109,37 @@ func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMess
 		}
 		execExtra = fmt.Sprintf("异常：%v", err)
 	}
+	source := executor.RunRequest{Engine: bot.ReadAgent, Model: bot.ReadModel, Effort: bot.ReadEffort, Fast: bot.ReadFast}
 	endSend := session.Track(ctx, "send")
-	sentID, sendErr := r.replyHelper(ctx, client, msg, reply, inThread)
+	var sentID string
+	var sendErr error
+	imageOnly := reply == "" && answer.MemeSearch != ""
+	if imageOnly {
+		sentID, execExtra = r.deliverMeme(ctx, bot, client, msg, source, "", answer.MemeSearch)
+		if sentID != "" {
+			reply = "[表情包]"
+		} else {
+			if _, ok := r.canDeliver(bot, client, msg); ctx.Err() != nil || !ok {
+				endSend()
+				review.Status, review.Note = "cancelled", "配图期间已取消或接收范围变化"
+				return
+			}
+			status, reply = "failed", execExtra
+		}
+	}
+	if sentID == "" {
+		sentID, sendErr = r.replyHelper(ctx, client, msg, reply, inThread)
+	}
 	endSend()
-	if sendErr != nil && status == "done" {
+	if sendErr != nil {
 		status = "failed"
-		execExtra = fmt.Sprintf("消息回发失败：%v", sendErr)
+		execExtra = strings.TrimSpace(execExtra + fmt.Sprintf(" 消息回发失败：%v", sendErr))
 	}
 	if status == "done" {
 		r.rememberTurn(bot, msg, "", cleanText, reply, true)
 		t.active.releaseRoute()
-		source := executor.RunRequest{Engine: bot.ReadAgent, Model: bot.ReadModel, Effort: bot.ReadEffort, Fast: bot.ReadFast}
-		if r.deliverMeme(ctx, bot, client, msg, source, reply, answer.MemeSearch) {
-			execExtra = "已附发表情包"
+		if !imageOnly && answer.MemeSearch != "" {
+			_, execExtra = r.deliverMeme(ctx, bot, client, msg, source, reply, answer.MemeSearch)
 		}
 	}
 	answerLabel := formatModelLabel(bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast)

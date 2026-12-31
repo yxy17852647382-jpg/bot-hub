@@ -67,15 +67,16 @@ func (m *Main) DailyReply(ctx context.Context, bot config.BotConfig, in Input, d
 		prompt += "\n引用材料：" + in.QuotedText
 	}
 	prompt += fmt.Sprintf("\n\n%s 说：%s", in.SenderName, in.Text)
-	prompt += m.expression(in, "daily", dec.Missing == "")
-	res := m.restricted(ctx, bot, prompt, im.ImagePaths(in.Attachments))
-	if !res.OK || strings.TrimSpace(res.ReplyText) == "" {
+	allowMeme := in.Relaxed() && !in.Personal && !in.SenderIsBot && dec.Missing == ""
+	prompt += m.expression(in, "daily", allowMeme)
+	res := parseResult(m.restricted(ctx, bot, prompt, im.ImagePaths(in.Attachments)), allowMeme)
+	if !res.OK || strings.TrimSpace(res.ReplyText) == "" && res.MemeSearch == "" {
 		if res.TimedOut {
 			return PreparedReply{}, fmt.Errorf("日常答复超时，本轮未完成。")
 		}
 		return PreparedReply{}, fmt.Errorf("没有取得可交付的答复")
 	}
-	if !in.Relaxed() || in.Personal || in.SenderIsBot || dec.Missing != "" {
+	if !allowMeme {
 		res.MemeSearch = ""
 	}
 	return PreparedReply{Reply: executor.RedactSecrets(res.ReplyText, m.cfg), MemeSearch: res.MemeSearch}, nil
@@ -83,13 +84,12 @@ func (m *Main) DailyReply(ctx context.Context, bot config.BotConfig, in Input, d
 
 func (m *Main) restricted(ctx context.Context, bot config.BotConfig, prompt string, images []string) executor.RunResult {
 	timeout := 90 * time.Second
-	res := m.exec.Run(ctx, executor.RunRequest{
+	return m.exec.Run(ctx, executor.RunRequest{
 		BotID: bot.BotID, Engine: bot.ReadAgent, Model: bot.ReadModel, Effort: bot.ReadEffort, Fast: bot.ReadFast,
 		Access: "read", WorkRoot: bot.WorkspaceRoot,
 		Images: images, Restricted: true,
 		RoleKey: bot.RoleKey(), Stateless: true, AutoReplenish: true, Prompt: prompt, Timeout: timeout,
 	})
-	return WorkResult(res)
 }
 
 const readInstructions = `

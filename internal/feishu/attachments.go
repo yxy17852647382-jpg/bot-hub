@@ -424,9 +424,14 @@ func (c *BotClient) UploadAndSendImage(ctx context.Context, imagePath, replyMess
 				Build()).
 			Build()
 		resp, err := c.api.Im.Message.Reply(ctx, req)
-		if err == nil && resp.Success() && resp.Data != nil {
-			return strPtr(resp.Data.MessageId), nil
+		// 原消息的回复可能已经送达，不能改发到群里或重复发送。
+		if err != nil {
+			return "", err
 		}
+		if !resp.Success() || resp.Data == nil || strPtr(resp.Data.MessageId) == "" {
+			return "", fmt.Errorf("飞书图片回复未确认（%d）", resp.Code)
+		}
+		return strPtr(resp.Data.MessageId), nil
 	}
 	req := larkim.NewCreateMessageReqBuilder().
 		ReceiveIdType("chat_id").
