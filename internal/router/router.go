@@ -453,6 +453,10 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 			return
 		}
 	}
+	if err := r.waitPreviousRoute(ctx, turn); err != nil {
+		review.Status, review.Note = "cancelled", err.Error()
+		return
+	}
 	if input.FollowsTopic() && !r.canFollow(bot, msg, turn) {
 		silent("仅 @ + 话题跟进", "原话题没有可接续的工作或已回复对话")
 		r.rememberGroupBatch(ctx, bot, client, batch)
@@ -542,7 +546,13 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 		input.Text = msg.Text
 	}
 	t := botTurn{bot: bot, msg: msg, client: client, active: turn, input: input, work: existing, text: cleanText, review: &review, supplement: supplement}
-	if !r.decideBotTurn(ctx, &t) || !r.waitForWork(ctx, &t) {
+	if !r.decideBotTurn(ctx, &t) {
+		return
+	}
+	if !t.decision.Daily() && t.decision.Action != "new_topic" && t.decision.Action != "switch" {
+		turn.releaseRoute()
+	}
+	if !r.waitForWork(ctx, &t) {
 		return
 	}
 	r.finishBotTurn(ctx, &t, batch)

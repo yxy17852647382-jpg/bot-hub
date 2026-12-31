@@ -499,30 +499,6 @@ func (m *SessionManager) CloseBot(botID string) {
 	}
 }
 
-// HasLiveSession reports whether an active, reusable in-memory session is currently alive
-// for the exact boundary key so callers know whether prior turns are already in memory.
-func (m *SessionManager) HasLiveSession(spec SessionSpec) bool {
-	if strings.TrimSpace(spec.ScopeKey) == "" {
-		return false
-	}
-	key := buildSessionKey(spec)
-	m.mu.Lock()
-	ms, ok := m.sessions[key]
-	m.mu.Unlock()
-	if !ok || ms == nil || ms.closed.Load() || ms.sess == nil || !ms.sess.Alive() {
-		return false
-	}
-	if spec.NativeSession != "" {
-		if curSID := ms.sess.CurrentSessionID(); curSID != "" && curSID != spec.NativeSession {
-			return false
-		}
-	}
-	ms.metaMu.Lock()
-	reachedCap := ms.maxTurns > 0 && ms.turns >= ms.maxTurns
-	ms.metaMu.Unlock()
-	return !reachedCap
-}
-
 // 按完整作用域或会话前缀关闭执行器。
 func (m *SessionManager) closeScope(botID, prefix string, exact bool) {
 	id := config.SanitizeBotID(botID)

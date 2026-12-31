@@ -17,9 +17,16 @@ var (
 	ErrInvalidInvalidateTarget = errors.New("conversation_id or work_id required to invalidate bindings")
 )
 
+// Cursor 排除上次原生执行本身产生的那轮记录，同时保留执行期间新送达的消息。
+type Cursor struct {
+	Seq     int64
+	Message string
+}
+
 // Binding 表示某个会话与挂载工作在特定隔离 Key 下的底层原生会话绑定。
 // Key 由调用方拼装完整隔离条件（如引擎类型、工作目录、沙箱/配置指纹等）。
 type Binding struct {
+	Cursor         Cursor  `json:"cursor"`
 	ConversationID string  `json:"conversation_id"`
 	WorkID         string  `json:"work_id"`
 	Key            string  `json:"key"`
@@ -42,14 +49,14 @@ func (m *Manager) LoadBinding(conv, work, key string) (Binding, error) {
 
 	var b Binding
 	err := m.db.QueryRow(`
-		SELECT b.conversation_id, b.work_id, b.binding_key, b.native_id, b.synced_at
+		SELECT b.conversation_id, b.work_id, b.binding_key, b.native_id, b.synced_at,b.consumed_seq,b.consumed_message
 		FROM session_native_bindings b
 		INNER JOIN session_conversations c
 			ON c.id = b.conversation_id AND c.archived = 0
 		INNER JOIN session_works w
 			ON w.work_id = b.work_id AND w.conversation_id = b.conversation_id
 		WHERE b.conversation_id = ? AND b.work_id = ? AND b.binding_key = ?
-	`, conv, work, key).Scan(&b.ConversationID, &b.WorkID, &b.Key, &b.NativeID, &b.SyncedAt)
+	`, conv, work, key).Scan(&b.ConversationID, &b.WorkID, &b.Key, &b.NativeID, &b.SyncedAt, &b.Cursor.Seq, &b.Cursor.Message)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Binding{}, nil
 	}
@@ -117,12 +124,12 @@ func (m *Manager) SaveBinding(b Binding) error {
 	}
 	_, err = tx.Exec(`
 		INSERT INTO session_native_bindings (
-			conversation_id, work_id, binding_key, native_id, synced_at
-		) VALUES (?, ?, ?, ?, ?)
+			conversation_id, work_id, binding_key, native_id, synced_at,consumed_seq,consumed_message
+		) VALUES (?, ?, ?, ?, ?,?,?)
 		ON CONFLICT (conversation_id, work_id, binding_key) DO UPDATE SET
 			native_id = excluded.native_id,
-			synced_at = excluded.synced_at
-	`, b.ConversationID, b.WorkID, b.Key, b.NativeID, syncedAt)
+			synced_at = excluded.synced_at,consumed_seq=excluded.consumed_seq,consumed_message=excluded.consumed_message
+	`, b.ConversationID, b.WorkID, b.Key, b.NativeID, syncedAt, b.Cursor.Seq, b.Cursor.Message)
 	if err != nil {
 		return fmt.Errorf("upsert native binding: %w", err)
 	}
@@ -167,18 +174,18 @@ func (m *Manager) Invalidate(conv, work string) error {
 }
 
 // 个人托管的原生会话可能被下一轮草稿改写。使用前原子摘除，只有原文代发成功后才能再次绑定。
-func (m *Manager) TakePersonalBinding(conv, work, key string) (string, error) {
-	var native string
+func (m *Manager) TakePersonalBinding(conv, work, key string) (Binding, error) {
+	var b Binding
 	err := m.db.QueryRow(`DELETE FROM session_native_bindings
 		WHERE conversation_id=? AND work_id=? AND binding_key=?
 		AND EXISTS (SELECT 1 FROM session_conversations c JOIN session_works w ON c.id=w.conversation_id
 		    WHERE c.id=? AND c.archived=0 AND c.source LIKE 'personal:%' AND w.work_id=?)
 		AND work_id=(SELECT work_id FROM session_history WHERE conversation_id=? AND delivered=1 AND recalled=0 AND work_id<>'' ORDER BY seq DESC LIMIT 1)
-		RETURNING native_id`, conv, work, key, conv, work, conv).Scan(&native)
+		RETURNING native_id,consumed_seq,consumed_message`, conv, work, key, conv, work, conv).Scan(&b.NativeID, &b.Cursor.Seq, &b.Cursor.Message)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return Binding{}, nil
 	}
-	return native, err
+	return b, err
 }
 
 // 主会话复用原生绑定表，空工作号只属于主模型。首次分配时生成代次，撤回、归档和重置后旧请求不能写回。
@@ -210,7 +217,7 @@ func (m *Manager) MainBinding(sc Scope, id, key string, personal bool) (Binding,
 	if err != nil {
 		return Binding{}, err
 	}
-	err = m.db.QueryRow(`SELECT native_id,synced_at FROM session_native_bindings WHERE conversation_id=? AND work_id='' AND binding_key=?`, id, key).Scan(&b.NativeID, &b.SyncedAt)
+	err = m.db.QueryRow(`SELECT native_id,synced_at,consumed_seq,consumed_message FROM session_native_bindings WHERE conversation_id=? AND work_id='' AND binding_key=?`, id, key).Scan(&b.NativeID, &b.SyncedAt, &b.Cursor.Seq, &b.Cursor.Message)
 	return b, err
 }
 

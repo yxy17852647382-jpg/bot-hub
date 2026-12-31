@@ -145,17 +145,48 @@ func (m *Manager) History(scope Scope, id string, limit int) ([]Entry, error) {
 	return rows, err
 }
 
-// DailyContext 只取当前会话已送达的日常对话，不带事项概要、内部成果、授权或未发送草稿。
-func (m *Manager) DailyContext(scope Scope, id string) (string, error) {
+// 日常与工作共用已送达历史。优先保留被指定的原文与最近的完整回答，绝不取内部成果。
+func (m *Manager) DailyContext(scope Scope, id, query string) (string, error) {
 	if _, err := m.checkConv(scope, id); err != nil {
 		return "", err
 	}
-	entries, err := m.queryEntries("SELECT "+memoryCols+" FROM session_history WHERE conversation_id=? AND work_id='' AND delivered=1 AND recalled=0 ORDER BY seq DESC LIMIT ?", id, recentWindowLimit)
+	const sqlText = "SELECT " + memoryCols + " FROM session_history WHERE conversation_id=? AND delivered=1 AND recalled=0 "
+	recent, err := m.queryEntries(sqlText+"ORDER BY seq DESC LIMIT ?", id, recentWindowLimit)
+	if err != nil || len(recent) == 0 {
+		return "", err
+	}
+	var hit []Entry
+	if n := parseTurnRef(query); n > 0 {
+		hit, err = m.queryEntries(sqlText+"ORDER BY seq LIMIT 1 OFFSET ?", id, n-1)
+		if err == nil && len(hit) == 0 {
+			return "指定的轮次不可见，请询问对方具体指哪一条。", nil
+		}
+	} else if strings.Contains(query, "第") && strings.ContainsAny(query, "个项种款") {
+		hit, err = m.queryEntries(sqlText+`AND (instr(reply,char(10))>0 OR instr(reply,'、')>0) ORDER BY seq DESC LIMIT 1`, id)
+	} else if len(recent) == recentWindowLimit {
+		for _, key := range Keywords(query) {
+			if len([]rune(key)) < 3 {
+				continue
+			}
+			hit, err = m.queryEntries(sqlText+"AND seq<? AND (instr(lower(request),?)>0 OR instr(lower(reply),?)>0) ORDER BY seq DESC LIMIT 1", id, recent[len(recent)-1].Seq, key, key)
+			break
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	reverseEntries(entries)
-	return bootstrapHistoryJSON(entries, "", 1100), nil
+	var pinned string
+	if len(hit) > 0 {
+		pinned = "【相关原文】" + bootstrapHistoryJSON(hit, "", 5000)
+		for i, entry := range recent {
+			if entry.Seq == hit[0].Seq {
+				recent = append(recent[:i], recent[i+1:]...)
+				break
+			}
+		}
+	}
+	reverseEntries(recent)
+	return pinned + bootstrapHistoryJSON(recent, "", 2400), nil
 }
 
 // LatestWork 只选择本会话已送达且未撤回的最近一项工作。日常交流不改变工作焦点。
@@ -406,31 +437,29 @@ func entrySearchText(e Entry, workID string) string {
 	return e.Decision + " " + e.Request
 }
 
-// 活跃原生会话只补中途新增的对话。群聊额外保留同一事项的最近一条已送达结论，避免其他话题的背景淹没当前指代。
-// 明确问旧轮次时仍走原文回取，不依赖 CLI 内部压缩结果。
-func (m *Manager) Delta(scope Scope, id, work, query string, after float64) (string, error) {
-	if after <= 0 || parseTurnRef(query) > 0 {
+// 已消费位置只和宿主的记录顺序有关，跨进程 resume 同样有效。
+func (m *Manager) HistorySeq(id string) (int64, error) {
+	var n int64
+	err := m.db.QueryRow("SELECT coalesce(max(seq),0) FROM session_history WHERE conversation_id=?", id).Scan(&n)
+	return n, err
+}
+
+func (m *Manager) Delta(scope Scope, id, work, query string, cursor Cursor, through int64) (string, error) {
+	if cursor.Message == "" || parseTurnRef(query) > 0 {
 		return m.Context(scope, id, work, query, 12000)
 	}
 	if _, err := m.checkConv(scope, id); err != nil {
 		return "", err
 	}
-	group := strings.HasSuffix(scope.Source, ":group")
 	entries, err := m.queryEntries(`SELECT `+memoryCols+` FROM session_history WHERE conversation_id=?
-		AND recalled=0 AND (delivered=1 OR ?=0) AND (work_id=? OR (work_id='' AND delivered=1))
-		AND (created_at>? OR (? AND work_id=? AND delivered=1 AND created_at=?))
-		ORDER BY seq DESC LIMIT 12`, id, scope.SharedTopic(), work, after, group, work, after)
+	AND recalled=0 AND delivered=1 AND seq>? AND seq<=? AND message_id<>?
+	AND (work_id=? OR work_id='' OR ?) ORDER BY seq DESC LIMIT 12`,
+		id, cursor.Seq, through, cursor.Message, work, strings.HasPrefix(scope.Source, "personal:"))
 	if err != nil {
 		return "", err
 	}
-	for i := range entries {
-		if entries[i].CreatedAt == after {
-			entries[i].Request = ""
-			entries[i].Reply = truncateRunes(entries[i].Reply, 320)
-		}
-	}
 	reverseEntries(entries)
-	return bootstrapHistoryJSON(entries, work, 1600), nil
+	return bootstrapHistoryJSON(entries, work, 2400), nil
 }
 
 func parseTurnRef(q string) int {

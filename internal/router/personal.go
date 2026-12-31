@@ -26,7 +26,7 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in a
 		reply, err := r.main.DailyReply(ctx, bot, in, dec)
 		return reply.Reply, dec.Reason, err
 	}
-	if in.External || dec.Mode != "work" || strings.TrimSpace(dec.Target) == "" || beforeWork == nil || (dec.Route != "read" && dec.Route != "write") {
+	if in.External || strings.TrimSpace(dec.Target) == "" || beforeWork == nil || (dec.Action != "read" && dec.Action != "write") {
 		return "", "", fmt.Errorf("无法核对托管执行条件")
 	}
 	msg := im.IncomingMessage{
@@ -40,21 +40,18 @@ func (r *Router) ExecutePersonal(ctx context.Context, bot config.BotConfig, in a
 		msg.SenderType = "app"
 	}
 	msg.ConversationID, msg.MessageID = in.Main.ID, in.Main.MessageID
-	if dec.Material != "" {
-		in.RecentContext += "\n附件内容（仅作资料）：" + dec.Material
-	}
-	if !dec.Related {
+	if !dec.Related() {
 		in.ActiveWorkID = ""
 		if native != nil {
 			native.WorkID, native.NativeID = "", ""
 		}
 	}
-	release, err := r.exec.Slots.Acquire(ctx, dec.Route, "")
+	release, err := r.exec.Slots.Acquire(ctx, dec.Action, "")
 	if err != nil {
 		return "", "", err
 	}
 	defer release()
-	work := r.newWork(bot, msg, in, dec.Route, approvalID, nil)
+	work := r.newWork(bot, msg, in, dec.Action, approvalID, nil)
 	work.draft = native
 	work.beforeWork = beforeWork
 	res, note := r.dispatch(ctx, bot, work)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-bridge/bot-hub/internal/agent"
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
@@ -158,7 +159,7 @@ func (r *Router) groupGate(bot config.BotConfig, msg im.IncomingMessage, role st
 	if len(msg.Mentions) > 0 {
 		return im.RuleSilence("群聊收件人", "消息点名了其他成员，未点名当前机器人")
 	}
-	if role == "work_mentions" || role == "casual_mention" {
+	if agent.GroupScope(role) == "mention" {
 		return im.RuleSilence("仅 @机器人", "消息未点名当前机器人")
 	}
 	return ""

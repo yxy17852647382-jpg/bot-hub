@@ -17,7 +17,7 @@ import (
 // RouteTurn 是普通对话和个人托管唯一的意图入口。审批恢复只消费已保存的决定。
 func (r *Router) RouteTurn(ctx context.Context, bot config.BotConfig, in agent.Input) agent.Decision {
 	dec := r.main.Decide(ctx, bot, in)
-	if in.SenderIsBot && (dec.Route != "" || dec.TodoTitle != "") {
+	if in.SenderIsBot && (dec.Intent() != "" || dec.Action == "todo") {
 		thread := ""
 		if in.Main != nil {
 			thread = in.Main.Scope.Thread
@@ -114,14 +114,13 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 		input.Peers = groupCandidates(ctx, t)
 	}
 	dec := r.RouteTurn(ctx, bot, *input)
-	if len(dec.Assignments) > 0 && dec.Route == "read" && dec.Blocked == "" && !dec.Clarify {
+	if len(dec.Assignments) > 0 && dec.Action == "read" && dec.Blocked == "" && dec.Missing == "" {
 		t.msg.Assignments = resolveAssignments(msg, input.Peers, dec.Assignments)
 		if len(t.msg.Assignments) == 0 {
 			dec = agent.Decision{Blocked: "无法唯一确认本群的协作机器人或分工，请核对群内名称后重试。"}
 		} else {
 			// 独立建立协作事项，不能覆盖其他人的工作或继承旧授权。
-			dec.Steer, dec.Related = false, false
-			dec.SelectedWork = ""
+			dec.Ref = "new"
 		}
 	}
 	if ctx.Err() != nil || r.isRecalled(msg.MessageID) {
@@ -130,8 +129,8 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 	}
 
 	// 模型只提议当前会话内的候选编号，不接受任意工作编号，也不能覆盖明确引用。
-	if dec.SelectedWork != "" && dec.SelectedWork != msg.ParentWork && dec.Blocked == "" {
-		target := choices[dec.SelectedWork]
+	if dec.WorkID() != "" && dec.WorkID() != msg.ParentWork && dec.Blocked == "" && (dec.Action == "switch" || !dec.Control()) {
+		target := choices[dec.WorkID()]
 		if target == nil {
 			dec = agent.Decision{Blocked: "无法确认要继续的事项，请引用原消息或指定事项编号。"}
 		} else {
@@ -141,11 +140,10 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 		}
 	}
 	if t.supplement && dec.Outcome == "" {
-		if t.work == nil || t.switched || !dec.Related || dec.Route != t.work.Access || dec.Daily() || dec.Control != "" || dec.TodoTitle != "" || dec.Blocked != "" || dec.Clarify || dec.DeliverFiles || dec.Route == "write" && !input.IsOwner {
+		if t.work == nil || t.switched || !dec.Related() || dec.Action != t.work.Access || dec.Daily() || dec.Control() || dec.Action == "todo" || dec.Blocked != "" || dec.Missing != "" || dec.DeliverFiles || dec.Action == "write" && !input.IsOwner {
 			r.controlReply(ctx, t.client, t.msg, t.review, "无法确认是同一项已授权工作的补充，未追加。请单独发起请求。", !input.IsP2P)
 			return false
 		}
-		dec.Steer = true
 	}
 	t.decision = dec
 	return true
@@ -154,14 +152,14 @@ func (r *Router) decideBotTurn(ctx context.Context, t *botTurn) bool {
 // 普通插话不阻塞在运行中的工作。只有等待过前序或工作有更新才重新判断。
 func (r *Router) waitForWork(ctx context.Context, t *botTurn) bool {
 	bot, msg, turn, existing, dec, review := t.bot, t.msg, t.active, t.work, t.decision, t.review
-	if dec.Control != "" {
+	if dec.Control() {
 		return true
 	}
-	if dec.Route == "" || dec.Daily() || dec.Blocked != "" {
+	if dec.Action == "" || dec.Daily() || dec.Action == "todo" || dec.Blocked != "" {
 		r.detachTurn(turn)
 		return true
 	}
-	if dec.Related && existing != nil {
+	if dec.Related() && existing != nil {
 		r.bindWork(turn, existing.WorkID)
 	}
 	if !r.stage(msg, msg.ParentWork, "waiting") {
@@ -194,39 +192,38 @@ func (r *Router) waitForWork(ctx context.Context, t *botTurn) bool {
 	} else {
 		t.work = r.conversationWork(bot, msg, t.input.Main.ID)
 	}
-	if t.work != nil && t.work.TakenOver && dec.TodoTitle == "" {
+	if t.work != nil && t.work.TakenOver && dec.Action != "todo" {
 		review.Status, review.Note = "silent", im.RuleSilence("Orca 接管", "当前事项已接管")
 		return false
 	}
 	// 已选定的普通只读工作由执行器加载最新增量，避免同一问题重复路由。
-	needsPlan := existing == nil || dec.Route == "write" || dec.Steer || t.supplement
+	needsPlan := existing == nil || dec.Action == "write" || t.supplement
 	if (waited || existing != nil && t.work.UpdatedAt != existing.UpdatedAt) && needsPlan {
 		t.input.Choices = ""
 		if !r.loadProgress(t) {
 			return false
 		}
 		// 同一条消息更新进度，不重复计算机器人之间的回复次数。
-		next := r.main.Decide(ctx, bot, t.input)
+		next := r.main.Recheck(ctx, bot, t.input)
 		if ctx.Err() != nil || r.isRecalled(msg.MessageID) {
 			review.Status, review.Note = "cancelled", "重判期间任务已取消或消息已撤回"
 			return false
 		}
-		next.DeliverFiles = next.DeliverFiles && dec.DeliverFiles
-		if next.Route == "write" && dec.Route != "write" {
-			next = agent.Decision{Blocked: "当前请求只获准读取，未自动升级写入。"}
+		if next.Action != "" && (next.Action != dec.Action && !(dec.Action == "write" && next.Action == "read") && !next.Daily() ||
+			next.WorkID() != "" || len(next.Assignments) > 0 || next.DeliverFiles && !dec.DeliverFiles ||
+			existing != nil && next.Action == dec.Action && dec.Related() != next.Related() ||
+			t.supplement && (!next.Related() || next.Action != dec.Action || next.Missing != "" || next.DeliverFiles)) {
+			next = agent.Decision{Blocked: "排队期间任务目标或权限发生变化，未执行，请确认后再发。"}
 		}
-		if t.supplement && next.Outcome == "" && (!next.Related || next.Route != dec.Route || next.Control != "" || next.TodoTitle != "" || next.SelectedWork != "" || next.Clarify || next.Daily()) {
-			next = agent.Decision{Blocked: "排队期间原工作发生变化，补充没有执行，请确认后再发。"}
-		}
-		if dec.Route == "write" && next.Outcome == "failed" && next.Blocked == "" {
+		if dec.Action == "write" && next.Outcome == "failed" && next.Blocked == "" {
 			next = agent.Decision{Blocked: "前序状态已变更，未自动执行写入，请确认后重试。"}
 		}
 		t.decision = next
 	}
-	if t.decision.Route == "write" {
-		if strings.TrimSpace(t.decision.Target) == "" || t.decision.Clarify {
+	if t.decision.Action == "write" {
+		if strings.TrimSpace(t.decision.Target) == "" || t.decision.Missing != "" {
 			t.decision.Blocked = "写入目标不确定，未自动执行写入。"
-		} else if t.decision.Related && t.work != nil && (t.work.Status == "cancelled" || t.work.Status == "failed") {
+		} else if t.decision.Related() && t.work != nil && (t.work.Status == "cancelled" || t.work.Status == "failed") {
 			t.decision.Blocked = "关联事项已取消或失败，未自动执行写入。"
 		}
 	}
@@ -236,15 +233,15 @@ func (r *Router) waitForWork(ctx context.Context, t *botTurn) bool {
 func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.IncomingMessage) {
 	bot, msg, turn, client := t.bot, t.msg, t.active, t.client
 	input, dec, existing, review := t.input, t.decision, t.work, t.review
-	if msg.Recovered && (dec.DeliverFiles || dec.Route == "write" || dec.TodoTitle != "" || dec.Control != "") {
+	if msg.Recovered && (dec.DeliverFiles || dec.Action == "write" || dec.Action == "todo" || dec.Control()) {
 		review.Status, review.Note = "cancelled", "服务重启后不重放变更、文件回传或控制请求，请重新确认"
 		return
 	}
-	if dec.Control != "" {
-		if dec.Control != "new_topic" {
+	if dec.Control() {
+		if dec.Action != "new_topic" {
 			r.detachTurn(turn)
 		}
-		r.controlReply(ctx, client, msg, review, r.handleControl(bot, msg, turn, dec.Control, dec.ControlID), !input.IsP2P)
+		r.controlReply(ctx, client, msg, review, r.handleControl(bot, msg, turn, dec.Action, dec.WorkID()), !input.IsP2P)
 		return
 	}
 	if dec.Outcome != "" {
@@ -254,7 +251,7 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 	if dec.Outcome == "silent" {
 		review.Route = dec.SilentIntent
 	}
-	if dec.TodoTitle != "" {
+	if dec.Action == "todo" {
 		r.replyTodo(ctx, t)
 		return
 	}
@@ -276,7 +273,7 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 		}
 		return
 	}
-	if dec.Route == "" {
+	if dec.Action == "" {
 		if dec.Outcome == "" {
 			review.Note = "分类未返回有效结果"
 		}
@@ -294,10 +291,10 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 	if existing != nil && existing.Status == "running" {
 		// 等待其他成员时，新的实际工作独立执行，不能改写正在等候的事项。
 		if groups, e := r.store.GroupWorks("", "", existing.WorkID); e != nil || len(groups) > 0 {
-			dec.Related = false
+			dec.Ref = "new"
 		}
 	}
-	if !dec.Related {
+	if !dec.Related() {
 		existing = nil
 		r.bindWork(turn, "")
 	}
@@ -317,7 +314,7 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 	msg.WorkTarget = r.RedactReviewText(dec.Target)
 	msg.DeliverFiles = dec.DeliverFiles
 
-	access, reason, title := dec.Route, dec.Reason, dec.Title
+	access, reason, title := dec.Action, dec.Reason, dec.Title
 	reason = fmt.Sprintf("主模型 %s（%s） · %s", formatModelLabel(bot.RouterAgent, bot.RouterModel, bot.RouterEffort, bot.RouterFast), input.Main.State, reason)
 	if (access != "read" && access != "write") || (access == "write" && !bot.EnableWrite) || (access == "read" && !bot.EnableRead) {
 		return
@@ -331,9 +328,6 @@ func (r *Router) finishBotTurn(ctx context.Context, t *botTurn, batch []im.Incom
 			note = "主会话选中之前的事项"
 		}
 		reason = strings.TrimSpace(note + " " + reason)
-	}
-	if dec.Material != "" {
-		input.RecentContext += "\n附件内容（仅作资料）：" + dec.Material
 	}
 	if access == "write" && !input.IsOwner {
 		if r.stage(msg, workID, "approval") {

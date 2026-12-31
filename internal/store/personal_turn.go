@@ -185,11 +185,19 @@ func (s *Store) StartPersonalWork(d *PersonalDraft, engine, modelLabel string) e
 
 // 已发起正式写入审批即可展示，历史读取仍需有实际执行结果。只补编号，不恢复任务。
 func (s *Store) linkPreviousPersonalWork() error {
+	// 只迁移已入队的旧计划，原写入仍须匹配原单，不赋予任何自动发送资格。
+	if _, err := s.db.Exec(`UPDATE personal_drafts SET plan_json=json_set(plan_json,'$.Decision.Action',
+	CASE WHEN route_kind='casual' THEN 'daily' ELSE route_kind END)
+	WHERE status IN ('queued','routing','working','awaiting_write','writing') AND route_kind IN ('read','write','casual')
+	AND json_valid(plan_json) AND json_extract(plan_json,'$.Decision.Action') IS NULL
+	AND json_extract(plan_json,'$.Decision.Route')=CASE WHEN route_kind='casual' THEN 'read' ELSE route_kind END`); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`UPDATE personal_drafts AS d SET work_id='P-' || substr(draft_id,3)
 		WHERE source_ms>0 AND work_id='' AND draft_id GLOB 'D-*' AND is_external=0
 		AND mode!='todo' AND json_valid(plan_json)
-		AND json_extract(plan_json,'$.Decision.Personal')=1 AND json_extract(plan_json,'$.Decision.Mode')='work' AND json_extract(plan_json,'$.Decision.Target')<>''
-		AND json_extract(plan_json,'$.Decision.Route')=route_kind
+		AND json_extract(plan_json,'$.Decision.Personal')=1 AND json_extract(plan_json,'$.Decision.Target')<>''
+		AND json_extract(plan_json,'$.Decision.Action')=route_kind
 		AND json_extract(plan_json,'$.Decision.Blocked')=''
 		AND ((route_kind='read' AND draft_text<>'') OR (route_kind='write' AND EXISTS (
 			SELECT 1 FROM approvals a WHERE a.action_id=d.write_id AND a.bot_id=d.bot_id

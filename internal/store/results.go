@@ -5,10 +5,15 @@ import (
 	"unicode"
 
 	"github.com/agent-bridge/bot-hub/internal/im"
+	"github.com/agent-bridge/bot-hub/internal/session"
 )
 
 // WorkResults 只向同一执行身份返回本事项内部成果。话题中的其他参与者只能承接已公开的结论。
 func (s *Store) WorkResults(bot, chat, actor, work, query string, owner bool) (string, error) {
+	return s.WorkResultsSince(bot, chat, actor, work, query, owner, "", session.Cursor{}, 0)
+}
+
+func (s *Store) WorkResultsSince(bot, chat, actor, work, query string, owner bool, conv string, cursor session.Cursor, through int64) (string, error) {
 	if work == "" || actor == "" {
 		return "", nil
 	}
@@ -23,10 +28,12 @@ func (s *Store) WorkResults(bot, chat, actor, work, query string, owner bool) (s
 	}
 	rows, err := s.db.Query(`WITH visible AS (
         SELECT created_at,route,work_result,row_number() OVER(ORDER BY created_at DESC,rowid DESC) n
-        FROM conversation_turns WHERE bot_id=? AND chat_id=? AND sender_open_id=? AND work_id=? AND is_owner=?
+        FROM conversation_turns t WHERE bot_id=? AND chat_id=? AND sender_open_id=? AND work_id=? AND is_owner=?
+        AND (?='' OR EXISTS (SELECT 1 FROM session_history h WHERE h.conversation_id=? AND h.work_id=t.work_id
+          AND h.message_id=t.trigger_message_id AND h.message_id<>? AND h.seq>? AND h.seq<=? AND h.recalled=0))
         AND in_context=1 AND work_result<>'' AND status IN ('done','failed','cancelled')
     ) SELECT route,work_result FROM visible WHERE n<=3 OR (?<>'' AND instr(work_result,?)>0)
-    ORDER BY n<=1 DESC, instr(work_result,?)>0 DESC, n LIMIT 5`, bot, chat, actor, work, owner, needle, needle, needle)
+    ORDER BY n<=1 DESC, instr(work_result,?)>0 DESC, n LIMIT 5`, bot, chat, actor, work, owner, cursor.Message, conv, cursor.Message, cursor.Seq, through, needle, needle, needle)
 	if err != nil {
 		return "", err
 	}
@@ -59,7 +66,7 @@ func (s *Store) WorkResults(bot, chat, actor, work, query string, owner bool) (s
 func (s *Store) PersonalWorkResult(bot, chat, actor, work string) (string, error) {
 	var text string
 	err := s.db.QueryRow(`SELECT coalesce((SELECT analysis_summary FROM personal_drafts WHERE
-    bot_id=? AND chat_id=? AND sender_open_id=? AND work_id=? AND is_owner=? AND is_external=0 AND status='sent'
+    bot_id=? AND chat_id=? AND sender_open_id=? AND work_id=? AND is_external=0 AND status='sent'
     AND sent_text=draft_text AND sent_text<>'' ORDER BY updated_at DESC LIMIT 1),'')`, bot, chat, actor, work).Scan(&text)
 	if err != nil || text == "" {
 		return "", err

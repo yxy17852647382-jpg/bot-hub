@@ -276,6 +276,8 @@ func (r *Router) executeWorkTurn(
 		}
 		work.in.Text = "仅核对分给自己的部分，不代发消息。" + msg.WorkTarget
 	}
+	var binding session.Binding
+	work.binding = &binding
 	res, workNote := r.dispatch(ctx, bot, work)
 	release()
 	release = nil
@@ -408,6 +410,9 @@ func (r *Router) executeWorkTurn(
 			return
 		}
 	}
+	if _, permitted := r.canDeliver(bot, client, msg); !permitted {
+		return
+	}
 	sentMID, sendErr := r.replyHelper(ctx, client, msg, replyText, msg.ChatType != "p2p")
 	record.SentMessageID, record.RepliedAt = sentMID, deliveryTime(sendErr)
 	if sendErr != nil && execStatus == "done" {
@@ -420,6 +425,15 @@ func (r *Router) executeWorkTurn(
 	record.Note = formatExecutionNote(access, workModelLabel, routeNote, commitExtra)
 	if err := r.store.UpdateWorkTurnDelivery(record); err != nil {
 		log.Printf("事项 %s 投递状态未确认，不重跑工作：%v", item.WorkID, err)
+		return
+	}
+	if binding.NativeID != "" && record.Status == "done" && ctx.Err() == nil && !r.isRecalled(msg.MessageID) {
+		if err := r.store.Sessions.SaveBinding(binding); err != nil {
+			log.Printf("保存原生绑定失败：%v", err)
+		}
+	}
+	if record.Status == "done" && approvalID == "" {
+		r.deliverMeme(ctx, bot, client, msg, work.base, replyText, res.MemeSearch)
 	}
 }
 

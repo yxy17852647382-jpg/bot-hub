@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
-	"github.com/agent-bridge/bot-hub/internal/feishu"
+	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/agent-bridge/bot-hub/internal/store"
@@ -54,7 +54,7 @@ func (r *Router) replyTodo(ctx context.Context, turn *botTurn) {
 	}
 	t, err := r.store.CreateTodo(store.Todo{
 		BotID:            bot.BotID,
-		Title:            dec.TodoTitle,
+		Title:            dec.Title,
 		Priority:         dec.Priority,
 		SourceChatID:     msg.ChatID,
 		SourceChatName:   chatName,
@@ -86,23 +86,19 @@ func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMess
 		return
 	}
 	t0 := time.Now()
-	memes := r.cfg.MemesSnapshot()
-	botMemesOn := memes.Enabled
-	if bot.MemesEnabled != nil {
-		botMemesOn = *bot.MemesEnabled
+	current, permitted := r.canDeliver(bot, client, msg)
+	if !permitted {
+		review.Status, review.Note = "cancelled", "会话接收范围已变化"
+		return
 	}
-	allowMeme := dec.Social && botMemesOn && client != nil && !input.SenderIsBot
+	input.GroupRole = current.GroupFor(msg.ChatID).Role
 	input.Text = cleanText
 	answer, err := r.main.DailyReply(ctx, bot, input, dec)
-	fresh, active := r.cfg.BotByID(bot.BotID)
-	changed := !active || !fresh.IsEnabled() || fresh.AppID != bot.AppID || fresh.RoleKey() != bot.RoleKey() ||
-		!r.cfg.PolicySnapshot().Enabled || (!isP2P && fresh.GroupFor(msg.ChatID).Role != input.GroupRole)
-	if ctx.Err() != nil || r.isRecalled(msg.MessageID) || changed {
+	if _, ok := r.canDeliver(bot, client, msg); ctx.Err() != nil || !ok {
 		review.Status, review.Note = "cancelled", "执行期间任务已取消、消息已撤回或配置已变化"
 		return
 	}
 	reply := answer.Reply
-	memeQuery := answer.MemeQuery
 	status := "done"
 	execExtra := ""
 	if err != nil {
@@ -120,37 +116,13 @@ func (r *Router) replyDaily(ctx context.Context, t *botTurn, msg im.IncomingMess
 		status = "failed"
 		execExtra = fmt.Sprintf("消息回发失败：%v", sendErr)
 	}
-	// 只有获准的真人社交互动可以附图。
-	if status == "done" && allowMeme && memeQuery != "" {
-		memeCfg := config.Config{
-			Memes: memes,
-			Proxy: r.cfg.ProxySnapshot(),
-		}
-		if strings.TrimSpace(bot.MemeStrategy) != "" {
-			memeCfg.Memes.Strategy = bot.MemeStrategy
-		}
-		if bot.MemeWeights != nil {
-			if bot.MemeWeights.Local > 0 {
-				memeCfg.Memes.LocalWeight = bot.MemeWeights.Local
-			}
-			if bot.MemeWeights.Memecub > 0 {
-				memeCfg.Memes.OnlineWeight = bot.MemeWeights.Memecub
-			}
-		}
-		memeDir := filepath.Join(r.cfg.Service.BotHubRoot, "memes")
-		if meme := feishu.PickMemeSmart(ctx, &memeCfg, memeDir, filepath.Join(r.cfg.RuntimeDir(), "meme-cache"), memeQuery); meme != nil {
-			if _, upErr := client.UploadAndSendImage(ctx, meme.Path, msg.MessageID, msg.ChatID, false); upErr == nil {
-				tag := fmt.Sprintf("已附发表情包（%s）", memeQuery)
-				if execExtra != "" {
-					execExtra += " · " + tag
-				} else {
-					execExtra = tag
-				}
-			}
-		}
-	}
 	if status == "done" {
-		r.rememberTurn(bot, msg, "", cleanText, reply, sendErr == nil)
+		r.rememberTurn(bot, msg, "", cleanText, reply, true)
+		t.active.releaseRoute()
+		source := executor.RunRequest{Engine: bot.ReadAgent, Model: bot.ReadModel, Effort: bot.ReadEffort, Fast: bot.ReadFast}
+		if r.deliverMeme(ctx, bot, client, msg, source, reply, answer.MemeSearch) {
+			execExtra = "已附发表情包"
+		}
 	}
 	answerLabel := formatModelLabel(bot.ReadAgent, bot.ReadModel, bot.ReadEffort, bot.ReadFast)
 	if err := r.saveTurn(store.MessageRecord{

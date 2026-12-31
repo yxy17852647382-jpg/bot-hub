@@ -13,7 +13,7 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
-// 按收信顺序登记。分类并行；进度、停止和无关闲聊免等待，工作按事项/同发起人及有效引用绑定前序。
+// 按收信顺序登记。同一会话按顺序分流，长工作只让有关联的后续工作等待。
 type activeTurn struct {
 	conv   string
 	queued bool
@@ -23,6 +23,7 @@ type activeTurn struct {
 	detached                                         bool
 	cancel                                           context.CancelFunc
 	done                                             chan struct{}
+	routed                                           chan struct{}
 }
 
 func (r *Router) beginTurn(ctx context.Context, msg im.IncomingMessage, batchIDs ...string) (context.Context, *activeTurn, func()) {
@@ -38,6 +39,7 @@ func (r *Router) beginTurn(ctx context.Context, msg im.IncomingMessage, batchIDs
 		batch:   batchIDs,
 		cancel:  cancel,
 		done:    make(chan struct{}),
+		routed:  make(chan struct{}),
 	}
 	r.runMu.Lock()
 	r.turns = append(r.turns, t)
@@ -47,9 +49,53 @@ func (r *Router) beginTurn(ctx context.Context, msg im.IncomingMessage, batchIDs
 		cancel()
 		r.runMu.Lock()
 		r.turns = slices.DeleteFunc(r.turns, func(other *activeTurn) bool { return other == t })
+		t.releaseRoute()
 		close(t.done)
 		r.runMu.Unlock()
 	}
+}
+
+// 同一会话先决定上一条的性质。日常在送达并写入历史后放行，长工作分流后即放行。
+func (t *activeTurn) releaseRoute() {
+	select {
+	case <-t.routed:
+	default:
+		close(t.routed)
+	}
+}
+
+func (r *Router) waitPreviousRoute(ctx context.Context, t *activeTurn) error {
+	r.runMu.Lock()
+	var pending []<-chan struct{}
+	for _, other := range r.turns {
+		if other == t {
+			break
+		}
+		if other.bot == t.bot && other.chat == t.chat && turnDependsOn(t, other) {
+			select {
+			case <-other.routed:
+			default:
+				pending = append(pending, other.routed)
+			}
+		}
+	}
+	r.runMu.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
+	done, err := session.BeginWait(ctx, "session")
+	if err != nil {
+		return err
+	}
+	defer done()
+	for _, prev := range pending {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-prev:
+		}
+	}
+	return nil
 }
 
 func (r *Router) waitTurnWithState(ctx context.Context, t *activeTurn) (ok, waited bool) {

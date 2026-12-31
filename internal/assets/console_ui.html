@@ -1036,12 +1036,6 @@
   .lane-controls .field-row { padding: 8px 0; }
   .lane-controls .field-row > span:first-child { font-size: 12.5px; color: var(--ink-2); font-weight: 500; white-space: nowrap; }
   .lane-controls select { width: 100%; max-width: 100%; height: 36px; }
-  .ratio-bar {
-    height: 6px; border-radius: 99px; background: #e0f2fe; overflow: hidden; margin-top: 7px;
-  }
-  .ratio-bar-fill {
-    height: 100%; background: var(--emerald); border-radius: 99px; transition: width 180ms var(--ease);
-  }
   .text-box {
     background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: var(--radius-md);
     padding: 12px 14px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; color: var(--ink);
@@ -2056,8 +2050,8 @@
                     <option value="draft_todo">全部 · 草稿 + 待办</option>
                     <option value="auto_reply">全部 · 自动回复</option>
                   </select>
-                  <div class="def-casual-wrap" id="pc-def-dm-casual-wrap" title="默认开启或关闭私聊闲聊；指定联系人模式下作为新增时的默认勾选">
-                    <span>默认闲聊</span>
+                  <div class="def-casual-wrap" id="pc-def-dm-casual-wrap" title="默认允许私聊轻松表达；指定联系人模式下作为新增时的默认勾选">
+                    <span>默认轻松表达</span>
                     <label class="switch"><input id="pc-def-dm-casual" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                   </div>
                 </div>
@@ -2077,8 +2071,8 @@
                     <option value="draft_todo">全部 · 草稿 + 待办</option>
                     <option value="auto_reply">全部 · 自动回复</option>
                   </select>
-                  <div class="def-casual-wrap" id="pc-def-group-casual-wrap" title="默认开启或关闭群聊 @我 闲聊；指定群聊模式下作为新增时的默认勾选">
-                    <span>默认闲聊</span>
+                  <div class="def-casual-wrap" id="pc-def-group-casual-wrap" title="默认允许群聊 @我 时轻松表达；指定群聊模式下作为新增时的默认勾选">
+                    <span>默认轻松表达</span>
                     <label class="switch"><input id="pc-def-group-casual" type="checkbox" onchange="autoSavePersonalConfig()"><span class="slider"></span></label>
                   </div>
                 </div>
@@ -2464,8 +2458,8 @@
                     <option value="all_human_and_bots">监听所有（免 @）</option>
                     <option value="ignore">屏蔽</option>
                   </select>
-                  <div class="def-casual-wrap" title="新拉入群默认是否开启闲聊（默认关闭，不影响正常问候和知识问答）">
-                    <span>默认闲聊</span>
+                  <div class="def-casual-wrap" title="开启后允许轻松措辞和配图。关闭仅抑制纯接梗，问候、问答和工作仍正常处理。">
+                    <span>默认轻松表达</span>
                     <label class="switch">
                       <input id="cfg-def-casual" type="checkbox" onchange="onDefaultGroupChange('casual')">
                       <span class="slider"></span>
@@ -2515,39 +2509,9 @@
               </div>
 
               <div class="card">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:8px">
-                    <div class="card-title" style="margin:0">表情包斗图</div>
-                    <span class="info-tip tip-left" data-tip="针对当前选中的机器人，仅对开启表情包的闲聊群生效，纯工作群不触发">i</span>
-                  </div>
-                  <span id="status-memes" class="save-status">✓ 已生效</span>
-                </div>
-                <div class="field-row">
-                  <span>允许发表情包</span>
-                  <label class="switch"><input id="cfg-meme-on" type="checkbox" onchange="autoSaveBotPrefs()"><span class="slider"></span></label>
-                </div>
-                <div class="field-row">
-                  <span>抽图策略</span>
-                  <select id="cfg-meme-strategy" style="width:170px" onchange="autoSaveBotPrefs()">
-                    <option value="weighted">加权抽样（推荐）</option>
-                    <option value="round_robin">交替轮询</option>
-                    <option value="fallback">优先本地</option>
-                  </select>
-                </div>
-                <div class="field-row" style="align-items:flex-start;flex-direction:column;gap:6px">
-                  <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:10px">
-                    <span style="font-size:12.5px;color:var(--ink-2);font-weight:500">本地 : 在线权重</span>
-                    <div style="display:flex;gap:6px;align-items:center">
-                      <input id="cfg-w-local" type="text" style="width:54px;text-align:center;padding:5px 8px" value="3" oninput="updateMemeRatioPreview();scheduleAutoSaveBotPrefs()">
-                      <span style="color:var(--ink-3);font-weight:600">:</span>
-                      <input id="cfg-w-memecub" type="text" style="width:54px;text-align:center;padding:5px 8px" value="1" oninput="updateMemeRatioPreview();scheduleAutoSaveBotPrefs()">
-                    </div>
-                  </div>
-                  <div style="width:100%">
-                    <div style="font-size:11.5px;color:var(--ink-3)" id="meme-ratio-preview">本地 75% · 在线 25%</div>
-                    <div class="ratio-bar"><div id="meme-ratio-fill" class="ratio-bar-fill" style="width:75%"></div></div>
-                  </div>
-                </div>
+                <div class="card-title">表达方式</div>
+                <p class="card-desc">私聊允许轻松表达。群聊按每个群的「轻松表达」设置执行，接收范围由群策略决定。</p>
+                <p class="card-desc">日常、读取和写入都遵守当前语气。适合配图时由执行模型检索并选图。可在环境设置中管理图源。</p>
               </div>
             </div>
           </div>
@@ -2725,7 +2689,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.35</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.36</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -2797,8 +2761,9 @@
           <div class="card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
               <div style="display:flex;align-items:center;gap:8px">
-                <div class="card-title" style="margin:0">在线表情包图源（可选）</div>
-                <span class="info-tip tip-left" data-tip="选择一个在线图源与本地图库 ~/.bot-hub/memes/ 配合使用。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情、接口盒子填入你自己的 API Key 后即可生效">i</span>
+                <div class="card-title" style="margin:0">表情包图源</div>
+                <span id="meme-provider-badge" class="badge"></span>
+                <span class="info-tip tip-left" data-tip="优先匹配本地图库 ~/.bot-hub/memes/，选择仅本地时不联网。选择在线图源后，本地没有匹配时仅用通用词检索。MemeCub 支持免 Key 公共搜索；KLIPY、搜狗表情、接口盒子填入你自己的 API Key 后即可生效">i</span>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button type="button" id="btn-clear-meme-key" class="btn" onclick="clearMemeKey()">清除当前密钥</button>
@@ -2807,8 +2772,9 @@
             </div>
             <div class="meme-provider-grid">
               <div>
-                <div class="field-label">当前在线图源</div>
+                <div class="field-label">配图来源</div>
                 <select id="cfg-meme-provider" onchange="onMemeProviderChange()">
+                  <option value="local">仅本地图片</option>
                   <option value="memecub">MemeCub（免费公共源）</option>
                   <option value="klipy">KLIPY（无水印贴纸 / GIF）</option>
                   <option value="ruseo">搜狗表情（Ruseo API）</option>
@@ -3248,7 +3214,7 @@
           </select>
         </div>
         <div class="def-casual-wrap" style="height:36px">
-          <span>支持闲聊</span>
+          <span>轻松表达</span>
           <label class="switch"><input id="pc-picker-casual" type="checkbox"><span class="slider"></span></label>
         </div>
       </div>
@@ -3293,7 +3259,6 @@ let todosCache = [];
 let editingTodoId = "";
 const botTabFilter = { messages: "", approvals: "", todos: "", works: "" };
 const statusTimers = {};
-let memeSaveTimer = null;
 
 // OpenBot-inspired plush felt/fuzzy 3D geometric bot avatars (12 presets)
 const BOT_AVATAR_PRESETS = [
@@ -5737,7 +5702,6 @@ function renderBotSwitcher() {
 
 let botProfileEditing = false;
 let botSubTab = "models";
-let botPrefsSaveTimer = null;
 
 // 未保存的角色按机器人暂存在本页，切换标签或机器人时保留。
 const botRoleDrafts = new Map();
@@ -5905,43 +5869,22 @@ function applyBotPrefsFromObj(bot) {
   }
   const ttlEl = document.getElementById("cfg-sys-ttl");
   if (ttlEl) ttlEl.value = Math.max(1, Math.round(Number(bot.action_ttl_seconds || 86400) / 3600));
-  const mOn = document.getElementById("cfg-meme-on");
-  if (mOn) mOn.checked = !!bot.memes_enabled;
-  const mStrat = document.getElementById("cfg-meme-strategy");
-  if (mStrat) mStrat.value = bot.meme_strategy || "weighted";
-  const w = bot.meme_weights || {};
-  const wl = document.getElementById("cfg-w-local");
-  if (wl) wl.value = w.local ?? 3;
-  const wm = document.getElementById("cfg-w-memecub");
-  if (wm) wm.value = w.memecub ?? 1;
-  updateMemeRatioPreview();
-}
-
-function scheduleAutoSaveBotPrefs() {
-  clearTimeout(botPrefsSaveTimer);
-  botPrefsSaveTimer = setTimeout(() => autoSaveBotPrefs(), 350);
 }
 
 async function autoSaveBotPrefs() {
   const bot = getCurrentBotObj();
   if (!bot) return;
-  updateMemeRatioPreview();
   flashSaveStatus("models", "保存中…", "saving");
   try {
     const scopes = Array.from(document.querySelectorAll(".cfg-wf-scope"))
       .filter(cb => cb.checked)
       .map(cb => cb.value);
-    const wl = Math.max(1, parseInt((document.getElementById("cfg-w-local") || {}).value, 10) || 1);
-    const wm = Math.max(1, parseInt((document.getElementById("cfg-w-memecub") || {}).value, 10) || 1);
     const notifyCardOn = !!((document.getElementById("cfg-sys-notify-card") || {}).checked);
     const updatedBot = Object.assign({}, bot, {
       work_footer_scopes: scopes,
       notify_owner_dm: notifyCardOn,
       send_approval_card: notifyCardOn,
       action_ttl_seconds: Math.max(1, Number((document.getElementById("cfg-sys-ttl") || {}).value || 24)) * 3600,
-      memes_enabled: !!((document.getElementById("cfg-meme-on") || {}).checked),
-      meme_strategy: ((document.getElementById("cfg-meme-strategy") || {}).value || "weighted"),
-      meme_weights: { local: wl, memecub: wm },
     });
     const res = await api("/api/bots/save", { method: "POST", body: JSON.stringify({ bot: updatedBot }) });
     if (configCache && res && Array.isArray(res.bots)) {
@@ -5950,7 +5893,6 @@ async function autoSaveBotPrefs() {
     flashSaveStatus("models", "✓ 已生效");
     flashSaveStatus("work-footer", "✓ 已生效");
     flashSaveStatus("prefs", "✓ 已生效");
-    flashSaveStatus("memes", "✓ 已生效");
   } catch (e) {
     flashSaveStatus("models", "保存失败", "err");
     toast("保存失败：" + e.message);
@@ -6319,26 +6261,6 @@ function applyModelDropdownsFromConfig() {
   updateCapabilityVisualState();
 }
 
-function renderSocialBoundGroupsHint() {}
-
-function updateMemeRatioPreview() {
-  const wl = Math.max(1, parseInt((document.getElementById("cfg-w-local") || {}).value, 10) || 1);
-  const wm = Math.max(1, parseInt((document.getElementById("cfg-w-memecub") || {}).value, 10) || 1);
-  const strat = (document.getElementById("cfg-meme-strategy") || {}).value || "weighted";
-  const pctLocal = Math.round((wl / (wl + wm)) * 100);
-  const pctOnline = 100 - pctLocal;
-  const labelEl = document.getElementById("meme-ratio-preview");
-  const fillEl = document.getElementById("meme-ratio-fill");
-  if (labelEl) {
-    if (strat === "round_robin") labelEl.textContent = "交替轮询：本地图库 50% · 在线搜图 50%";
-    else if (strat === "fallback") labelEl.textContent = "顺序兜底：优先查本地表情库";
-    else labelEl.textContent = `按权重抽样：本地图库 ${pctLocal}% · 在线搜图 ${pctOnline}%`;
-  }
-  if (fillEl) {
-    fillEl.style.width = (strat === "round_robin" ? 50 : (strat === "fallback" ? 100 : pctLocal)) + "%";
-  }
-}
-
 async function loadGroupsView() {
   await loadModelsView();
 }
@@ -6535,12 +6457,20 @@ const memeSecrets = {
 function updateMemeProviderBadge() {
   const p = document.getElementById("cfg-meme-provider").value;
   const badge = document.getElementById("meme-provider-badge");
-  if (!badge || !memeSecrets[p]) return;
+  if (!badge) return;
+  const clear = document.getElementById("btn-clear-meme-key");
+  clear.hidden = p === "local";
+  if (p === "local") {
+    clear.disabled = true;
+    badge.textContent = "仅本地";
+    badge.className = "badge badge-green";
+    return;
+  }
+  if (!memeSecrets[p]) return;
   const field = document.getElementById(memeSecrets[p][0]);
   const clearing = field.dataset.clear === "1" && !field.value.trim();
   const hasKey = !!field.value.trim() || (field.dataset.saved === "1" && !clearing);
   const ok = hasKey && (p !== "apihz" || !!document.getElementById("cfg-meme-apihz-id").value.trim());
-  const clear = document.getElementById("btn-clear-meme-key");
   clear.disabled = field.dataset.saved !== "1";
   clear.textContent = clearing ? "撤销清除" : "清除当前密钥";
   badge.textContent = clearing ? "保存后清除" : ok ? "已配置" : p === "memecub" ? "免 Key 可用" : p === "apihz" ? "需填 ID 与 Key" : "需填 API Key";
@@ -6549,6 +6479,7 @@ function updateMemeProviderBadge() {
 
 function clearMemeKey() {
   const p = document.getElementById("cfg-meme-provider").value;
+  if (!memeSecrets[p]) return;
   const field = document.getElementById(memeSecrets[p][0]);
   field.value = "";
   field.dataset.clear = field.dataset.clear === "1" ? "0" : "1";
@@ -6589,7 +6520,7 @@ async function saveOnlineMemeProviders() {
       renderOnlineMemeProviderStatus(res.memes);
     }
     flashSaveStatus("deps", "✓ 已生效");
-    toast("在线表情包图源配置已保存");
+    toast("表情包图源配置已保存");
   } catch (e) {
     flashSaveStatus("deps", "保存失败", "err");
     toast("保存失败：" + e.message);
@@ -7688,7 +7619,7 @@ function renderGroupsTable(groups) {
     <thead><tr>
       <th>群聊</th>
       <th style="width:230px">监听方式</th>
-      <th style="width:108px;text-align:center">支持闲聊</th>
+      <th style="width:108px;text-align:center">轻松表达</th>
       <th style="width:68px;text-align:center">操作</th>
     </tr></thead>
     <tbody id="groups-tbody">${groups.map((g, idx) => {
@@ -7861,33 +7792,6 @@ async function syncFeishuGroups() {
     toast("同步失败：" + e.message);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "同步飞书群"; }
-  }
-}
-
-function scheduleAutoSaveMemes() {
-  clearTimeout(memeSaveTimer);
-  memeSaveTimer = setTimeout(() => autoSaveMemes(), 400);
-}
-
-async function autoSaveMemes() {
-  updateMemeRatioPreview();
-  flashSaveStatus("memes", "保存中…", "saving");
-  try {
-    const wl = Math.max(1, parseInt(document.getElementById("cfg-w-local").value, 10) || 1);
-    const wm = Math.max(1, parseInt(document.getElementById("cfg-w-memecub").value, 10) || 1);
-    await api("/api/config/memes", {
-      method: "POST",
-      body: JSON.stringify({
-        enabled: document.getElementById("cfg-meme-on").checked,
-        strategy: document.getElementById("cfg-meme-strategy").value,
-        providers: ["local", "memecub"],
-        weights: { local: wl, memecub: wm },
-      }),
-    });
-    flashSaveStatus("memes", "✓ 已自动生效");
-  } catch (e) {
-    flashSaveStatus("memes", "保存失败", "err");
-    toast("保存失败：" + e.message);
   }
 }
 
@@ -9070,7 +8974,7 @@ function renderPersonalRulesTable(chatType, rules, bots, botPresence) {
     <thead><tr>
       <th>${chatType === "group" ? "群聊" : "联系人"}</th>
       <th style="width:196px">处理模式</th>
-      <th style="width:110px;text-align:center">支持闲聊</th>
+      <th style="width:110px;text-align:center">轻松表达</th>
       <th style="width:84px;text-align:right">操作</th>
     </tr></thead>
     <tbody>${overrides.map(r => {
@@ -9105,7 +9009,7 @@ function renderPersonalRulesTable(chatType, rules, bots, botPresence) {
           </select>
         </td>
         <td style="text-align:center">
-          <label class="switch" title="控制接梗、玩笑等社交互动，关闭不影响问候、知识问答和工作请求">
+          <label class="switch" title="允许自然接梗，工作交付也可轻松表达。不会扩大托管发送授权。">
             <input type="checkbox" class="pc-rule-casual" ${r.allow_casual?'checked':''} ${isMuted?'disabled':''} onchange="savePersonalRuleRow('${esc(r.chat_id)}', '${esc(chatType)}')">
             <span class="slider"></span>
           </label>
@@ -9978,8 +9882,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.35")
-    : `已暂停 · ${svc.version || "v0.2.35"}`;
+    ? (svc.version || "v0.2.36")
+    : `已暂停 · ${svc.version || "v0.2.36"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

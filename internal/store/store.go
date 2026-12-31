@@ -653,7 +653,7 @@ func (s *Store) UpdateWorkTurnDelivery(m MessageRecord) error {
 		}
 	}
 	if m.CompletedAt > 0 && m.RepliedAt > 0 {
-		if _, err = tx.Exec(`UPDATE session_history SET delivered=1,reply=? WHERE message_id=? AND work_id=? AND recalled=0 AND conversation_id=?`, m.MemoryEntry.Reply, m.TriggerMessageID, m.WorkID, m.MainConversation); err != nil {
+		if _, err = tx.Exec(`UPDATE session_history SET delivered=1,reply=?,seq=(SELECT coalesce(max(seq),0)+1 FROM session_history) WHERE message_id=? AND work_id=? AND recalled=0 AND conversation_id=?`, m.MemoryEntry.Reply, m.TriggerMessageID, m.WorkID, m.MainConversation); err != nil {
 			return err
 		}
 	}

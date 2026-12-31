@@ -71,6 +71,7 @@ func (r RunRequest) BindingScope() string {
 }
 
 type RunResult struct {
+	MemeSearch     string `json:"-"`
 	TimedOut       bool   `json:"-"`
 	Outcome        string `json:"-"`
 	Usage          Usage  `json:"-"`
@@ -292,46 +293,6 @@ func canPersistNativeSession(req RunRequest) bool {
 		return req.Access == "main" && !req.IsOwner
 	}
 	return req.Access == "read" || req.Access == "write" && req.IsOwner
-}
-
-// HasLiveWorkSession reports whether an active, reusable in-memory session is currently alive
-// for the exact RunRequest boundary (engine/bot/scope/access/owner/dir/model/effort/fast/ephemeral).
-func (e *DirectExecutor) HasLiveWorkSession(req RunRequest) bool {
-	if e == nil || e.sessions == nil || req.Stateless || strings.TrimSpace(req.SessionKey) == "" {
-		return false
-	}
-	eng := config.NormalizeEngine(req.Engine, config.EngineCodex)
-	workDir := e.resolveRunDir(req)
-	workRoot := strings.TrimSpace(req.WorkRoot)
-	if workRoot == "" {
-		if bot, ok := e.cfg.BotByID(req.BotID); ok {
-			workRoot = strings.TrimSpace(bot.WorkspaceRoot)
-		}
-	}
-	allowPersist := canPersistNativeSession(req)
-	nativeSID := ""
-	if allowPersist {
-		nativeSID = strings.TrimSpace(req.NativeSession)
-		if !ValidSessionID(nativeSID) {
-			nativeSID = ""
-		}
-	}
-	return e.sessions.HasLiveSession(SessionSpec{
-		RoleKey:       req.RoleKey,
-		Restricted:    req.Restricted,
-		BotID:         req.BotID,
-		ScopeKey:      strings.TrimSpace(req.SessionKey),
-		Engine:        eng,
-		Model:         req.Model,
-		Effort:        req.Effort,
-		Fast:          req.Fast,
-		Access:        req.Access,
-		IsOwner:       req.IsOwner,
-		WorkDir:       workDir,
-		WorkRoot:      workRoot,
-		NativeSession: nativeSID,
-		Ephemeral:     !allowPersist,
-	})
 }
 
 // IsStaleSessionError reports whether an execution error indicates a missing/expired native CLI session

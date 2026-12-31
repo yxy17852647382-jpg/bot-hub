@@ -200,6 +200,7 @@ func (m *Manager) recordSentPersonal(ctx context.Context, d *store.PersonalDraft
 	if err = m.store.Sessions.Bind(scope, convID, d.WorkID, false); err != nil {
 		return err
 	}
+	p.Native.Cursor.Message = msgID
 	return m.store.Sessions.SaveBinding(*p.Native)
 }
 
@@ -376,6 +377,18 @@ func (m *Manager) startWorkers(ctx context.Context) {
 	}
 }
 
+func (m *Manager) livePolicy(d *store.PersonalDraft) (personalPolicy, error) {
+	platform := im.PlatformFeishu
+	if strings.HasPrefix(d.ChatID, "dt:") {
+		platform = im.PlatformDingTalk
+	}
+	rules, err := m.store.ListPersonalRulesFor(platform)
+	if err != nil {
+		return personalPolicy{}, err
+	}
+	return m.policyFor(m.store.GetPersonalConfigFor(platform), rules, platform, d.ChatID, d.ChatType, d.SenderOpenID), nil
+}
+
 func (m *Manager) currentBot(d *store.PersonalDraft, p personalPlan) (config.BotConfig, error) {
 	platform := im.PlatformFeishu
 	if strings.HasPrefix(d.ChatID, "dt:") {
@@ -391,7 +404,7 @@ func (m *Manager) currentBot(d *store.PersonalDraft, p personalPlan) (config.Bot
 		return bot, err
 	}
 	policy := m.policyFor(pc, rules, platform, d.ChatID, d.ChatType, d.SenderOpenID)
-	if policy.bot.BotID != d.BotID || (policy.mode != d.Mode && !(policy.mode == "auto_reply" && d.Mode == "approval")) || policy.mode == "ignore" || (p.Decision.Social && !policy.allowCasual) || (p.Workspace != "" && p.Workspace != bot.WorkspaceRoot) {
+	if policy.bot.BotID != d.BotID || (policy.mode != d.Mode && !(policy.mode == "auto_reply" && d.Mode == "approval")) || policy.mode == "ignore" || (p.Workspace != "" && p.Workspace != bot.WorkspaceRoot) {
 		return bot, fmt.Errorf("托管规则或工作区已变化")
 	}
 	return bot, nil
@@ -533,12 +546,18 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 	}
 	ctx, endTiming := m.store.Sessions.Measure(ctx, convID, start)
 	defer endTiming()
+	policy, err := m.livePolicy(d)
+	if err != nil {
+		return err
+	}
+	originallyAllowed := p.AllowCasual
+	p.AllowCasual = policy.allowCasual
 	histCtx, err := m.store.Sessions.Context(scope, convID, d.WorkID, d.TriggerText, 2400)
 	if err != nil {
 		return err
 	}
 	main := &agent.MainSession{Store: m.store.Sessions, Scope: scope, ID: convID, MessageID: d.DraftID, Pending: p.Main}
-	in := agent.Input{Main: main, Personal: true, AllowCasual: p.AllowCasual, External: d.IsExternal,
+	in := agent.Input{Main: main, Personal: true, AllowCasual: p.AllowCasual, AllowAuto: d.Mode == "auto_reply" && originallyAllowed && p.AllowCasual, External: d.IsExternal,
 		IsMentioned: d.ChatType == "group", RecipientName: p.RecipientName, ChatID: d.ChatID, ChatName: d.ChatName,
 		SenderIsBot: p.SenderIsBot, SenderID: d.SenderOpenID,
 		SenderName: d.SenderName, IsP2P: d.ChatType == "p2p", Text: d.TriggerText, RecentContext: d.ContextPreview, WorkContext: histCtx, Attachments: p.Attachments}
@@ -559,7 +578,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if p.Decision.Route == "" {
+		if p.Decision.Action == "" {
 			d.AnalysisSummary = p.Decision.Reason
 			if p.Decision.Outcome == "failed" {
 				d.ErrorText = p.Decision.Reason
@@ -585,7 +604,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		return fmt.Errorf("托管计划不匹配")
 	}
 	// 直接执行的工作在取得执行名额后核对原消息，避免排队前后重复回查。
-	if dec.Daily() || dec.Blocked != "" || d.Mode == "todo" || d.Mode == "draft_todo" || (dec.Route == "write" && d.WriteID == "") {
+	if dec.Daily() || dec.Blocked != "" || d.Mode == "todo" || d.Mode == "draft_todo" || (dec.Action == "write" && d.WriteID == "") {
 		if err = m.fresh(ctx, d, p.Owner, p.ThreadID); err != nil {
 			return err
 		}
@@ -599,7 +618,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 			return m.store.AdvancePersonal(d, "todo")
 		}
 	}
-	if dec.Route == "write" && dec.Blocked == "" && d.WriteID == "" {
+	if dec.Action == "write" && dec.Blocked == "" && d.WriteID == "" {
 		return m.requestWrite(ctx, d, bot, dec.Target)
 	}
 	status := "working"
@@ -616,9 +635,9 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		return err
 	}
 	p.Native = nil
-	if !dec.Daily() && dec.Route == "read" && !d.IsExternal && dec.Blocked == "" {
+	if dec.Action == "read" && !d.IsExternal && dec.Blocked == "" {
 		p.Native = &session.Binding{ConversationID: convID}
-		if dec.Related {
+		if dec.Related() {
 			p.Native.WorkID = prior
 		}
 	}
@@ -630,7 +649,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 		if e != nil {
 			return e
 		}
-		if dec.Route == "write" {
+		if dec.Action == "write" {
 			if !m.personalWriteAllowed(d, freshBot, dec) {
 				return fmt.Errorf("写入权限或审批已失效")
 			}
@@ -678,7 +697,14 @@ func (m *Manager) deliverDraft(ctx context.Context, d *store.PersonalDraft, p pe
 		note := d.TriggerText + "\n\n" + d.DraftText
 		_ = m.store.UpdateTodo(d.TodoID, nil, &note, nil, nil, nil)
 	}
-	auto := d.Mode == "auto_reply" && !d.IsExternal && dec.Daily() && dec.Social && !dec.Clarify && dec.Blocked == ""
+	auto := d.Mode == "auto_reply" && !d.IsExternal && !p.SenderIsBot && dec.Daily() && dec.AutoCandidate && dec.Missing == "" && dec.Blocked == "" && p.AllowCasual
+	if auto {
+		policy, err := m.livePolicy(d)
+		if err != nil {
+			return err
+		}
+		auto = policy.mode == "auto_reply" && policy.allowCasual && policy.bot.BotID == d.BotID
+	}
 	if d.Mode == "auto_reply" && !auto {
 		d.Mode = "approval"
 	}
@@ -703,7 +729,7 @@ func (m *Manager) deliverDraft(ctx context.Context, d *store.PersonalDraft, p pe
 
 // 只允许原草稿消费匹配的操作审批。消息发送仍然单独确认。
 func (m *Manager) personalWriteAllowed(d *store.PersonalDraft, bot config.BotConfig, dec agent.Decision) bool {
-	if d.WriteID == "" || !bot.EnableWrite || !bot.IsEnabled() || !dec.Personal || dec.Route != "write" || d.IsExternal {
+	if d.WriteID == "" || !bot.EnableWrite || !bot.IsEnabled() || !dec.Personal || dec.Action != "write" || d.IsExternal {
 		return false
 	}
 	a, err := m.store.GetApproval(d.WriteID)

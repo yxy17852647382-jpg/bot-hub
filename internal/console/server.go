@@ -143,7 +143,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.35"
+	return "v0.2.36"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -823,8 +823,6 @@ func (s *Server) detectInstalledEngines() []string {
 // 常规配置只返回凭据是否已设置。Web Key 通过单独的显式查看操作读取。
 func memeSettings(m config.MemesConfig) map[string]any {
 	return map[string]any{
-		"enabled": m.Enabled, "strategy": m.Strategy,
-		"local_weight": m.LocalWeight, "online_weight": m.OnlineWeight,
 		"online_provider": m.OnlineProvider, "apihz_id": m.ApiHZID,
 		"has_memecub_token": strings.TrimSpace(m.MemeCubToken) != "",
 		"has_klipy_key":     strings.TrimSpace(m.KlipyAPIKey) != "",
@@ -1879,48 +1877,20 @@ func (s *Server) handleConfigRouter(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConfigMemes(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Enabled        *bool   `json:"enabled"`
-		Strategy       *string `json:"strategy"`
-		LocalWeight    *int    `json:"local_weight"`
-		OnlineWeight   *int    `json:"online_weight"`
 		OnlineProvider *string `json:"online_provider"`
-		Weights        *struct {
-			Local   int `json:"local"`
-			Memecub int `json:"memecub"`
-		} `json:"weights"`
-		MemeCubToken *string `json:"memecub_token"`
-		KlipyAPIKey  *string `json:"klipy_api_key"`
-		RuseoAPIKey  *string `json:"ruseo_api_key"`
-		ApiHZID      *string `json:"apihz_id"`
-		ApiHZKey     *string `json:"apihz_key"`
+		MemeCubToken   *string `json:"memecub_token"`
+		KlipyAPIKey    *string `json:"klipy_api_key"`
+		RuseoAPIKey    *string `json:"ruseo_api_key"`
+		ApiHZID        *string `json:"apihz_id"`
+		ApiHZKey       *string `json:"apihz_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
 		return
 	}
 	if err := s.cfg.Mutate(func(c *config.Config) {
-		if body.Enabled != nil {
-			c.Memes.Enabled = *body.Enabled
-		}
-		if body.Strategy != nil && strings.TrimSpace(*body.Strategy) != "" {
-			c.Memes.Strategy = strings.TrimSpace(*body.Strategy)
-		}
-		if body.LocalWeight != nil && *body.LocalWeight > 0 {
-			c.Memes.LocalWeight = *body.LocalWeight
-		}
-		if body.OnlineWeight != nil && *body.OnlineWeight > 0 {
-			c.Memes.OnlineWeight = *body.OnlineWeight
-		}
 		if body.OnlineProvider != nil && strings.TrimSpace(*body.OnlineProvider) != "" {
 			c.Memes.OnlineProvider = strings.ToLower(strings.TrimSpace(*body.OnlineProvider))
-		}
-		if body.Weights != nil {
-			if body.Weights.Local > 0 {
-				c.Memes.LocalWeight = body.Weights.Local
-			}
-			if body.Weights.Memecub > 0 {
-				c.Memes.OnlineWeight = body.Weights.Memecub
-			}
 		}
 		if body.MemeCubToken != nil {
 			c.Memes.MemeCubToken = strings.TrimSpace(*body.MemeCubToken)

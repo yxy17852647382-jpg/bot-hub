@@ -85,6 +85,11 @@ func (m *Manager) InitRuntime() error {
 	if _, err := m.db.Exec(runtimeSchemaSQL); err != nil {
 		return fmt.Errorf("init session runtime schema: %w", err)
 	}
+	for _, def := range []string{"consumed_seq INTEGER NOT NULL DEFAULT 0", "consumed_message TEXT NOT NULL DEFAULT ''"} {
+		if _, err := m.db.Exec("ALTER TABLE session_native_bindings ADD COLUMN " + def); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -64,7 +64,7 @@ func (r *Router) waitHook(ctx context.Context, t *activeTurn, m im.IncomingMessa
 		r.runMu.Lock()
 		n := 0
 		for _, other := range r.turns {
-			if other != t && other.queued && t.conv != "" && other.conv == t.conv {
+			if other != t && other.queued && other.bot == t.bot && other.chat == t.chat && turnDependsOn(t, other) {
 				n++
 			}
 		}

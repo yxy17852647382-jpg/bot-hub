@@ -3,7 +3,6 @@ package router
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/agent-bridge/bot-hub/internal/agent"
@@ -22,6 +21,7 @@ type workRun struct {
 	approval   string
 	item       *store.WorkItem
 	draft      *session.Binding
+	binding    *session.Binding
 	beforeWork func(engine, modelLabel string) error
 }
 
@@ -80,11 +80,12 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 		if ctx.Err() != nil || (!in.Personal && r.isRecalled(msg.MessageID)) {
 			return false
 		}
-		if _, ok := r.currentWorkBot(bot, in.Personal); !ok {
+		current, ok := r.currentWorkBot(bot, in.Personal)
+		if !ok {
 			return false
 		}
 		c, err := sessions.Get(scope, sid)
-		if !in.Personal && (!r.cfg.PolicySnapshot().Enabled || r.groupGate(bot, msg, bot.GroupFor(msg.ChatID).Role) != "") {
+		if !in.Personal && (!r.cfg.PolicySnapshot().Enabled || r.groupGate(current, msg, current.GroupFor(msg.ChatID).Role) != "") {
 			return false
 		}
 		return err == nil && c != nil && !c.Archived
@@ -117,7 +118,7 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 			req.Stateless = !req.PersistSession
 		}
 		key := r.nativeKey(bot, msg, req)
-		var after float64
+		var cursor session.Cursor
 		if req.PersistSession {
 			req.SessionKey += ":binding:" + key
 			if in.Personal {
@@ -126,13 +127,13 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				if d.Key != key {
 					d.Key, d.NativeID = key, ""
 				}
-				req.NativeSession = d.NativeID
+				req.NativeSession, cursor = d.NativeID, d.Cursor
 				if req.NativeSession == "" && d.WorkID != "" {
-					id, e := sessions.TakePersonalBinding(d.ConversationID, d.WorkID, key)
+					previous, e := sessions.TakePersonalBinding(d.ConversationID, d.WorkID, key)
 					if e != nil {
 						return fail("无法核对上一轮已送达的记录。")
 					}
-					req.NativeSession = id
+					req.NativeSession, cursor = previous.NativeID, previous.Cursor
 				}
 				req.SessionKey += ":" + store.NewRecordID()
 				defer r.exec.CloseScope(bot.BotID, req.SessionKey)
@@ -144,8 +145,8 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				req.NativeSession = b.NativeID
 				if b.NativeID == "" {
 					r.closeWorkScopes(bot.BotID, msg.ChatID, w.WorkID)
-				} else if access == "read" && r.exec.HasLiveWorkSession(req) {
-					after = b.SyncedAt
+				} else {
+					cursor = b.Cursor
 				}
 			}
 		}
@@ -160,28 +161,38 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				r.exec.CloseScopePrefix(bot.BotID, workScopePrefix(msg.ChatID, w.WorkID))
 			}
 		}
+		var consumed session.Cursor
 		execute := func() executor.RunResult {
-			history, e := sessions.Delta(scope, sid, in.ActiveWorkID, in.Text, after)
+			seq, e := sessions.HistorySeq(sid)
+			if e != nil {
+				return fail("无法确认历史位置")
+			}
+			consumed = session.Cursor{Seq: seq, Message: msg.MessageID}
+			history, e := sessions.Delta(scope, sid, in.ActiveWorkID, in.Text, cursor, seq)
 			if e != nil {
 				return fail("原会话历史无法核对，已暂停。")
 			}
 			if w != nil {
-				if h, _ := w.RawContext["handoff_return_note"].(string); h != "" && w.RequesterOpenID == msg.SenderOpenID {
+				if h, _ := w.RawContext["handoff_return_note"].(string); cursor.Message == "" && h != "" && w.RequesterOpenID == msg.SenderOpenID {
 					history += "\n" + h
 				}
-				results, e := r.store.WorkResults(bot.BotID, msg.ChatID, msg.SenderOpenID, w.WorkID, in.Text, in.IsOwner)
+				results, e := r.store.WorkResultsSince(bot.BotID, msg.ChatID, msg.SenderOpenID, w.WorkID, in.Text, in.IsOwner, sid, cursor, seq)
 				if e != nil {
 					return fail("工作成果无法核对，未执行。")
 				}
 				history += results
-			} else if in.Personal && in.ActiveWorkID != "" {
+			} else if in.Personal && in.ActiveWorkID != "" && cursor.Message == "" {
 				detail, e := r.store.PersonalWorkResult(bot.BotID, in.ChatID, in.SenderID, in.ActiveWorkID)
 				if e != nil {
 					return fail("无法核对上轮工作成果。")
 				}
 				history += detail
 			}
-			req.Prompt = in.WorkPrompt(bot.Name, msg.WorkTarget, access, approval, history)
+			if current, ok := r.currentWorkBot(bot, in.Personal); ok && !in.Personal {
+				in.GroupRole = current.GroupFor(msg.ChatID).Role
+			}
+			media := in.Relaxed() && !in.Personal && !in.SenderIsBot && approval == "" && len(msg.Assignments) == 0 && !msg.DeliverFiles && !msg.Recovered
+			req.Prompt = r.main.WorkPrompt(in, bot.Name, msg.WorkTarget, access, approval, history, media)
 			if access == "write" && !in.Personal {
 				if err := authorize(); err != nil {
 					return fail(err.Error())
@@ -190,6 +201,9 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				return fail("执行范围已变化，未继续操作。")
 			}
 			result := agent.WorkResult(r.runWork(ctx, req))
+			if !media {
+				result.MemeSearch = ""
+			}
 			// JSON 解码可能还原被转义的敏感字面量，拆分后再检查两个交付面。
 			result.ReplyText = r.RedactReviewText(result.ReplyText)
 			result.Outcome = r.RedactReviewText(result.Outcome)
@@ -204,18 +218,18 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				r.exec.CloseScope(bot.BotID, req.SessionKey)
 			}
 			req.NativeSession = ""
-			after = 0
+			cursor = session.Cursor{}
 			res = execute()
 			note = "原生会话不可用，已从可见记录重建"
-		} else if res.OK && req.NativeSession != "" && after == 0 {
+		} else if res.OK && req.NativeSession != "" {
 			note = "已恢复原生会话"
 		}
 		if res.OK && req.PersistSession && res.NativeSession != "" && allowed() {
 			session.ReportUsage(ctx, res.Usage.Tokens, res.Usage.Window)
 			if in.Personal {
-				work.draft.NativeID = res.NativeSession
-			} else if err := sessions.SaveBinding(session.Binding{ConversationID: sid, WorkID: w.WorkID, Key: key, NativeID: res.NativeSession, SyncedAt: messageTime(msg)}); err != nil {
-				log.Printf("保存原生绑定失败：%v", err)
+				work.draft.NativeID, work.draft.Cursor = res.NativeSession, consumed
+			} else if work.binding != nil {
+				*work.binding = session.Binding{ConversationID: sid, WorkID: w.WorkID, Key: key, NativeID: res.NativeSession, Cursor: consumed}
 			}
 		}
 		return res

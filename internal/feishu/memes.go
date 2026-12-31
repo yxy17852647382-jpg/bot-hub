@@ -1,20 +1,22 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
@@ -27,8 +29,6 @@ const (
 	apihzBQBURL      = "https://cn.apihz.cn/api/img/apihzbqb.php"
 	memeUserAgent    = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
-
-var memeRoundRobinCounter atomic.Uint64
 
 // MemeEntry represents a resolved local or downloaded online meme image ready to upload to Feishu.
 type MemeEntry struct {
@@ -43,83 +43,137 @@ type onlineMemeHit struct {
 	Source string
 }
 
-// PickMeme selects a matching local meme image from memeDir when query is non-empty,
-// or a random local meme when query is empty. Returning nil on unmatched non-empty queries
-// lets PickMemeSmart fall back to online keyword search instead of sending an unrelated image.
-func PickMeme(memeDir, query string) *MemeEntry {
-	entries, err := os.ReadDir(memeDir)
-	if err != nil || len(entries) == 0 {
+// SearchMemes 只检索本地指定图库和已配置图源。候选在本轮私有目录中保存为只读快照。
+func SearchMemes(ctx context.Context, cfg *config.Config, memeDir, dir, query string) []MemeEntry {
+	if query == "" || cfg == nil {
 		return nil
 	}
-	var all, matched []MemeEntry
-	q := strings.ToLower(strings.TrimSpace(query))
-	for _, e := range entries {
-		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+	var items []MemeEntry
+	add := func(name, source string, reader io.Reader) {
+		const maxBytes = 4 << 20
+		data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+		if err != nil || len(data) > maxBytes || ctx.Err() != nil {
+			return
+		}
+		ext := map[string]string{"image/png": ".png", "image/gif": ".gif", "image/jpeg": ".jpg", "image/webp": ".webp"}[http.DetectContentType(data)]
+		if ext == "" {
+			return
+		}
+		if ext != ".webp" {
+			info, _, err := image.DecodeConfig(bytes.NewReader(data))
+			if err != nil || info.Width <= 0 || info.Height <= 0 || info.Width > 4096 || info.Height > 4096 {
+				return
+			}
+		}
+		file := filepath.Join(dir, fmt.Sprintf("candidate-%d%s", len(items), ext))
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			return
+		}
+		title := strings.Join(strings.Fields(name), " ")
+		if title == "" || strings.ContainsAny(title, ":/\\@") || len([]rune(title)) > 48 {
+			title = query
+		}
+		items = append(items, MemeEntry{Name: title, Source: source, Path: file})
+	}
+	if st, e := os.Lstat(memeDir); e == nil && st.IsDir() {
+		entries, _ := os.ReadDir(memeDir)
+		for _, entry := range entries {
+			name := entry.Name()
+			if ctx.Err() != nil || len(items) >= 4 {
+				break
+			}
+			if strings.HasPrefix(name, ".") || !entry.Type().IsRegular() || !strings.Contains(name, query) {
+				continue
+			}
+			ext := filepath.Ext(name)
+			switch strings.ToLower(ext) {
+			case ".png", ".gif", ".jpg", ".jpeg", ".webp":
+			default:
+				continue
+			}
+			f, err := os.OpenFile(filepath.Join(memeDir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				continue
+			}
+			if st, err := f.Stat(); err == nil && st.Mode().IsRegular() && st.Sys().(*syscall.Stat_t).Nlink == 1 {
+				add(strings.TrimSuffix(name, ext), "local", f)
+			}
+			f.Close()
+		}
+	}
+	m := cfg.MemesSnapshot()
+	if len(items) > 0 || ctx.Err() != nil || m.OnlineProvider == "local" {
+		return items
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	client := buildMemeHTTPClient(cfg, 4*time.Second)
+	defer client.CloseIdleConnections()
+	var hits []onlineMemeHit
+	switch m.OnlineProvider {
+	case "klipy":
+		if m.KlipyAPIKey != "" {
+			hits = searchKlipy(ctx, client, query, m.KlipyAPIKey)
+		}
+	case "ruseo":
+		if m.RuseoAPIKey != "" {
+			hits = searchRuseo(ctx, client, query, m.RuseoAPIKey)
+		}
+	case "apihz":
+		if m.ApiHZID != "" && m.ApiHZKey != "" {
+			hits = searchApiHZ(ctx, client, query, m.ApiHZID, m.ApiHZKey)
+		}
+	case "memecub":
+		hits = searchMemeCub(ctx, client, query, m.MemeCubToken)
+	}
+	// 下载地址只能来自图源响应，使用已核实的公网地址直连，禁用重定向。
+	download := &http.Client{Transport: &http.Transport{DialContext: dialMeme}, CheckRedirect: client.CheckRedirect}
+	defer download.CloseIdleConnections()
+	for _, hit := range hits {
+		if ctx.Err() != nil || len(items) == 4 {
+			break
+		}
+		u, err := url.Parse(hit.URL)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Port() != "" && u.Port() != "443" {
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(e.Name()))
-		switch ext {
-		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
-		default:
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
 			continue
 		}
-		item := MemeEntry{
-			Name:   strings.TrimSuffix(e.Name(), ext),
-			Path:   filepath.Join(memeDir, e.Name()),
-			Source: "local",
+		resp, err := download.Do(req)
+		if err != nil {
+			continue
 		}
-		all = append(all, item)
-		if q != "" && strings.Contains(strings.ToLower(item.Name), q) {
-			matched = append(matched, item)
+		if resp.StatusCode == http.StatusOK {
+			add(hit.Title, hit.Source, resp.Body)
 		}
+		resp.Body.Close()
 	}
-	pool := matched
-	if q == "" {
-		pool = all
-	}
-	if len(pool) == 0 {
-		return nil
-	}
-	pick := pool[rand.Intn(len(pool))]
-	return &pick
+	return items
 }
 
-// PickMemeSmart chooses between local ~/.bot-hub/memes/ and online providers (MemeCub, KLIPY,
-// Ruseo Sogou, ApiHZ) using the configured strategy and weights. Zero API keys are hardcoded;
-// MemeCub's public search works without a key while other providers activate once the user
-// enters their own API key.
-func PickMemeSmart(ctx context.Context, cfg *config.Config, memeDir, cacheDir, query string) *MemeEntry {
-	if cfg == nil {
-		return PickMeme(memeDir, query)
+func dialMeme(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
 	}
-	wantOnline := false
-	switch cfg.Memes.Strategy {
-	case "fallback":
-		wantOnline = false
-	case "round_robin":
-		wantOnline = memeRoundRobinCounter.Add(1)%2 == 0
-	default: // weighted
-		lw := cfg.Memes.LocalWeight
-		ow := cfg.Memes.OnlineWeight
-		if lw <= 0 {
-			lw = 3
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if !ip.IP.IsGlobalUnicast() || ip.IP.IsPrivate() || ip.IP.IsLoopback() || ip.Zone != "" {
+			continue
 		}
-		if ow <= 0 {
-			ow = 1
+		if v := ip.IP.To4(); v != nil && (v[0] == 100 && v[1] >= 64 && v[1] <= 127 || v[0] == 198 && (v[1] == 18 || v[1] == 19)) {
+			continue
 		}
-		wantOnline = rand.Intn(lw+ow) >= lw
-	}
-
-	if wantOnline {
-		if online := pickOnlineMeme(ctx, cfg, cacheDir, query); online != nil {
-			return online
+		if c, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port)); err == nil {
+			return c, nil
 		}
-		return PickMeme(memeDir, query)
 	}
-	if local := PickMeme(memeDir, query); local != nil {
-		return local
-	}
-	return pickOnlineMeme(ctx, cfg, cacheDir, query)
+	return nil, fmt.Errorf("图片源地址不可用")
 }
 
 func buildMemeHTTPClient(cfg *config.Config, timeout time.Duration) *http.Client {
@@ -157,48 +211,7 @@ func buildMemeHTTPClient(cfg *config.Config, timeout time.Duration) *http.Client
 	} else {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
-	return &http.Client{Timeout: timeout, Transport: tr}
-}
-
-func pickOnlineMeme(ctx context.Context, cfg *config.Config, cacheDir, query string) *MemeEntry {
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return nil
-	}
-	if len([]rune(q)) > 16 {
-		q = string([]rune(q)[:16])
-	}
-	client := buildMemeHTTPClient(cfg, 8*time.Second)
-
-	var hits []onlineMemeHit
-	switch strings.ToLower(strings.TrimSpace(cfg.Memes.OnlineProvider)) {
-	case "klipy":
-		if k := strings.TrimSpace(cfg.Memes.KlipyAPIKey); k != "" {
-			hits = searchKlipy(ctx, client, q, k)
-		}
-	case "ruseo":
-		if k := strings.TrimSpace(cfg.Memes.RuseoAPIKey); k != "" {
-			hits = searchRuseo(ctx, client, q, k)
-		}
-	case "apihz":
-		if id, k := strings.TrimSpace(cfg.Memes.ApiHZID), strings.TrimSpace(cfg.Memes.ApiHZKey); id != "" && k != "" {
-			hits = searchApiHZ(ctx, client, q, id, k)
-		}
-	default: // "memecub" (free public search + optional Bearer token)
-		hits = searchMemeCub(ctx, client, q, strings.TrimSpace(cfg.Memes.MemeCubToken))
-	}
-	if len(hits) == 0 {
-		return nil
-	}
-	hit := hits[rand.Intn(len(hits))]
-	if localPath, err := downloadMemeImage(ctx, client, cacheDir, hit.URL); err == nil && localPath != "" {
-		return &MemeEntry{
-			Name:   hit.Title,
-			Path:   localPath,
-			Source: hit.Source,
-		}
-	}
-	return nil
+	return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func searchMemeCub(ctx context.Context, client *http.Client, query, token string) []onlineMemeHit {
@@ -224,7 +237,7 @@ func searchMemeCub(ctx context.Context, client *http.Client, query, token string
 			Title   string `json:"title"`
 		} `json:"data"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload) != nil {
 		return nil
 	}
 	var zhHits, fallbackHits []onlineMemeHit
@@ -270,7 +283,7 @@ func searchKlipy(ctx context.Context, client *http.Client, query, apiKey string)
 			continue
 		}
 		var raw map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&raw)
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&raw)
 		_ = resp.Body.Close()
 		for _, imgURL := range extractKlipyURLs(raw) {
 			out = append(out, onlineMemeHit{URL: imgURL, Title: query, Source: "klipy"})
@@ -341,7 +354,7 @@ func searchRuseo(ctx context.Context, client *http.Client, query, apiKey string)
 	}
 	defer resp.Body.Close()
 	var raw any
-	if json.NewDecoder(resp.Body).Decode(&raw) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&raw) != nil {
 		return nil
 	}
 	var out []onlineMemeHit
@@ -376,7 +389,7 @@ func searchApiHZ(ctx context.Context, client *http.Client, query, userID, apiKey
 	}
 	defer resp.Body.Close()
 	var raw any
-	if json.NewDecoder(resp.Body).Decode(&raw) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&raw) != nil {
 		return nil
 	}
 	var out []onlineMemeHit
@@ -417,53 +430,4 @@ func extractAnyImageURLs(v any, limit int) []string {
 	}
 	walk(v)
 	return out
-}
-
-func downloadMemeImage(ctx context.Context, client *http.Client, cacheDir, imgURL string) (string, error) {
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return "", err
-	}
-	h := sha1.Sum([]byte(imgURL))
-	base := hex.EncodeToString(h[:8])
-	ext := ".png"
-	low := strings.ToLower(imgURL)
-	switch {
-	case strings.Contains(low, ".gif"):
-		ext = ".gif"
-	case strings.Contains(low, ".webp"):
-		ext = ".webp"
-	case strings.Contains(low, ".jpg") || strings.Contains(low, ".jpeg"):
-		ext = ".jpg"
-	}
-	dst := filepath.Join(cacheDir, base+ext)
-	if info, err := os.Stat(dst); err == nil && info.Size() > 100 {
-		return dst, nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imgURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", memeUserAgent)
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download meme http %d", resp.StatusCode)
-	}
-	const maxMemeBytes = 10 << 20
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMemeBytes+1))
-	if err != nil || len(data) < 100 || len(data) > maxMemeBytes {
-		return "", fmt.Errorf("invalid or oversized meme image")
-	}
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
-	}
-	return dst, nil
 }

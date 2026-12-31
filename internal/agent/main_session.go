@@ -54,7 +54,7 @@ func mainPrompt(bot config.BotConfig, in Input, phase, prompt string, fresh bool
 		if in.IsP2P {
 			kind = "私聊"
 		}
-		fmt.Fprintf(&out, "机器人 %q，平台 %s，%s %q，标识 %q，群策略 %q，真实点名 %t，对方是机器人 %t。\n", bot.Name, bot.Platform, kind, in.ChatName, in.ChatID, in.GroupRole, in.IsMentioned, in.SenderIsBot)
+		fmt.Fprintf(&out, "机器人 %q，平台 %s，%s %q，标识 %q，群策略 %q，真实点名 %t，对方是机器人 %t。\n", bot.Name, bot.Platform, kind, in.ChatName, in.ChatID, GroupScope(in.GroupRole), in.IsMentioned, in.SenderIsBot)
 		if fresh {
 			fmt.Fprintf(&out, "【机器人角色】\n%s\n【角色结束】\n", bot.RoleText())
 		}
@@ -78,7 +78,7 @@ func (m *Main) runMain(ctx context.Context, bot config.BotConfig, in Input, phas
 	if !in.Personal {
 		role = bot.RoleKey()
 	}
-	info, _ := json.Marshal([]any{"main", main.Scope, main.ID, bot.AppID, bot.OwnerOpenID, bot.ConsultProject, bot.WorkspaceRoot, bot.EnableRead, bot.EnableWrite, in.GroupRole, in.AllowCasual, in.External, in.IsOwner && !main.Scope.SharedTopic(), in.SenderIsBot && !main.Scope.SharedTopic(), role, req.Engine, req.BindingScope(), m.cfg.ExecutionPrivacyPaths(), m.cfg.BinariesSnapshot()})
+	info, _ := json.Marshal([]any{"action", main.Scope, main.ID, bot.AppID, bot.OwnerOpenID, bot.ConsultProject, bot.WorkspaceRoot, bot.EnableRead, bot.EnableWrite, GroupScope(in.GroupRole), in.External, in.IsOwner && !main.Scope.SharedTopic(), in.SenderIsBot && !main.Scope.SharedTopic(), role, req.Engine, req.BindingScope(), m.cfg.ExecutionPrivacyPaths(), m.cfg.BinariesSnapshot()})
 	key := fmt.Sprintf("%x", sha256.Sum256(info))
 	var b session.Binding
 	var err error
