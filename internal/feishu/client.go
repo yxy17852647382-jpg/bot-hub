@@ -254,6 +254,14 @@ func parseIncoming(botID string, ev *larkim.P2MessageReceiveV1Data) IncomingMess
 		ContentRaw:   strPtr(m.Content),
 		CreateTimeMs: parseCreateTimeMs(strPtr(m.CreateTime)),
 	}
+	// CC threadRootID：主群普通引用也有 root_id，只有 thread_id 才确认话题。
+	if out.ChatType == "group" {
+		if out.ThreadID == "" {
+			out.RootID = ""
+		} else if out.RootID == "" && out.ParentID == "" {
+			out.RootID = out.MessageID
+		}
+	}
 	if ev.Sender != nil {
 		out.SenderType = strPtr(ev.Sender.SenderType)
 		if ev.Sender.SenderId != nil {

@@ -33,6 +33,19 @@ type Scope struct {
 	Actor  string `json:"actor"`
 }
 
+// CC platform/feishu/session_access.go：话题根标识共享会话，发言人始终由本轮真实事件提供。
+const TopicActor = "@topic"
+
+func (s Scope) SharedTopic() bool {
+	if s.Thread == "" {
+		return false
+	}
+	if strings.HasPrefix(s.Source, "personal:") {
+		return strings.HasSuffix(s.Actor, ":"+TopicActor)
+	}
+	return s.Actor == TopicActor && strings.HasPrefix(s.Source, "bot:") && strings.HasSuffix(s.Source, ":group")
+}
+
 func (s Scope) normalize() (Scope, error) {
 	s.Source = strings.TrimSpace(s.Source)
 	s.BotID = strings.TrimSpace(s.BotID)
@@ -417,7 +430,31 @@ func (m *Manager) Bind(scope Scope, id, workID string, focus bool) error {
 	now := nowSec()
 	if err == nil {
 		if boundConvID != id {
-			return ErrWorkBoundElsewhere
+			// 普通群主帖首次进入真实话题时，只把这一件事移交给根话题。
+			// 不搬运原会话的私人历史、草稿、其他事项或进程权限。
+			if !sc.SharedTopic() {
+				return ErrWorkBoundElsewhere
+			}
+			moved, err := tx.Exec(`UPDATE session_works SET conversation_id=?,connected_at=?
+              WHERE work_id=? AND conversation_id=? AND EXISTS(
+               SELECT 1 FROM session_conversations c JOIN work_sessions w ON w.work_id=?
+               WHERE c.id=? AND c.source=? AND c.bot_id=? AND c.chat_id=? AND c.archived=0
+               AND c.actor=w.requester_open_id AND (c.thread='' OR c.thread=?)
+               AND w.bot_id=c.bot_id AND w.source_chat_id=c.chat_id AND w.source_thread_key=?
+               AND w.visibility_scope='work_internal' AND w.taken_over=0 AND w.status NOT IN ('running','closed'))`,
+				id, now, workID, boundConvID, workID, boundConvID, sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Thread)
+			if err != nil {
+				return err
+			}
+			if n, _ := moved.RowsAffected(); n != 1 {
+				return ErrWorkBoundElsewhere
+			}
+			if _, err = tx.Exec("UPDATE session_conversations SET work_id='' WHERE id=? AND work_id=?", boundConvID, workID); err != nil {
+				return err
+			}
+			if _, err = tx.Exec("DELETE FROM session_native_bindings WHERE work_id=?", workID); err != nil {
+				return err
+			}
 		}
 	} else {
 		if _, err := tx.Exec(

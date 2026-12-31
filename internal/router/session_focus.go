@@ -56,9 +56,9 @@ func (r *Router) FocusWork(botID, workID, actor string) error {
 	return nil
 }
 
-// 列表、切回、引用和显式控制都按真实账号、聊天、话题和发起人隔离。
+// 只共享同一话题的工作归属。追加、停止、审批和执行权限仍核对真人身份。
 func (r *Router) scopedWork(msg im.IncomingMessage, w *store.WorkItem) bool {
-	if w == nil || w.Status == "closed" || w.BotID != msg.BotID || w.SourceChatID != msg.ChatID || msg.SenderOpenID == "" || w.RequesterOpenID != msg.SenderOpenID {
+	if w == nil || w.Status == "closed" || w.BotID != msg.BotID || w.SourceChatID != msg.ChatID || msg.SenderOpenID == "" || (sessionThread(msg) == "" && w.RequesterOpenID != msg.SenderOpenID) {
 		return false
 	}
 	if msg.ChatType == "p2p" {
@@ -244,7 +244,7 @@ func (r *Router) modelCommand(bot config.BotConfig, msg im.IncomingMessage, arg 
 
 func (r *Router) background(bot config.BotConfig, msg im.IncomingMessage, work string) string {
 	sc := botScope(bot, msg)
-	items, err := r.store.Background(sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, work)
+	items, err := r.store.Background(sc, msg.SenderOpenID, work)
 	if err != nil {
 		return "暂时无法查看后台任务。"
 	}

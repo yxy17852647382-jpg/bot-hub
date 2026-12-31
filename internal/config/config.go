@@ -470,7 +470,6 @@ type PolicyConfig struct {
 	Enabled              bool     `toml:"enabled" json:"enabled"`
 	EnableRead           bool     `toml:"enable_read" json:"enable_read"`
 	EnableWrite          bool     `toml:"enable_write" json:"enable_write"`
-	EnableCasual         bool     `toml:"enable_casual" json:"enable_casual"`
 	DebounceSeconds      float64  `toml:"debounce_seconds" json:"debounce_seconds"`
 	ApprovalTTLSeconds   int      `toml:"approval_ttl_seconds" json:"approval_ttl_seconds"`
 	ApprovalNotifyMode   string   `toml:"approval_notify_mode" json:"approval_notify_mode"` // "card" | "off"
@@ -542,7 +541,6 @@ type BotConfig struct {
 	ConsultProject   string       `toml:"consult_project" json:"consult_project"`
 	EnableRead       bool         `toml:"enable_read" json:"enable_read"`
 	EnableWrite      bool         `toml:"enable_write" json:"enable_write"`
-	EnableCasual     bool         `toml:"enable_casual" json:"enable_casual"`
 	DefaultGroupRole string       `toml:"default_group_role" json:"default_group_role"`
 	RouterAgent      string       `toml:"router_agent" json:"router_agent"`
 	RouterModel      string       `toml:"router_model" json:"router_model"`
@@ -748,7 +746,6 @@ func DefaultConfig() *Config {
 			Enabled:              true,
 			EnableRead:           true,
 			EnableWrite:          true,
-			EnableCasual:         false,
 			DebounceSeconds:      2.0,
 			ApprovalTTLSeconds:   86400,
 			ApprovalNotifyMode:   "card",
@@ -1262,7 +1259,6 @@ func (c *Config) normalizeLocked() {
 				ConsultProject: filepath.Join(c.Service.BotHubRoot, "bots", botID, "consult"),
 				EnableRead:     c.Policy.EnableRead,
 				EnableWrite:    c.Policy.EnableWrite,
-				EnableCasual:   c.Policy.EnableCasual,
 				RouterAgent:    c.Engines.RouterAgent,
 				RouterModel:    c.Engines.RouterModel,
 				RouterEffort:   c.Engines.RouterEffort,
@@ -1428,7 +1424,6 @@ func (c *Config) PrimaryBot() BotConfig {
 		ConsultProject:   filepath.Join(c.Service.BotHubRoot, "bots", "main", "consult"),
 		EnableRead:       true,
 		EnableWrite:      true,
-		EnableCasual:     false,
 		DefaultGroupRole: defRole,
 		RouterAgent:      c.Engines.RouterAgent,
 		RouterModel:      c.Engines.RouterModel,
@@ -1531,7 +1526,6 @@ func (c *Config) NewBotDefaults(botID, name string) BotConfig {
 		ConsultProject:   filepath.Join(c.Service.BotHubRoot, "bots", id, "consult"),
 		EnableRead:       true,
 		EnableWrite:      true,
-		EnableCasual:     false,
 		DefaultGroupRole: defRole,
 		RouterAgent:      c.Engines.RouterAgent,
 		RouterModel:      c.Engines.RouterModel,

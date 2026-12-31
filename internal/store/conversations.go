@@ -315,11 +315,16 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		where += " AND (t.created_at,t.record_id)<(SELECT created_at,record_id FROM review WHERE record_id=?)"
 		args = append(args, f.Before)
 	}
+	result := "''"
+	if f.WorkID != "" {
+		result = `CASE WHEN t.source='bot' THEN coalesce((SELECT work_result FROM conversation_turns w WHERE w.record_id=t.record_id AND w.work_id=t.work_id AND w.bot_id=t.bot_id AND w.in_context=1),'')
+        ELSE coalesce((SELECT analysis_summary FROM personal_drafts d WHERE d.work_id=t.work_id AND d.bot_id=t.bot_id AND d.draft_id=t.record_id),'') END`
+	}
 	rows, err := s.db.Query(cte+`SELECT t.record_id,t.created_at,t.bot_id,t.chat_id,t.chat_name,t.chat_type,t.sender_name,t.is_owner,
 	t.trigger_message_id,t.display_text,t.initial_text,t.route,t.outcome,t.reply_text,t.reaction,t.detail,t.model_label,t.work_id,t.backend,t.approval_id,t.duration_ms,t.replied_at,
 	t.approval_state,t.decided_at,t.approval_expires,t.approval_scope,t.approval_actor,t.media_json,t.source,t.is_card,t.card_updated_at,t.has_topic,
 	EXISTS(SELECT 1 FROM work_sessions w WHERE w.work_id=t.work_id AND w.bot_id=t.bot_id AND w.status!='closed')
-	,t.receipts FROM matched t`+where+
+	,t.receipts,`+result+` FROM matched t`+where+
 		" ORDER BY t.created_at DESC,t.record_id DESC LIMIT ?", append(args, f.Limit+1)...)
 	if err != nil {
 		return out, err
@@ -332,7 +337,7 @@ func (s *Store) Conversations(f ConversationFilter) (ConversationPage, error) {
 		}
 		var m MessageRecord
 		var media, receipts string
-		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.InitialText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &m.ApprovalExpires, &m.ApprovalScope, &m.ApprovalActor, &media, &m.Source, &m.IsCard, &m.CardUpdatedAt, &m.HasTopic, &m.WorkOpen, &receipts); err != nil {
+		if err = rows.Scan(&m.RecordID, &m.CreatedAt, &m.BotID, &m.ChatID, &m.ChatName, &m.ChatType, &m.SenderName, &m.IsOwner, &m.TriggerMessageID, &m.TriggerText, &m.InitialText, &m.Route, &m.Status, &m.ReplyText, &m.Reaction, &m.Note, &m.ModelLabel, &m.WorkID, &m.Backend, &m.ApprovalID, &m.DurationMs, &m.RepliedAt, &m.ApprovalState, &m.DecidedAt, &m.ApprovalExpires, &m.ApprovalScope, &m.ApprovalActor, &media, &m.Source, &m.IsCard, &m.CardUpdatedAt, &m.HasTopic, &m.WorkOpen, &receipts, &m.WorkResult); err != nil {
 			return out, err
 		}
 		if f.WorkID == "" {

@@ -41,11 +41,8 @@ type IncomingMessage struct {
 	Assignments []Assignment `json:"-"` // 仅由宿主依据群内真实成员填充，不从历史队列重放
 
 	WorkTarget     string `json:"-"` // 主模型限定的本轮分工，保留原始请求核对授权。
-	MainChatOrigin bool   `json:"-"`
 	MemoryDecision string `json:"-"`
 	DeliverFiles   bool   `json:"-"`
-	InspectFirst   bool   `json:"-"`
-	VerifyAfter    bool   `json:"-"`
 	// 由本机接入层填写，永远不从平台正文或模型输出反推。
 	ConversationID string `json:"-"`
 	ParentWork     string `json:"-"`

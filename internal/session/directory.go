@@ -111,9 +111,9 @@ func (m *Manager) ImportWork(c *Conversation, work string) error {
 	}
 	_, err := m.db.Exec(`INSERT OR IGNORE INTO session_history(conversation_id,message_id,work_id,request,reply,delivered,created_at)
  SELECT ?,trigger_message_id,work_id,trigger_text,reply_text,replied_at>0,created_at FROM conversation_turns
- WHERE work_id=? AND bot_id=? AND chat_id=? AND sender_open_id=? AND in_context=1
+ WHERE work_id=? AND bot_id=? AND chat_id=? AND (sender_open_id=? OR (? AND thread_key=? AND replied_at>0)) AND in_context=1
  AND (completed_at>0 OR (status='done' AND replied_at>0)) ORDER BY created_at,record_id`,
-		c.ID, work, c.Scope.BotID, c.Scope.ChatID, c.Scope.Actor)
+		c.ID, work, c.Scope.BotID, c.Scope.ChatID, c.Scope.Actor, c.Scope.SharedTopic(), c.Scope.Thread)
 	return err
 }
 

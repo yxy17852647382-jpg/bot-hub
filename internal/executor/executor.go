@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/agent-bridge/bot-hub/internal/session"
 )
 
 type RunRequest struct {
@@ -42,7 +43,17 @@ type RunRequest struct {
 	Timeout        time.Duration
 }
 
+// Codex 支持同一个线程逐轮指定模型和推理强度。其他引擎在启动时固定模型。
+func (r RunRequest) BindingModel() string {
+	if r.Engine == config.EngineCodex {
+		return ""
+	}
+	return fmt.Sprintf("%s/%s/%t", r.Model, r.Effort, r.Fast)
+}
+
 type RunResult struct {
+	TimedOut       bool   `json:"-"`
+	Outcome        string `json:"-"`
 	Usage          Usage  `json:"-"`
 	ResumeRejected bool   `json:"-"`
 	OK             bool   `json:"ok"`
@@ -59,6 +70,7 @@ type RunResult struct {
 // All engines (Codex, Antigravity, Claude Code) run as long-lived bidirectional sessions
 // wrapped uniformly with macOS Seatbelt sandboxing and cc-connect-aligned lifecycle guards.
 type DirectExecutor struct {
+	Slots    *session.Dispatcher
 	cfg      *config.Config
 	sessions *SessionManager
 }
@@ -71,6 +83,7 @@ func NewDirectExecutor(cfg *config.Config) *DirectExecutor {
 		newClaudeDriver(cfg),
 	)
 	return &DirectExecutor{
+		Slots:    session.NewDispatcher(cfg.Policy.ReadConcurrency, cfg.Policy.WriteConcurrency),
 		cfg:      cfg,
 		sessions: sm,
 	}
@@ -258,6 +271,7 @@ func (e *DirectExecutor) Run(ctx context.Context, req RunRequest) RunResult {
 		Fast:    req.Fast,
 	}
 	res = e.sessions.Run(ctx, runCtx, spec, in)
+	res.TimedOut = !res.OK && runCtx.Err() == context.DeadlineExceeded
 	if res.ErrorText != "" {
 		res.ErrorText = RedactSecrets(res.ErrorText, e.cfg)
 	}

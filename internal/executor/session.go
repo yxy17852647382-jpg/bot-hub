@@ -171,7 +171,11 @@ func spawnSandboxedCmd(cfg *config.Config, spec SessionSpec, args []string) (*ex
 		cmd = exec.Command(spec.Binary, args...)
 	}
 	cmd.Dir = spec.WorkDir
-	cmd.Env = spec.Env
+	env, err := agentEnv(cfg, spec)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("无法准备独立会话目录：%w", err)
+	}
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Bound cmd.Wait() even if a detached grandchild inherited stderr pipes.
 	cmd.WaitDelay = 3 * time.Second

@@ -144,6 +144,12 @@ func (m *Manager) personalConv(ctx context.Context, d *store.PersonalDraft, owne
 		return session.Scope{}, "", fmt.Errorf("无法确认个人托管会话身份")
 	}
 	scope := session.Scope{Source: "personal:" + platform, BotID: botID, ChatID: d.ChatID, Thread: d.TopicKey, Actor: owner + ":" + sender}
+	if d.ChatType == "group" && strings.HasPrefix(d.TopicKey, "thread:") {
+		if root, _, ok := strings.Cut(strings.TrimPrefix(d.TopicKey, "thread:"), "|"); ok && root != "" {
+			scope.Thread = root
+			scope.Actor = owner + ":" + session.TopicActor
+		}
+	}
 	title := d.TopicTitle
 	if title == "" {
 		title = truncateRunesCustody(d.TriggerText, 60)
@@ -628,7 +634,7 @@ func (m *Manager) process(ctx context.Context, d *store.PersonalDraft) error {
 			if !m.personalWriteAllowed(d, freshBot, dec) {
 				return fmt.Errorf("写入权限或审批已失效")
 			}
-		} else if !freshBot.EnableRead {
+		} else if !dec.Consult && !freshBot.EnableRead {
 			return fmt.Errorf("读取权限已停用")
 		}
 		return m.store.StartPersonalWork(d, engine, modelLabel)

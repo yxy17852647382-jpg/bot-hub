@@ -308,11 +308,7 @@ func (s *Scheduler) execute(runCtx context.Context, bot config.BotConfig, job *s
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
 	}
-	execCtx, execCancel := context.WithTimeout(runCtx, timeout)
-	defer execCancel()
-
-	// Share read/write concurrency slots with Router so write jobs never collide with chat writes
-	releaseLane, laneErr := s.router.AcquireLane(execCtx, job.Access)
+	releaseLane, laneErr := s.exec.Slots.Acquire(runCtx, job.Access, "")
 	var res executor.RunResult
 	if laneErr != nil {
 		res = executor.RunResult{OK: false, Engine: eng, Model: mdl, ErrorText: "等待执行通道取消或超时"}
@@ -320,7 +316,7 @@ func (s *Scheduler) execute(runCtx context.Context, bot config.BotConfig, job *s
 		if !current() {
 			res.ErrorText = "排队期间任务或权限已变更，未执行"
 		} else {
-			res = s.exec.Run(execCtx, executor.RunRequest{
+			res = s.exec.Run(runCtx, executor.RunRequest{
 				BotID:     bot.BotID,
 				Engine:    eng,
 				Model:     mdl,

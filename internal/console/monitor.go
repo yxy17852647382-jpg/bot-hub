@@ -317,7 +317,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "v0.2.34"
+		ver = "v0.2.35"
 	}
 
 	recentCronRuns, _ := s.store.ListScheduledJobRuns("", 6)
@@ -327,6 +327,7 @@ func (s *Server) handleMonitorOverview(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"latency":      latency,
+		"concurrency":  s.router.ConcurrencySnapshot(),
 		"generated_at": float64(time.Now().Unix()),
 		"service": func() map[string]any {
 			cc := s.cfg.ConsoleSnapshot()

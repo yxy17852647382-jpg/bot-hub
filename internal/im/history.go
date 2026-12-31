@@ -39,7 +39,7 @@ func (m IncomingMessage) InHistory(h HistoryMessage) bool {
 }
 
 // 先放本地消息，再放平台回查结果。同一消息优先采用平台正文，撤回和超出时间边界的消息不回填。
-func (m IncomingMessage) RecentHistory(items []HistoryMessage, after, before int64, exclude map[string]struct{}) []HistoryMessage {
+func (m IncomingMessage) RecentHistory(items []HistoryMessage, after, before int64, exclude map[string]struct{}, terms ...string) []HistoryMessage {
 	index := make(map[string]int)
 	var rows []HistoryMessage
 	for _, h := range items {
@@ -64,10 +64,21 @@ func (m IncomingMessage) RecentHistory(items []HistoryMessage, after, before int
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreateTimeMs < rows[j].CreateTimeMs })
 	// 窗口内优先保留主帖和本轮直接引用，按时间补足其余消息。
 	if drop := len(rows) - HistoryLimit; drop > 0 {
+		// 给较早的相关讨论保留最多三个位置。先做权限、时间和撤回过滤，再选关键词。
+		pins := map[int]bool{}
+		for i := drop - 1; i >= 0 && len(pins) < 3 && len(terms) > 0; i-- {
+			body := strings.ToLower(rows[i].Text)
+			for _, word := range terms {
+				if len([]rune(word)) >= 3 && strings.Contains(body, word) {
+					pins[i] = true
+					break
+				}
+			}
+		}
 		keep := rows[:0]
-		for _, h := range rows {
+		for i, h := range rows {
 			pinned := h.MessageID != "" && (h.MessageID == m.RootID || h.MessageID == m.ParentID)
-			if !pinned && drop > 0 {
+			if !pinned && !pins[i] && drop > 0 {
 				drop--
 				continue
 			}

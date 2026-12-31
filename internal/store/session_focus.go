@@ -11,6 +11,7 @@ const rootlessWorkCond = `(source_thread_key = '' OR EXISTS (
 	  AND t.bot_id = work_sessions.bot_id
 	  AND t.chat_id = work_sessions.source_chat_id
 	  AND t.trigger_message_id = work_sessions.source_thread_key
+      AND NOT EXISTS(SELECT 1 FROM session_works b JOIN session_conversations c ON b.conversation_id=c.id WHERE b.work_id=work_sessions.work_id AND c.thread<>'')
 ))`
 
 func (s *Store) IsMainChatWork(id string) bool {
@@ -86,7 +87,7 @@ type BackgroundItem struct {
 	Active                                              bool
 }
 
-func (s *Store) Background(source, bot, chat, thread, actor, work string) ([]BackgroundItem, error) {
+func (s *Store) Background(sc session.Scope, actor, work string) ([]BackgroundItem, error) {
 	rows, err := s.db.Query(`WITH numbered AS (`+session.Numbered+`), scoped AS (SELECT * FROM numbered WHERE archived=0), jobs AS (
 	SELECT c.id,c.num,c.active,w.work_id,w.title,w.status,'' AS approval,w.summary,w.updated_at AS stamp
 	FROM scoped c JOIN session_works sw ON sw.conversation_id=c.id JOIN work_sessions w ON w.work_id=sw.work_id
@@ -95,7 +96,7 @@ func (s *Store) Background(source, bot, chat, thread, actor, work string) ([]Bac
 	SELECT c.id,c.num,c.active,coalesce(nullif(a.work_id,''),'W-'||a.action_id),a.summary,'pending_approval',a.action_id,'',a.created_at
 	FROM approvals a JOIN scoped c ON c.id=json_extract(a.payload_json,'$.conversation_id')
 	WHERE a.action_type='work_write' AND a.bot_id=? AND a.chat_id=? AND a.requester_open_id=? AND a.status='pending' AND (a.expires_at<=0 OR a.expires_at>unixepoch())
-	) SELECT id,num,active,work_id,title,status,approval,summary FROM jobs WHERE (?='' OR work_id=?) ORDER BY approval<>'' DESC,status='running' DESC,stamp DESC LIMIT 16`, source, bot, chat, thread, actor, bot, chat, actor, bot, chat, actor, work, work)
+	) SELECT id,num,active,work_id,title,status,approval,summary FROM jobs WHERE (?='' OR work_id=?) ORDER BY approval<>'' DESC,status='running' DESC,stamp DESC LIMIT 16`, sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, sc.BotID, sc.ChatID, actor, sc.BotID, sc.ChatID, actor, work, work)
 	if err != nil {
 		return nil, err
 	}

@@ -12,10 +12,11 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/config"
 	"github.com/agent-bridge/bot-hub/internal/feishu"
 	"github.com/agent-bridge/bot-hub/internal/im"
+	"github.com/agent-bridge/bot-hub/internal/session"
 )
 
 const (
-	defaultContextBucketCap = 20
+	defaultContextBucketCap = 50
 	maxContextBuckets       = 256
 )
 
@@ -169,7 +170,9 @@ func (r *Router) recentContext(ctx context.Context, bot config.BotConfig, client
 	items := r.ctxBuf.Snapshot(bucket)
 	// 平台只补当前身份看不到的窗口，已保存的会话历史统一从主会话取。
 	rows := msg.RecentHistory(items, after, before, exclude)
-	need := len(rows) < im.HistoryLimit && msg.ChatType == "group"
+	terms := session.Keywords(msg.Text)
+	search := len(terms) > 0 && msg.ChatType == "group" && isBotMentioned(msg, bot)
+	need := msg.ChatType == "group" && (len(rows) < im.HistoryLimit || search && len(items) < defaultContextBucketCap)
 	if msg.ChatType == "p2p" && msg.ConversationID != "" && after == 0 {
 		records, _ := r.store.Sessions.History(botScope(bot, msg), msg.ConversationID, 1)
 		need = len(records) == 0
@@ -185,8 +188,8 @@ func (r *Router) recentContext(ctx context.Context, bot config.BotConfig, client
 		}
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		limit := im.HistoryLimit
-		if media {
-			limit = 50
+		if media || search {
+			limit = defaultContextBucketCap
 		}
 		var err error
 		fetched, err = client.ListRecentMessages(hctx, kind, id, limit, before)
@@ -221,7 +224,7 @@ func (r *Router) recentContext(ctx context.Context, bot config.BotConfig, client
 	if msg.ChatType == "group" && sessionThread(msg) != "" {
 		items = append(items, r.store.PublicThread(bot.BotID, msg.ChatID, sessionThread(msg), msg.SenderOpenID, after, before)...)
 	}
-	rows = msg.RecentHistory(items, after, before, exclude)
+	rows = msg.RecentHistory(items, after, before, exclude, terms...)
 	if media && len(fetched) > 0 {
 		c, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()

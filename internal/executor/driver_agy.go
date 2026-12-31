@@ -106,6 +106,7 @@ func (d *agyDriver) Engine() string { return config.EngineAntigravity }
 func buildAgyStreamArgs(spec SessionSpec) []string {
 	args := []string{
 		"--dangerously-skip-permissions",
+		"--no-server",
 		"--input-format=stream-json",
 		"--output-format=stream-json",
 	}

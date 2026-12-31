@@ -32,7 +32,7 @@ type Entry struct {
 const (
 	defaultHistoryLimit = 12
 	defaultTokenBudget  = 1200
-	recentWindowLimit   = 6
+	recentWindowLimit   = 10
 	maxDecisionKeep     = 8
 )
 
@@ -146,7 +146,7 @@ func (m *Manager) History(scope Scope, id string, limit int) ([]Entry, error) {
 	return rows, err
 }
 
-// LatestWork 只选择本会话已送达且未撤回的最近一项工作。闲聊和普通问答不改变工作焦点。
+// LatestWork 只选择本会话已送达且未撤回的最近一项工作。闲聊不改变工作焦点。
 func (m *Manager) LatestWork(scope Scope, id string) (Entry, error) {
 	if _, err := m.checkConv(scope, id); err != nil {
 		return Entry{}, err
@@ -179,7 +179,7 @@ func (m *Manager) Context(scope Scope, id, work, query string, budget int) (stri
 	}
 	// 非工作请求只能使用已送达的资料，不能继承工作授权。
 	selectRows := func(suffix string, extra ...any) ([]Entry, error) {
-		args := []any{id, active, work != ""}
+		args := []any{id, active, work != "" && !scope.SharedTopic()}
 		if strings.HasPrefix(scope.Source, "personal:") {
 			args = []any{id}
 		}
@@ -240,7 +240,7 @@ func (m *Manager) Context(scope Scope, id, work, query string, budget int) (stri
 			return "", err
 		}
 		pin(decs, "明确决定")
-		for _, kw := range extractKeywords(query) {
+		for _, kw := range Keywords(query) {
 			if len([]rune(kw)) < 3 {
 				continue
 			}
@@ -405,9 +405,9 @@ func (m *Manager) Delta(scope Scope, id, work, query string, after float64) (str
 	}
 	group := strings.HasSuffix(scope.Source, ":group")
 	entries, err := m.queryEntries(`SELECT `+memoryCols+` FROM session_history WHERE conversation_id=?
-		AND recalled=0 AND (work_id=? OR (work_id='' AND delivered=1))
+		AND recalled=0 AND (delivered=1 OR ?=0) AND (work_id=? OR (work_id='' AND delivered=1))
 		AND (created_at>? OR (? AND work_id=? AND delivered=1 AND created_at=?))
-		ORDER BY seq DESC LIMIT 12`, id, work, after, group, work, after)
+		ORDER BY seq DESC LIMIT 12`, id, scope.SharedTopic(), work, after, group, work, after)
 	if err != nil {
 		return "", err
 	}
@@ -484,7 +484,8 @@ func parseSimpleNumber(s string) int {
 	return tot + cur
 }
 
-func extractKeywords(q string) []string {
+// Keywords 从本轮请求提取少量检索词，供历史和工作成果回查。
+func Keywords(q string) []string {
 	var out []string
 	var buf []rune
 	flush := func() {
@@ -521,14 +522,6 @@ func truncateRunes(s string, n int) string {
 
 func estimateTokens(s string) int {
 	return (len(s) + 3) / 4
-}
-
-// 原消息已经送达且仍在本人的前台主会话内，才能作为群话题续聊的起点。
-func (m *Manager) HasDeliveredRoot(scope Scope, mid string) bool {
-	var hit int
-	return mid != "" && m.db.QueryRow(`SELECT 1 FROM session_history h JOIN session_conversations c ON c.id=h.conversation_id
-	WHERE c.source=? AND c.bot_id=? AND c.chat_id=? AND c.actor=? AND c.thread='' AND c.active=1 AND c.archived=0
-	AND h.message_id=? AND h.recalled=0 AND h.delivered=1 LIMIT 1`, scope.Source, scope.BotID, scope.ChatID, scope.Actor, mid).Scan(&hit) == nil
 }
 
 // 只在两轮之间压缩。优先使用最近一次有效的原生用量，缺失时按可见记录估计。

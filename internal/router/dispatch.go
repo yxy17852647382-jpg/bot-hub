@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"log"
 	"strings"
@@ -15,20 +14,9 @@ import (
 	"github.com/agent-bridge/bot-hub/internal/store"
 )
 
-// 任一身份、权限、执行目录、角色或模型变化都会得到不同的绑定。禁止从 CLI 的“最近会话”推断。
-func (r *Router) nativeKey(bot config.BotConfig, msg im.IncomingMessage, req executor.RunRequest) string {
-	key := []string{
-		bot.Platform, bot.AppID, bot.BotID, bot.OwnerOpenID, bot.ConsultProject,
-		msg.ChatID, msg.ChatType, msg.SenderType, msg.SenderOpenID, msg.ConversationID,
-		req.SessionKey, req.WorkDir, req.WorkRoot, req.Access, req.Engine, req.Model, req.Effort, req.RoleKey,
-		fmt.Sprint(req.Fast, req.IsOwner, req.Restricted, bot.EnableRead, bot.EnableWrite),
-		strings.Join(r.cfg.ExecutionPrivacyPaths(), "\n"), fmt.Sprint(r.cfg.BinariesSnapshot()),
-	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(key, "\x00"))))
-}
-
 // 两种入口共用同一个执行计划。机器人关联工作记录，个人托管在代发原文后才提交会话绑定。
 type workRun struct {
+	answer     *agent.Decision
 	in         agent.Input
 	msg        im.IncomingMessage
 	base       executor.RunRequest
@@ -80,8 +68,8 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 	if msg.DeliverFiles && in.OutputDir == "" {
 		return fail("无法创建临时交付目录，本轮未执行。"), "文件交付准备失败"
 	}
-	if in.External || !in.MatchesMain(bot) || msg.SenderOpenID == "" || strings.TrimSpace(base.WorkRoot) == "" || (base.Access != "read" && base.Access != "write") ||
-		(base.Access == "read" && !bot.EnableRead) || (base.Access == "write" && (!bot.EnableWrite || !base.IsOwner && approval == "")) ||
+	if in.External && work.answer == nil || !in.MatchesMain(bot) || msg.SenderOpenID == "" || strings.TrimSpace(base.WorkRoot) == "" || (base.Access != "read" && base.Access != "write") ||
+		(base.Access == "read" && !bot.EnableRead && work.answer == nil) || (base.Access == "write" && (!bot.EnableWrite || !base.IsOwner && approval == "")) ||
 		(in.Personal && (work.beforeWork == nil || w != nil || base.IsOwner)) || (!in.Personal && w == nil) {
 		return fail("当前没有相应的工作权限。"), "工作范围无效"
 	}
@@ -90,14 +78,6 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 		(work.draft != nil && work.draft.ConversationID != sid) {
 		return fail("工作会话不匹配。"), "工作会话不匹配"
 	}
-	endWait := session.Track(ctx, "wait")
-	release, err := r.AcquireLane(ctx, base.Access)
-	endWait()
-	if err != nil {
-		return fail("等待执行时结束。"), "等待执行时结束"
-	}
-	defer release()
-	defer session.Track(ctx, "run")()
 	allowed := func() bool {
 		if ctx.Err() != nil || (!in.Personal && r.isRecalled(msg.MessageID)) {
 			return false
@@ -106,6 +86,9 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 			return false
 		}
 		c, err := sessions.Get(scope, sid)
+		if !in.Personal && (!r.cfg.PolicySnapshot().Enabled || r.groupGate(bot, msg, bot.GroupFor(msg.ChatID).Role) != "") {
+			return false
+		}
 		return err == nil && c != nil && !c.Archived
 	}
 	// 每个入口按原身份复查审批。托管回调同时确认原消息未撤回、本人尚未接手。
@@ -121,28 +104,38 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 		}
 		return nil
 	}
+	defer session.Track(ctx, "run")()
+	if work.answer != nil {
+		if base.Access != "read" {
+			return fail("普通答复不能写入。"), "执行权限不匹配"
+		}
+		if err := authorize(); err != nil {
+			return fail(err.Error()), err.Error()
+		}
+		if !in.Personal || !in.External {
+			visible, e := sessions.Context(scope, sid, "", in.Text, 3000)
+			if e != nil {
+				return fail("无法核对可见历史。"), "读取会话历史失败"
+			}
+			in.WorkContext = visible
+		}
+		reply, err := r.main.Answer(ctx, bot, in, *work.answer)
+		if err != nil {
+			return fail(err.Error()), "只读答复未完成"
+		}
+		if !allowed() {
+			return fail("会话或身份已变化。"), "已停止"
+		}
+		return executor.RunResult{OK: true, ReplyText: reply.Reply, Outcome: reply.Reply, Engine: bot.ReadAgent, Model: bot.ReadModel}, "只读答复"
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.workTimeout())
+	defer cancel()
 	if err := authorize(); err != nil {
 		return fail(err.Error()), err.Error()
 	}
+	req, access := base, base.Access
 	var note string
-	run := func(ctx context.Context, stage, prev string) executor.RunResult {
-		if !allowed() {
-			return fail("当前请求或执行范围已变更，未继续操作。")
-		}
-		req := base
-		auth := approval
-		access := stage
-		if stage == "inspect" || stage == "verify" {
-			access = "read"
-			auth = ""
-			req.Access = "read"
-			req.Engine, req.Model, req.Effort, req.Fast = resolveSessionModel(bot, "read", nil)
-			req.SessionKey = ""
-			req.Stateless = true
-		}
-		if access == "read" && !bot.EnableRead {
-			return fail("当前未启用只读能力。")
-		}
+	run := func() executor.RunResult {
 		req.PersistSession = !req.Stateless && (access == "read" || base.IsOwner && approval == "")
 		if in.Personal {
 			req.PersistSession = req.PersistSession && work.draft != nil
@@ -175,7 +168,7 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				}
 				req.NativeSession = b.NativeID
 				if b.NativeID == "" {
-					r.exec.CloseScope(bot.BotID, req.SessionKey)
+					r.closeWorkScopes(bot.BotID, msg.ChatID, w.WorkID)
 				} else if access == "read" && r.exec.HasLiveWorkSession(req) {
 					after = b.SyncedAt
 				}
@@ -192,7 +185,7 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				r.exec.CloseScopePrefix(bot.BotID, workScopePrefix(msg.ChatID, w.WorkID))
 			}
 		}
-		if turn != nil && approval == "" && !msg.DeliverFiles && (stage == "read" || stage == "write" && base.IsOwner) {
+		if turn != nil && approval == "" && !msg.DeliverFiles && (access == "read" || access == "write" && base.IsOwner) {
 			req.OnSteer = func(send executor.Steer) {
 				r.runMu.Lock()
 				defer r.runMu.Unlock()
@@ -214,23 +207,38 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 				return fail("原会话历史无法核对，已暂停。")
 			}
 			if w != nil {
-				if h, _ := w.RawContext["handoff_return_note"].(string); h != "" {
+				if h, _ := w.RawContext["handoff_return_note"].(string); h != "" && w.RequesterOpenID == msg.SenderOpenID {
 					history += "\n" + h
 				}
+				results, e := r.store.WorkResults(bot.BotID, msg.ChatID, msg.SenderOpenID, w.WorkID, in.Text, in.IsOwner)
+				if e != nil {
+					return fail("工作成果无法核对，未执行。")
+				}
+				history += results
+			} else if in.Personal && in.ActiveWorkID != "" {
+				detail, e := r.store.PersonalWorkResult(bot.BotID, in.ChatID, in.SenderID, in.ActiveWorkID)
+				if e != nil {
+					return fail("无法核对上轮工作成果。")
+				}
+				history += detail
 			}
-			req.Prompt = in.WorkPrompt(bot.Name, msg.WorkTarget, stage, auth, history, prev)
-			if access == "write" && (msg.InspectFirst || !in.Personal) {
+			req.Prompt = in.WorkPrompt(bot.Name, msg.WorkTarget, access, approval, history)
+			if access == "write" && !in.Personal {
 				if err := authorize(); err != nil {
 					return fail(err.Error())
 				}
 			} else if !allowed() {
 				return fail("执行范围已变化，未继续操作。")
 			}
-			return r.runWork(ctx, req)
+			result := agent.WorkResult(r.runWork(ctx, req))
+			// JSON 解码可能还原被转义的敏感字面量，拆分后再检查两个交付面。
+			result.ReplyText = r.RedactReviewText(result.ReplyText)
+			result.Outcome = r.RedactReviewText(result.Outcome)
+			return result
 		}
 		res := execute()
 		resumeFailed := req.NativeSession != "" && (executor.IsStaleSessionError(res.ErrorText) || res.ResumeRejected)
-		if !res.OK && allowed() && resumeFailed && (access == "read" || res.ResumeRejected) {
+		if !res.OK && !res.TimedOut && allowed() && resumeFailed && (access == "read" || res.ResumeRejected) {
 			if w != nil {
 				r.closeWorkScopes(bot.BotID, msg.ChatID, w.WorkID)
 			} else {
@@ -253,16 +261,18 @@ func (r *Router) dispatch(ctx context.Context, bot config.BotConfig, work workRu
 		}
 		return res
 	}
-	if turn != nil {
-		in.Main.Supplements = func() string {
-			r.runMu.Lock()
-			defer r.runMu.Unlock()
-			return strings.Join(turn.supplements, "\n")
+	res := run()
+	if note == "" {
+		note = map[string]string{"read": "读取排查", "write": "授权写入"}[access]
+	}
+	if !res.OK {
+		if res.TimedOut {
+			note += " · 执行超时"
+		}
+		res.ReplyText = "本轮排查未完成，暂时无法确认结论。"
+		if access == "write" {
+			res.ReplyText = "本轮未能确认写入结果，请先核对实际状态，勿重复操作。"
 		}
 	}
-	res, path := r.main.Execute(ctx, bot, in, agent.Plan{ReadOnly: base.Access == "read", Inspect: msg.InspectFirst, Verify: msg.VerifyAfter, Approved: approval != ""}, run)
-	if note != "" {
-		path += " · " + note
-	}
-	return res, path
+	return res, note
 }

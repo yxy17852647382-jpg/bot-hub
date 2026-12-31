@@ -3,7 +3,6 @@ package router
 import (
 	"context"
 	"fmt"
-	"github.com/agent-bridge/bot-hub/internal/executor"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/agent-bridge/bot-hub/internal/agent"
 	"github.com/agent-bridge/bot-hub/internal/config"
+	"github.com/agent-bridge/bot-hub/internal/executor"
 	"github.com/agent-bridge/bot-hub/internal/im"
 	"github.com/agent-bridge/bot-hub/internal/session"
 	"github.com/agent-bridge/bot-hub/internal/store"
@@ -39,6 +39,7 @@ func (r *Router) beginTurn(ctx context.Context, msg im.IncomingMessage, batchIDs
 		thread:  conversationThread(msg),
 		sender:  msg.SenderOpenID,
 		message: msg.MessageID,
+		conv:    msg.ConversationID,
 		parent:  msg.ParentID,
 		batch:   batchIDs,
 		cancel:  cancel,
@@ -47,6 +48,7 @@ func (r *Router) beginTurn(ctx context.Context, msg im.IncomingMessage, batchIDs
 	r.runMu.Lock()
 	r.turns = append(r.turns, t)
 	r.runMu.Unlock()
+	ctx = session.WithWait(ctx, r.waitHook(ctx, t, msg))
 	return ctx, t, func() {
 		cancel()
 		r.runMu.Lock()
@@ -88,7 +90,7 @@ func turnDependsOn(t, other *activeTurn) bool {
 	if t.conv != "" && other.conv != "" && t.conv != other.conv {
 		return false
 	}
-	if t.sender != other.sender {
+	if t.sender != other.sender && (t.thread == "" || t.thread != other.thread) {
 		return false
 	}
 	if t.work != "" && other.work != "" {
@@ -221,6 +223,18 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 	if msg.SenderOpenID == "" || im.IsBotSender(msg.SenderType, msg.SenderOpenID) {
 		return "仅限本人或任务发起人控制当前任务。"
 	}
+	// CC core/session_access.go：共享讨论不授予操作他人会话的权利。
+	shared := botScope(bot, msg).SharedTopic() && msg.SenderOpenID != bot.OwnerOpenID
+	if shared {
+		switch action {
+		case "new_topic", "fg", "open", "compact", "archive", "rename":
+			return "共享话题的会话切换和重置仅限主人操作。"
+		case "switch":
+			if strings.HasPrefix(explicitID, "S-") {
+				return "共享话题的会话切换仅限主人操作。"
+			}
+		}
+	}
 	if action == "switch" && strings.HasPrefix(explicitID, "S-") {
 		action = "fg"
 	}
@@ -269,7 +283,7 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 					}
 					id := c.WorkID
 					if id == "" {
-						items, _ := r.store.Background(sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, "")
+						items, _ := r.store.Background(sc, msg.SenderOpenID, "")
 						for _, x := range items {
 							if x.SessionID == c.ID && x.Approval != "" {
 								if id != "" {
@@ -296,6 +310,9 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 				return note
 			}
 		}
+		if shared {
+			return "共享话题不允许切换他人的前台会话。"
+		}
 		return r.conversationCommand(bot, msg, action, explicitID)
 	case "sessions", "open", "history", "archive", "compact", "fg":
 		return r.conversationCommand(bot, msg, action, explicitID)
@@ -321,13 +338,13 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 		// 首次写入待审批时只有原单，工作记录要等批准后才建立。
 		if action == "stop" && strings.HasPrefix(explicitID, "W-A-") {
 			sc := botScope(bot, msg)
-			rows, err := r.store.Background(sc.Source, sc.BotID, sc.ChatID, sc.Thread, sc.Actor, explicitID)
+			rows, err := r.store.Background(sc, msg.SenderOpenID, explicitID)
 			if err != nil {
 				return unclear
 			}
 			for _, row := range rows {
 				if row.Approval != "" && store.WriteWorkID(row.Approval) == explicitID {
-					if _, ok, _ := r.store.DecideApproval(row.Approval, "cancelled", sc.Actor, "请求已停止，未执行写入", ""); ok {
+					if _, ok, _ := r.store.DecideApproval(row.Approval, "cancelled", msg.SenderOpenID, "请求已停止，未执行写入", ""); ok {
 						r.store.CancelPendingWrite(row.Approval)
 						return "已停止待审批任务。"
 					}
@@ -347,6 +364,9 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 		}
 	}
 
+	if item != nil && action == "stop" && item.RequesterOpenID != msg.SenderOpenID && len(r.candidates(turn, msg, item.WorkID)) == 0 {
+		return "仅能停止自己发起的任务。"
+	}
 	if item != nil && action != "status" && item.TakenOver {
 		return "该事项已转 Orca 人工接管，无法在会话中直接停止或重置。"
 	}
@@ -385,7 +405,7 @@ func (r *Router) handleControl(bot config.BotConfig, msg im.IncomingMessage, tur
 	}
 
 	if action == "stop" {
-		if item != nil && r.store.CancelGroupWork(item.WorkID, "发起人已停止群协作") {
+		if item != nil && item.RequesterOpenID == msg.SenderOpenID && r.store.CancelGroupWork(item.WorkID, "发起人已停止群协作") {
 			for _, t := range targets {
 				t.cancel()
 			}
@@ -501,12 +521,6 @@ func (r *Router) cancelPendingForControl(msg im.IncomingMessage, item *store.Wor
 		probe.RootID = item.SourceThreadKey
 		probe.ParentID = item.SourceThreadKey
 		probe.ThreadID = item.SourceThreadKey
-		if msg.SenderOpenID != item.RequesterOpenID && item.RequesterOpenID != "" {
-			if r.cancelPendingBatch(probe) {
-				cancelled = true
-			}
-			probe.SenderOpenID = item.RequesterOpenID
-		}
 		if r.cancelPendingBatch(probe) {
 			cancelled = true
 		}
@@ -538,7 +552,7 @@ func (r *Router) stopBotTurns(botID string) int {
 // 只有明确关联、同一个发送人和同一权限的补充才能并入原轮。审批不随补充扩权。
 func (r *Router) trySteer(ctx context.Context, t *activeTurn, bot config.BotConfig, msg im.IncomingMessage, d agent.Decision, text string, atts []im.Attachment) executor.SteerStatus {
 	if !d.Steer || !d.Related || d.Blocked != "" || d.Clarify || d.Control != "" || d.TodoTitle != "" ||
-		(d.Route != "read" && d.Route != "write") || d.InspectFirst || d.VerifyAfter || d.DeliverFiles ||
+		(d.Route != "read" && d.Route != "write") || d.DeliverFiles ||
 		msg.Recovered || msg.ParentWork == "" || msg.SenderOpenID == "" || strings.TrimSpace(text) == "" ||
 		(d.Route == "write" && msg.SenderOpenID != bot.OwnerOpenID) {
 		return executor.SteerRejected
@@ -578,89 +592,4 @@ func (r *Router) trySteer(ctx context.Context, t *activeTurn, bot config.BotConf
 		r.runMu.Unlock()
 	}
 	return status
-}
-
-// CC core/engine.go 的忙碌队列上限，复用已登记的轮次，不另建内存任务队列。
-const maxQueuedMessages = 5
-
-func (r *Router) queueDepth(t *activeTurn) int {
-	r.runMu.Lock()
-	defer r.runMu.Unlock()
-	n := 0
-	for _, other := range r.turns {
-		if other == t {
-			break
-		}
-		if other.detached || other.bot != t.bot || other.chat != t.chat || !turnDependsOn(t, other) {
-			continue
-		}
-		n++
-	}
-	return n
-}
-
-func (r *Router) queueSummary(bot config.BotConfig, msg im.IncomingMessage) string {
-	sc := botScope(bot, msg)
-	c, _ := r.store.Sessions.Active(sc)
-	if c == nil {
-		return "当前会话没有待处理任务。"
-	}
-	r.runMu.Lock()
-	defer r.runMu.Unlock()
-	running, queued := 0, 0
-	for _, t := range r.turns {
-		if t.detached || t.conv != c.ID || t.bot != bot.BotID || t.chat != msg.ChatID || t.sender != msg.SenderOpenID {
-			continue
-		}
-		if t.queued {
-			queued++
-		} else {
-			running++
-		}
-	}
-	return fmt.Sprintf("当前会话处理中 %d 条，排队 %d/%d 条。/bg list 查看其他工作。", running, queued, maxQueuedMessages)
-}
-
-func isSupplement(text string) bool {
-	fields := strings.Fields(text)
-	return len(fields) > 0 && (fields[0] == "/ps" || fields[0] == "/btw")
-}
-
-// 同一任务按登记顺序等待。只有显式补充或持续排队才额外回执，短任务只发最终结果。
-func (r *Router) waitQueued(ctx context.Context, t *botTurn, n int) (bool, bool) {
-	if n == 0 {
-		return r.waitTurnWithState(ctx, t.active)
-	}
-	defer session.Track(ctx, "wait")()
-	r.runMu.Lock()
-	t.active.queued = true
-	r.runMu.Unlock()
-	defer func() { r.runMu.Lock(); t.active.queued = false; r.runMu.Unlock() }()
-	text := fmt.Sprintf("已排队，前面有 %d 条消息。", n)
-	if t.supplement || t.decision.Steer {
-		text = "补充已排队，当前工作结束后继续处理。"
-	}
-	_ = r.store.MarkQueued(t.bot.BotID, t.msg.MessageID, text)
-	msg, client, direct := t.msg, t.client, !t.input.SenderIsBot && (t.input.IsP2P || t.input.IsMentioned)
-	notify := func() {
-		if !direct || ctx.Err() != nil || r.isRecalled(msg.MessageID) {
-			return
-		}
-		current, ok := r.cfg.BotByID(msg.BotID)
-		if !ok || !current.IsEnabled() || current.AppID != t.bot.AppID || !r.cfg.PolicySnapshot().Enabled || r.groupGate(current, msg, current.GroupFor(msg.ChatID).Role) != "" {
-			return
-		}
-		_, _ = r.replyHelper(ctx, client, msg, text, msg.ChatType != "p2p")
-	}
-	if t.supplement {
-		notify()
-	} else {
-		timer := time.AfterFunc(2*time.Second, func() {
-			if r.queueDepth(t.active) > 0 && ctx.Err() == nil {
-				notify()
-			}
-		})
-		defer timer.Stop()
-	}
-	return r.waitTurnWithState(ctx, t.active)
 }

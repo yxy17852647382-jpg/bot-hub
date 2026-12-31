@@ -107,6 +107,10 @@ func (m *Manager) SaveBinding(b Binding) error {
 		return ErrWorkBoundElsewhere
 	}
 
+	// CC InvalidateForAgent：切回旧引擎也不能再次拾取已离开的绑定。
+	if _, err = tx.Exec("DELETE FROM session_native_bindings WHERE conversation_id=? AND work_id=? AND binding_key<>?", b.ConversationID, b.WorkID, b.Key); err != nil {
+		return err
+	}
 	syncedAt := b.SyncedAt
 	if syncedAt <= 0 {
 		syncedAt = nowSeconds()
@@ -190,6 +194,9 @@ func (m *Manager) MainBinding(sc Scope, id, key string, personal bool) (Binding,
 		return Binding{}, ErrNotFound
 	}
 	b := Binding{ConversationID: id, Key: key}
+	if _, err = m.db.Exec("DELETE FROM session_native_bindings WHERE conversation_id=? AND work_id='' AND binding_key<>?", id, key); err != nil {
+		return b, err
+	}
 	if personal {
 		// 草稿独占原生上下文，只有原文确认发送后才允许下一次取用。
 		err = m.db.QueryRow(`DELETE FROM session_native_bindings WHERE conversation_id=? AND work_id='' AND binding_key=? RETURNING native_id`, id, key).Scan(&b.NativeID)

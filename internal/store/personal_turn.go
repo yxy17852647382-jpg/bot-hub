@@ -147,7 +147,9 @@ func (s *Store) NextPersonal() (*PersonalDraft, error) {
 	err := s.db.QueryRow(`UPDATE personal_drafts SET status='routing',updated_at=? WHERE draft_id=(
 		SELECT q.draft_id FROM personal_drafts q WHERE q.status='queued'
 		AND NOT EXISTS(SELECT 1 FROM personal_drafts a WHERE a.status IN ('routing','working','writing')
-		    AND a.bot_id=q.bot_id AND a.chat_id=q.chat_id AND a.topic_key=q.topic_key AND a.sender_open_id=q.sender_open_id)
+		    AND a.bot_id=q.bot_id AND a.chat_id=q.chat_id AND
+            ((a.topic_key=q.topic_key AND a.sender_open_id=q.sender_open_id) OR
+             (q.topic_key LIKE 'thread:%|%' AND a.topic_key LIKE 'thread:%|%' AND substr(a.topic_key,1,instr(a.topic_key,'|'))=substr(q.topic_key,1,instr(q.topic_key,'|')))))
 		ORDER BY q.created_at LIMIT 1) RETURNING draft_id`, nowFloat()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

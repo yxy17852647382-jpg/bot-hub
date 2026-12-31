@@ -63,7 +63,8 @@ func (r *Router) requestWriteApproval(
 		ttlSec = 86400
 	}
 	payload := map[string]any{
-		"approved_app": bot.AppID, "approved_owner": bot.OwnerOpenID, "from_main_chat": msg.MainChatOrigin, "approved_root": bot.WorkspaceRoot, "conversation_id": msg.ConversationID, "memory_decision": msg.MemoryDecision, "inspect_first": msg.InspectFirst, "verify_after": msg.VerifyAfter,
+		"approved_app": bot.AppID, "approved_owner": bot.OwnerOpenID, "approved_root": bot.WorkspaceRoot,
+		"conversation_id": msg.ConversationID, "memory_decision": msg.MemoryDecision,
 		"deliver_files":    msg.DeliverFiles,
 		"work_target":      msg.WorkTarget,
 		"clean_text":       cleanText,
@@ -338,9 +339,6 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 		msg.ConversationID, _ = appr.Payload["conversation_id"].(string)
 		msg.WorkTarget, _ = appr.Payload["work_target"].(string)
 		msg.MemoryDecision, _ = appr.Payload["memory_decision"].(string)
-		msg.MainChatOrigin, _ = appr.Payload["from_main_chat"].(bool)
-		msg.InspectFirst, _ = appr.Payload["inspect_first"].(bool)
-		msg.VerifyAfter, _ = appr.Payload["verify_after"].(bool)
 		msg.DeliverFiles, _ = appr.Payload["deliver_files"].(bool)
 		mention := formatRequesterMention(bot.Platform, chatType, appr.RequesterOpenID, appr.RequesterName)
 		if newStatus == "rejected" {
@@ -356,7 +354,7 @@ func (r *Router) DecideApproval(ctx context.Context, actionID, decision, decided
 			go func() {
 				notice := fmt.Sprintf("%s审批单 `%s` 已通过，已排队执行，完成后会回复结果。", mention, appr.ActionID)
 				_, _ = r.replyHelper(r.baseCtx, client, msg, notice, chatType != "p2p")
-				r.executeWorkTurn(r.baseCtx, nil, bot, client, msg, cleanText, quotedText, chatContext, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID)
+				r.executeWorkTurn(r.baseCtx, nil, bot, client, msg, cleanText, quotedText, chatContext, atts, appr.RequesterName, appr.ChatName, false, "write", title, existing, fmt.Sprintf("主人已批准写入审批单 %s，进入工作区执行", appr.ActionID), appr.ActionID, nil)
 			}()
 		}
 	}

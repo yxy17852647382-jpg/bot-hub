@@ -36,9 +36,6 @@ type Router struct {
 	botsMu  sync.RWMutex
 	clients map[string]im.Client
 
-	readSem  chan struct{}
-	writeSem chan struct{}
-
 	workLocksMu sync.Mutex
 	workLocks   map[string]*sync.Mutex
 
@@ -69,14 +66,6 @@ var (
 )
 
 func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, orca *takeover.OrcaClient) *Router {
-	rCap := cfg.Policy.ReadConcurrency
-	if rCap < 1 {
-		rCap = 4
-	}
-	wCap := cfg.Policy.WriteConcurrency
-	if wCap < 1 {
-		wCap = 1
-	}
 	rt := &Router{
 		main:      agent.New(cfg, exec),
 		cfg:       cfg,
@@ -85,8 +74,6 @@ func New(cfg *config.Config, st *store.Store, exec *executor.DirectExecutor, orc
 		orca:      orca,
 		baseCtx:   context.Background(),
 		clients:   make(map[string]im.Client),
-		readSem:   make(chan struct{}, rCap),
-		writeSem:  make(chan struct{}, wCap),
 		workLocks: make(map[string]*sync.Mutex),
 		recalled:  make(map[string]time.Time),
 		ctxBuf:    newGroupContextBuffer(defaultContextBucketCap),
@@ -111,20 +98,6 @@ func (r *Router) Shutdown() {
 	r.stopCtx()
 	r.debouncer.Close()
 	r.stopBotTurns("")
-}
-
-// AcquireLane acquires a shared read or write concurrency slot, respecting ctx cancellation.
-func (r *Router) AcquireLane(ctx context.Context, access string) (func(), error) {
-	sem := r.readSem
-	if access == "write" {
-		sem = r.writeSem
-	}
-	select {
-	case sem <- struct{}{}:
-		return func() { <-sem }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 func (r *Router) isControlMessage(msg im.IncomingMessage) bool {
@@ -305,9 +278,8 @@ func (r *Router) BotConnectionInfo(botID string) (state string, connected bool, 
 	return c.ConnectionInfo()
 }
 
-// ConcurrencySnapshot returns live slot usage for read and write execution lanes.
-func (r *Router) ConcurrencySnapshot() (readUsed, readCap, writeUsed, writeCap int) {
-	return len(r.readSem), cap(r.readSem), len(r.writeSem), cap(r.writeSem)
+func (r *Router) ConcurrencySnapshot() map[string]map[string]int {
+	return r.exec.Slots.Snapshot()
 }
 
 func (r *Router) AllConnected() bool {
@@ -434,7 +406,6 @@ func (r *Router) processMessageBatch(ctx context.Context, batch []im.IncomingMes
 			batchIDs = append(batchIDs, bm.MessageID)
 		}
 	}
-	r.resolveThreadOrigin(bot, &msg)
 	ctx, turn, finish := r.beginTurn(ctx, msg, batchIDs...)
 	defer finish()
 	senderName, chatName := r.resolveDisplayNames(ctx, bot, client, msg, groupRule, isP2P, isOwner)

@@ -17,10 +17,11 @@ import (
 func botScope(bot config.BotConfig, m im.IncomingMessage) session.Scope {
 	source := "bot:" + im.NormalizePlatform(bot.Platform) + ":" + m.ChatType
 	thread := sessionThread(m)
-	if m.MainChatOrigin {
-		thread = ""
+	actor := m.SenderOpenID
+	if m.ChatType == "group" && thread != "" && actor != "" {
+		actor = session.TopicActor
 	}
-	return session.Scope{Source: source, BotID: bot.BotID, ChatID: m.ChatID, Thread: thread, Actor: m.SenderOpenID}
+	return session.Scope{Source: source, BotID: bot.BotID, ChatID: m.ChatID, Thread: thread, Actor: actor}
 }
 func (r *Router) workScope(w *store.WorkItem) session.Scope {
 	bot, _ := r.cfg.BotByID(w.BotID)
@@ -33,44 +34,30 @@ func (r *Router) workScope(w *store.WorkItem) session.Scope {
 	return botScope(bot, msg)
 }
 
-// 普通群消息在收到第一条回复后才有根消息 ID。只认本群、本人、未撤回的原始记录。
-func (r *Router) resolveThreadOrigin(bot config.BotConfig, msg *im.IncomingMessage) {
-	if msg.ChatType != "group" {
-		return
-	}
-	root := sessionThread(*msg)
-	if root == "" && msg.ParentID != "" {
-		if w, _ := r.store.FindQuotedWork(bot.BotID, msg.ChatID, msg.ParentID); w != nil && w.RequesterOpenID == msg.SenderOpenID && w.SourceThreadKey != "" {
-			root = w.SourceThreadKey
-			msg.RootID = root
-		}
-	}
+// 只从同群真实根帖引入这件工作，普通引用不会合并不同发起人的会话。
+func (r *Router) threadWork(msg im.IncomingMessage) *store.WorkItem {
+	root := sessionThread(msg)
 	if root == "" {
-		return
+		return nil
 	}
-	scope := botScope(bot, *msg)
-	scope.Thread = ""
-	m := r.store.Sessions
-	if c, _ := m.Active(botScope(bot, *msg)); c != nil {
-		return
+	w, _ := r.store.FindQuotedWork(msg.BotID, msg.ChatID, root)
+	if r.scopedWork(msg, w) {
+		return w
 	}
-	if w, _ := r.store.FindQuotedWork(bot.BotID, msg.ChatID, root); r.scopedWork(*msg, w) {
-		if c, _ := m.ForWork(scope, w.WorkID); c != nil && c.Active && !c.Archived {
-			msg.MainChatOrigin = true
-			msg.ParentWork = w.WorkID
-			return
-		}
-	}
-	if m.HasDeliveredRoot(scope, root) {
-		msg.MainChatOrigin = true
-	}
+	return nil
 }
 
 func (r *Router) canFollow(bot config.BotConfig, msg im.IncomingMessage, t *activeTurn) bool {
 	if sessionThread(msg) == "" {
 		return false
 	}
-	if msg.ParentWork != "" || r.sessionWork(bot, msg) != nil {
+	if w := r.sessionWork(bot, msg); w != nil {
+		// 只由已确认的协作者回帖推进等待中的派单，避免把旁观者误当作新任务。
+		if w.Status == "running" {
+			if groups, err := r.store.GroupWorks(bot.BotID, msg.ChatID, w.WorkID); err != nil || len(groups) > 0 {
+				return false
+			}
+		}
 		return true
 	}
 	scope := botScope(bot, msg)
@@ -78,6 +65,8 @@ func (r *Router) canFollow(bot config.BotConfig, msg im.IncomingMessage, t *acti
 		if history, e := r.store.Sessions.History(scope, c.ID, 1); e == nil && len(history) > 0 {
 			return true
 		}
+	} else if err == nil && r.threadWork(msg) != nil {
+		return true
 	}
 	return len(r.candidates(t, msg, "")) > 0
 }
@@ -99,15 +88,6 @@ func (r *Router) locate(bot config.BotConfig, msg im.IncomingMessage) (*session.
 			if err != nil || !r.scopedWork(msg, w) {
 				return nil, nil, session.ErrNotFound
 			}
-		}
-	} else if msg.MainChatOrigin && msg.ParentWork != "" {
-		w, err = r.store.GetWorkItem(msg.ParentWork)
-		if err != nil || !r.scopedWork(msg, w) {
-			return nil, nil, session.ErrNotFound
-		}
-		c, err = m.ForWork(scope, w.WorkID)
-		if err != nil || c == nil || c.Archived {
-			return nil, nil, session.ErrNotFound
 		}
 	} else if msg.ParentID != "" {
 		w, err = r.store.FindQuotedWork(bot.BotID, msg.ChatID, msg.ParentID)
@@ -138,6 +118,9 @@ func (r *Router) locate(bot config.BotConfig, msg im.IncomingMessage) (*session.
 		if err != nil {
 			return nil, nil, err
 		}
+	}
+	if c == nil && w == nil && scope.SharedTopic() {
+		w = r.threadWork(msg)
 	}
 	if c == nil {
 		c, err = m.Ensure(scope, truncateRunes(r.RedactReviewText(botMessageText(msg, bot)), 60))
@@ -316,7 +299,7 @@ func (r *Router) BindConversation(ctx context.Context, bot config.BotConfig, msg
 	if msg.ConversationID == "" {
 		return session.ErrNotFound
 	}
-	return r.store.Sessions.Bind(botScope(bot, msg), msg.ConversationID, w.WorkID, !msg.MainChatOrigin && (msg.ParentID == "" || msg.ParentID == sessionThread(msg)))
+	return r.store.Sessions.Bind(botScope(bot, msg), msg.ConversationID, w.WorkID, (msg.ParentID == "" || sessionThread(msg) != ""))
 }
 
 func (r *Router) conversationWork(bot config.BotConfig, msg im.IncomingMessage, id string) *store.WorkItem {
@@ -351,6 +334,10 @@ func (r *Router) handoffHistory(w *store.WorkItem) string {
 		return w.Summary
 	}
 	history, err := m.Context(scope, c.ID, w.WorkID, "", 12000)
+	bot, _ := r.cfg.BotByID(w.BotID)
+	if results, e := r.store.WorkResults(w.BotID, w.SourceChatID, w.RequesterOpenID, w.WorkID, "", bot.OwnerOpenID == w.RequesterOpenID); e == nil {
+		history += results
+	}
 	if err != nil {
 		return w.Summary
 	}

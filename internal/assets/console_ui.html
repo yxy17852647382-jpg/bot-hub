@@ -1688,6 +1688,7 @@
           <div class="card" id="mon-latency-card">
             <div class="card-title">消息处理耗时</div>
             <div class="field-hint" style="margin-bottom:10px">按处理轮次统计阶段均值。P95 为 95% 的轮次在此时间内结束。收件准备含合并等待及上下文准备，个人侧从托管任务入队计时。</div>
+            <div id="mon-lanes" style="display:flex;flex-wrap:wrap;gap:10px;margin:4px 0 14px"></div>
             <div id="mon-latencies" style="overflow:auto"></div>
           </div>
           <!-- TIER 3: TRAFFIC TREND + MODEL LATENCY RANKING -->
@@ -2299,7 +2300,6 @@
                   <span style="font-size:12.5px;font-weight:600;color:var(--ink)">开启能力</span>
                   <label class="wf-pill"><input id="cfg-cap-read" type="checkbox" checked onchange="updateCapabilityVisualState()"><span>读取</span></label>
                   <label class="wf-pill"><input id="cfg-cap-write" type="checkbox" checked onchange="updateCapabilityVisualState()"><span>写入</span></label>
-                  <label class="wf-pill"><input id="cfg-cap-casual" type="checkbox" onchange="updateCapabilityVisualState()"><span>闲聊</span></label>
                 </div>
               </div>
             </div>
@@ -2339,7 +2339,7 @@
             <div class="models-band-head" style="align-items:center">
               <div class="models-band-title" style="display:inline-flex;align-items:center;gap:7px">
                 <span>主模型</span>
-                <span class="info-tip tip-left" data-tip="结合可见历史同时判断是否接话、交互模式和执行权限，负责工作切换、协作及多步任务调度。">i</span>
+                <span class="info-tip tip-left" data-tip="结合可见历史同时判断是否接话、交互模式和执行权限，负责工作关联、执行模型选择和协作汇总。">i</span>
               </div>
             </div>
             <div class="model-lane-card" id="card-lane-router" style="padding:14px 18px">
@@ -2453,7 +2453,7 @@
               <div class="groups-toolbar">
                 <div style="display:flex;align-items:center;gap:8px">
                   <div class="card-title" style="margin:0">已加入群聊</div>
-                  <span class="info-tip tip-left" data-tip="选择「仅 @ + 话题跟进」后，发起人可在已接单的原话题继续追问，不必重复 @。明确点名其他人时，机器人不接话。">i</span>
+                  <span class="info-tip tip-left" data-tip="选择「仅 @ + 话题跟进」后，话题参与者可在已接单的原话题继续追问，不必重复 @。明确点名其他人时，机器人不接话。">i</span>
                 </div>
                 <div class="groups-toolbar-right">
                   <span id="status-groups" class="save-status">✓ 已保存</span>
@@ -2725,7 +2725,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px">
                 <div class="card-title" style="margin:0">版本与在线升级</div>
-                <span id="sys-ver-badge" class="badge badge-gray">v0.2.34</span>
+                <span id="sys-ver-badge" class="badge badge-gray">v0.2.35</span>
                 <span class="info-tip tip-left" data-tip="在线升级仅原子替换程序二进制并保留 .bak 备份，绝不覆盖本地 config.toml、数据库或机器人配置，完成后自动重启生效">i</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
@@ -5450,6 +5450,7 @@ function turnHTML(t, multiTurn) {
     ${status?`<div class="turn-event">${status}</div>`:""}
     ${reply?`<div class="turn-reply"><div class="history-label"><time>${fmtTime(t.replied_at)}</time> <b>${esc(bot)}</b></div>
        <div class="turn-bubble">${esc(reply)}</div></div>`:""}
+    ${t.work_result ? `<details class="turn-info"><summary style="cursor:pointer">内部工作成果 · 仅管理端可见</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;padding:10px 0">${esc(t.work_result)}</div></details>` : ""}
     ${multiTurn && model ? `<div class="turn-info">本轮模型　${esc(model)}</div>` : ""}
   </section>`;
 }
@@ -6037,18 +6038,12 @@ function renderBotProfileReadonly(bot) {
   const nEl = document.getElementById("ro-bot-name");
   const wsEl = document.getElementById("ro-bot-ws");
   const capsEl = document.getElementById("ro-bot-caps");
-  const hintRo = document.getElementById("cap-routing-hint-ro");
   if (nEl) nEl.textContent = bot.name || bot.bot_id;
   if (wsEl) wsEl.textContent = bot.workspace_root || "~/workspace";
   const caps = [];
   if (bot.enable_read) caps.push('<span class="badge badge-blue">读取</span>');
   if (bot.enable_write) caps.push('<span class="badge badge-amber">写入</span>');
-  if (bot.enable_casual) caps.push('<span class="badge badge-green">闲聊</span>');
-  if (capsEl) capsEl.innerHTML = caps.length ? caps.join("") : '<span class="badge badge-rose">未开启</span>';
-  const cnt = (bot.enable_read ? 1 : 0) + (bot.enable_write ? 1 : 0) + (bot.enable_casual ? 1 : 0);
-  if (hintRo) {
-    hintRo.textContent = cnt === 0 ? "未开启能力" : "主会话统一调度";
-  }
+  if (capsEl) capsEl.innerHTML = caps.length ? caps.join("") : '<span class="badge badge-gray">未开启读写</span>';
 }
 
 function cancelBotProfileEdit() {
@@ -6117,7 +6112,6 @@ async function createNewBot() {
     brand,
     enable_read: true,
     enable_write: true,
-    enable_casual: false,
   };
   if (rawBid) botObj.bot_id = rawBid;
   const role = document.getElementById("new-bot-role").value.trim();
@@ -6167,30 +6161,17 @@ async function deleteSelectedBot() {
 }
 
 function updateCapabilityVisualState() {
-  const er = !!document.getElementById("cfg-cap-read").checked;
   const ew = !!document.getElementById("cfg-cap-write").checked;
-  const ec = !!document.getElementById("cfg-cap-casual").checked;
-  const cnt = (er ? 1 : 0) + (ew ? 1 : 0) + (ec ? 1 : 0);
   const cRead = document.getElementById("card-lane-read");
   const cWrite = document.getElementById("card-lane-write");
   const cRouter = document.getElementById("card-lane-router");
   if (cRead) cRead.classList.remove("lane-disabled");
   if (cWrite) cWrite.classList.toggle("lane-disabled", !ew);
   if (cRouter) cRouter.classList.remove("lane-disabled");
-  const hint = document.getElementById("cap-routing-hint");
-  if (hint) {
-    if (cnt === 0) hint.textContent = "仅普通接待和材料问答";
-    else hint.textContent = "主模型负责接单与调度，只读或写入模型按本轮模式回复";
-  }
   for (const warnId of ["warn-agy-read", "warn-agy-write"]) {
     const wEl = document.getElementById(warnId);
     if (wEl) wEl.style.display = "none";
   }
-}
-
-function onCapabilityToggle() {
-  updateCapabilityVisualState();
-  autoSaveModels();
 }
 
 function renderEffortSelect(kind, preferredVal = null) {
@@ -6312,7 +6293,6 @@ function applyModelDropdownsFromConfig() {
   document.getElementById("cfg-bot-openid").value = bot.bot_open_id || "";
   document.getElementById("cfg-cap-read").checked = !!bot.enable_read;
   document.getElementById("cfg-cap-write").checked = !!bot.enable_write;
-  document.getElementById("cfg-cap-casual").checked = !!bot.enable_casual;
   renderBotProfileReadonly(bot);
   applyBotGroupsFromObj(bot);
   applyBotPrefsFromObj(bot);
@@ -7823,7 +7803,6 @@ async function autoSaveModels() {
       robot_code: isDT ? ((document.getElementById("cfg-bot-appid").value || "").trim() || bot.robot_code) : (bot.robot_code || ""),
       enable_read: !!document.getElementById("cfg-cap-read").checked,
       enable_write: !!document.getElementById("cfg-cap-write").checked,
-      enable_casual: !!document.getElementById("cfg-cap-casual").checked,
       router_agent: routerAgent,
       router_model: routerModel,
       router_effort: routerEffort,
@@ -9970,6 +9949,12 @@ function renderTurnLatency(rows) {
 function renderMonitorOverview(ov) {
   if (!ov) return;
   renderTurnLatency(ov.latency);
+  const lanes = document.getElementById("mon-lanes");
+  if (lanes) lanes.innerHTML = Object.entries({main:"主模型",read:"只读",write:"写入"}).map(([key,name])=>{
+    const lane=ov.concurrency?.[key];
+    if(!lane)return "";
+    return `<span class="badge badge-gray">`+name+`　运行 `+Number(lane.used)+"/"+Number(lane.capacity)+`　等待 `+Number(lane.waiting)+`</span>`;
+  }).join("");
   const svc = ov.service || {};
   const bots = ov.bots || {};
   const crons = ov.crons || {};
@@ -9993,8 +9978,8 @@ function renderMonitorOverview(ov) {
   document.getElementById("mon-kpi-svc-dot").className = "dot " + (svc.enabled ? "dot-ok" : "dot-err");
   document.getElementById("mon-kpi-uptime").textContent = fmtUptime(svc.uptime_seconds);
   document.getElementById("mon-kpi-svc-sub").textContent = svc.enabled
-    ? (svc.version || "v0.2.34")
-    : `已暂停 · ${svc.version || "v0.2.34"}`;
+    ? (svc.version || "v0.2.35")
+    : `已暂停 · ${svc.version || "v0.2.35"}`;
 
   // KPI 2: BotHub Process Memory Usage (inline RSS + Go heap + goroutines)
   const memDot = document.getElementById("mon-kpi-mem-dot");

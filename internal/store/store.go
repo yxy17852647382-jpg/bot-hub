@@ -420,6 +420,10 @@ func (s *Store) initSchema() error {
 			return fmt.Errorf("init schema: %w", err)
 		}
 	}
+	// 内部成果随原执行轮次提交，只有工作详情和授权执行路径读取。
+	if _, err := s.db.Exec("ALTER TABLE conversation_turns ADD COLUMN work_result TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return err
+	}
 	// Idempotent column migrations for existing databases
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN missed_grace_minutes INTEGER NOT NULL DEFAULT 720`)
 	_, _ = s.db.Exec(`ALTER TABLE scheduled_jobs ADD COLUMN fast_override INTEGER NOT NULL DEFAULT -1`)
@@ -459,6 +463,7 @@ type TurnMedia struct {
 }
 
 type MessageRecord struct {
+	WorkResult       string           `json:"work_result,omitempty"`
 	Receipts         json.RawMessage  `json:"receipts,omitempty"`
 	MainConversation string           `json:"-"`
 	MemoryEntry      session.Entry    `json:"-"`
@@ -569,9 +574,9 @@ func (s *Store) CommitWorkExecution(m MessageRecord, w WorkItem) error {
 	defer tx.Rollback()
 
 	res, err := tx.Exec(`UPDATE conversation_turns
-		SET status=?, reply_text=?, note=?, model_label=?, backend=?, session_id=?, duration_ms=?, completed_at=?, thread_key=?
+		SET status=?, reply_text=?, note=?, model_label=?, backend=?, session_id=?, duration_ms=?, completed_at=?, thread_key=?, work_result=?
 		WHERE record_id=? AND bot_id=? AND work_id=? AND chat_id=? AND sender_open_id=? AND trigger_message_id=? AND status='running'`,
-		m.Status, m.ReplyText, m.Note, m.ModelLabel, m.Backend, m.SessionID, m.DurationMs, m.CompletedAt, m.ThreadKey,
+		m.Status, m.ReplyText, m.Note, m.ModelLabel, m.Backend, m.SessionID, m.DurationMs, m.CompletedAt, m.ThreadKey, m.WorkResult,
 		m.RecordID, m.BotID, m.WorkID, m.ChatID, m.SenderOpenID, m.TriggerMessageID,
 	)
 	if err != nil {

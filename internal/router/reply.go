@@ -103,12 +103,10 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 		}
 	}
 	answerInput.ActiveWorkStatus = ""
-	endRun := session.Track(ctx, "run")
 	answer, err := r.main.Respond(ctx, bot, answerInput, dec)
-	endRun()
 	fresh, active := r.cfg.BotByID(bot.BotID)
 	changed := !active || !fresh.IsEnabled() || fresh.AppID != bot.AppID || fresh.RoleKey() != bot.RoleKey() ||
-		!r.cfg.PolicySnapshot().Enabled || (!isP2P && fresh.GroupFor(msg.ChatID).Role != input.GroupRole) || (dec.Social() && !fresh.EnableCasual)
+		!r.cfg.PolicySnapshot().Enabled || (!isP2P && fresh.GroupFor(msg.ChatID).Role != input.GroupRole)
 	if ctx.Err() != nil || r.isRecalled(msg.MessageID) || changed {
 		review.Status, review.Note = "cancelled", "执行期间任务已取消、消息已撤回或配置已变化"
 		return
@@ -120,6 +118,9 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 	if err != nil {
 		status = "failed"
 		reply = "本轮未能生成答复，请稍后再试。"
+		if err == session.ErrQueueFull || strings.Contains(err.Error(), "超时") {
+			reply = err.Error()
+		}
 		execExtra = fmt.Sprintf("异常：%v", err)
 	}
 	endSend := session.Track(ctx, "send")
@@ -184,7 +185,7 @@ func (r *Router) replyConsult(ctx context.Context, t *botTurn, msg im.IncomingMe
 		Status:           status,
 		Backend:          "local",
 		ReplyText:        reply,
-		Note:             formatExecutionNote(dec.Intent(), answerLabel, dec.Reason, execExtra),
+		Note:             formatExecutionNote(dec.Intent(), answerLabel, "主模型 "+formatModelLabel(bot.RouterAgent, bot.RouterModel, bot.RouterEffort, bot.RouterFast)+"（"+input.Main.State+"） · "+dec.Reason, execExtra),
 		ModelLabel:       answerLabel,
 		DurationMs:       time.Since(t0).Milliseconds(),
 	}, input.Attachments); err != nil {

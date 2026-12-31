@@ -143,7 +143,7 @@ func (s *Server) currentVersion() string {
 	if strings.TrimSpace(s.version) != "" {
 		return strings.TrimSpace(s.version)
 	}
-	return "v0.2.34"
+	return "v0.2.35"
 }
 
 func (s *Server) refreshUpdateCache(ctx context.Context) service.UpdateInfo {
@@ -692,7 +692,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request, authed boo
 		"enabled":        s.cfg.PolicySnapshot().Enabled,
 		"enable_read":    s.cfg.Policy.EnableRead,
 		"enable_write":   s.cfg.Policy.EnableWrite,
-		"casual_enabled": s.cfg.Policy.EnableCasual,
 		"persist_config": s.cfg.Service.PersistConfig,
 		"bridge": map[string]any{
 			"feishu_connected": s.router.AllConnected(),
@@ -850,7 +849,6 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 		"enabled":                    policy.Enabled,
 		"enable_read":                policy.EnableRead,
 		"enable_write":               policy.EnableWrite,
-		"casual_enabled":             policy.EnableCasual,
 		"approval_notify_mode":       policy.ApprovalNotifyMode,
 		"typing_ack_enabled":         policy.TypingAckEnabled,
 		"config_path":                s.cfg.ConfigPath,
@@ -1656,8 +1654,7 @@ func (s *Server) handleBotSave(w http.ResponseWriter, r *http.Request) {
 			prev.RouterAgent != saved.RouterAgent || prev.RouterModel != saved.RouterModel ||
 			prev.RouterEffort != saved.RouterEffort || prev.RouterFast != saved.RouterFast ||
 			prev.ReadAgent != saved.ReadAgent || prev.ReadModel != saved.ReadModel ||
-			prev.ReadEffort != saved.ReadEffort || prev.ReadFast != saved.ReadFast ||
-			prev.EnableCasual != saved.EnableCasual {
+			prev.ReadEffort != saved.ReadEffort || prev.ReadFast != saved.ReadFast {
 			s.router.PrewarmBot(saved)
 		}
 	}
